@@ -79,6 +79,19 @@ class WorktreeTests(unittest.TestCase):
         integrate(self.project, destination, self.base, drafts)
         self.assertEqual((destination / "a").read_text().splitlines()[5:8], ["left", "6", "right"])
 
+    def test_rename_does_not_carry_edits_outside_scope(self):
+        (self.project / "a").write_text("".join(f"line {n}\n" for n in range(20)))
+        git(self.project, "commit", "-qam", "longer")
+        self.base = snapshot(self.project)["revision"]
+        directory = self.state / "mover"
+        prepare(self.project, directory, self.base)
+        git(directory, "mv", "a", "c")
+        git(directory, "commit", "-qm", "rename")
+        mover = (directory, git(directory, "rev-parse", "HEAD"), ["a", "c"])
+        editor = self.draft("editor", "a", (self.project / "a").read_text().replace("line 3", "edited"))
+        with self.assertRaises(MergeConflict):
+            integrate(self.project, self.state / "integration", self.base, [mover, editor])
+
     def test_dry_run_reports_each_conflicting_commit(self):
         left = self.draft("left", "a", "left\n")
         right = self.draft("right", "a", "right\n")

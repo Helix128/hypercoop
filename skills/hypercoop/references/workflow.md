@@ -106,7 +106,7 @@ If the tool or capture becomes unavailable, `verify` lists the pointer under `un
 
 Use `resume` after interruption to reconcile the recorded attempts with live native workers. Confirm the attempt's outcome before retrying. Ask the client to stop tasks after `cancel` and submit confirmation for each stopped attempt. A timed-out worker still occupies its slot until termination is confirmed. Share summaries and evidence references without including raw transcripts, personal data, or credentials.
 
-For authorized implementation, preserve the user's checkout and use isolated Git worktrees with explicit path scopes. Validate compatibility and the final integrated revision, including maintenance and recovery steps. The host applies effective sandbox permissions. Approval to publish or deploy is a separate decision.
+For authorized implementation, preserve the user's checkout and use isolated Git worktrees with explicit path scopes. Keep integrations local. Validate compatibility and the final integrated revision, including maintenance and recovery steps. The host applies effective sandbox permissions. Approval to publish or deploy is a separate decision.
 
 ### Update requirements
 
@@ -122,7 +122,7 @@ Use `revise ID` with the full revised plan after resolving active attempts. Cont
 
 ## Compliance evidence
 
-In the plan, use `context` fields `jurisdiction`, `sector`, `data`, `third_parties`, and `owner` when controls apply. Each `controls` entry specifies `id`, official HTTPS `source`, `version`, accountable `owner`, `review_date`, and linked `criteria`.
+Use verified official sources for compliance profiles. In the plan, use `context` fields `jurisdiction`, `sector`, `data`, `third_parties`, and `owner` when controls apply. Each `controls` entry specifies `id`, official HTTPS `source`, `version`, accountable `owner`, `review_date`, and linked `criteria`.
 
 After checks, obtain the control's current `basis` from `verify ID`. Record the accountable review with `control ID CONTROL`. Its JSON body takes `disposition` (`approved`, `pending`, `failed`, or `exception`), `reviewer`, `rationale`, `date` in YYYY-MM-DD format, and `basis`. Include an `authorization` reference for an approved exception. Approval requires passing evidence and is invalidated when its basis changes. Failed acceptance criteria still block delivery.
 

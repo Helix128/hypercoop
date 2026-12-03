@@ -59,6 +59,13 @@ class Stats(unittest.TestCase):
         self.assertEqual(s["score_median"], 8)
         self.assertAlmostEqual(s["pass_hat_k"], 0.0)  # k=3, only 2 of 3 passed
 
+    def test_pass_hat_k_uses_one_k_across_arms(self):
+        rows = [dict(case="a", rep=i, arm="S", passed=True, score=1.0, usage=None, seconds=1.0) for i in range(3)]
+        rows += [dict(case="a", rep=i, arm="M", passed=i < 4, score=1.0, usage=10.0, seconds=1.0) for i in range(5)]
+        out = ps.analyze(rows, "S", boot=10)
+        self.assertEqual({arm["k"] for arm in out["arms"].values()}, {3})
+        self.assertIsNone(out["arms"]["S"]["cost_of_pass"])
+
     def test_miller(self):
         # (1.95996+0.84162)^2 * 4 = 31.4 -> 32 for sigma=2, effect=1
         self.assertEqual(ps.miller_n(2, 1), 32)

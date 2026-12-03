@@ -258,6 +258,14 @@ class Coordination(unittest.TestCase):
         self.assertEqual(self.cli("status", run)["usage"]["tokens"], 10)
         self.assertIn("USD budget reached", self.cli("run", run, code=3)["error"])
 
+    def test_budget_does_not_double_count_legacy_and_detailed_usage(self):
+        self.plan["tasks"].append({"id": "T2", "role": "qa", "brief": "Read again", "criteria": ["C"]})
+        self.plan["limits"] = {"concurrency": 2, "tokens": 15}
+        run = self.start()
+        self.cli("run", run)
+        self.report(run, "started", native_id="w", usage={"tokens": 10, "input_tokens": 6, "output_tokens": 4})
+        self.cli("run", run)
+
     def test_dispatch_decides_per_layer_without_state(self):
         def task(key, kind, reads=(), writes=(), **extra):
             return {"id": key, "class": kind, "tau": 8000, "reads": list(reads), "writes": list(writes),

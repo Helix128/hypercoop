@@ -64,9 +64,12 @@ def arm_summary(runs, k=None):
     for r in runs:
         by_case.setdefault(r["case"], []).append(r)
     ns = [len(v) for v in by_case.values()]
-    k = k or min(ns)
+    k = min(ns) if k is None else k
     rate = sum(r["passed"] for r in runs) / len(runs)
     use = _mean([r["usage"] for r in runs])
+    # Cost of pass uses the same runs in numerator and denominator: those with known usage.
+    known = [r for r in runs if r["usage"] is not None]
+    known_rate = sum(r["passed"] for r in known) / len(known) if known else 0
     return {
         "runs": len(runs), "cases": len(by_case), "k": k,
         "score_median": _med([r["score"] for r in runs]),
@@ -77,7 +80,7 @@ def arm_summary(runs, k=None):
         "pass_rate": rate,
         "pass_hat_k": _mean([pass_hat_k(len(v), sum(r["passed"] for r in v), k)
                              for v in by_case.values() if len(v) >= k]),
-        "cost_of_pass": use / rate if use is not None and rate > 0 else None,
+        "cost_of_pass": use / known_rate if use is not None and known_rate > 0 else None,
     }
 
 
@@ -223,6 +226,14 @@ def analyze(rows, baseline, boot=10000, seed=0, alpha=0.05, k=None):
     arms = sorted({r["arm"] for r in rows})
     if baseline not in arms:
         raise SystemExit(f"baseline arm {baseline!r} not in data (arms: {arms})")
+    if k is None:
+        # One k for every arm, so pass^k values stay comparable.
+        reps = {}
+        for r in rows:
+            reps[(r["arm"], r["case"])] = reps.get((r["arm"], r["case"]), 0) + 1
+        k = min(reps.values())
+    if k < 1:
+        raise SystemExit("--k must be at least 1")
     out = {"arms": {a: arm_summary([r for r in rows if r["arm"] == a], k) for a in arms},
            "baseline": baseline, "seed": seed, "bootstrap_resamples": boot}
     tab = case_table(rows)

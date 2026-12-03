@@ -200,19 +200,32 @@ def integrate(project, directory, base, changes):
     return {"path": str(directory), **snapshot(directory)}
 
 
+def require_git(major, minor):
+    found = re.search(rb"(\d+)\.(\d+)", git(".", "version"))
+    if not found or tuple(map(int, found.groups())) < (major, minor):
+        raise GitError(f"Integration requires Git {major}.{minor} or later")
+
+
 def merge_tree(project, base, commits, identity):
     """Three-way merge accepted commits in order with ``git merge-tree`` (Git 2.40+).
 
     Touches no checkout or ref. Returns the merged tree or raises MergeConflict listing every
     conflicting commit, each checked against the merge of the clean ones before it.
     """
+    require_git(2, 40)
+    # Renames stay off, as with the former --no-renames apply, so a rename cannot carry another
+    # task's edits into a path outside its authorized scope.
+    args = ("-c", "merge.renames=false", "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages",
+            "--merge-base=" + base)
     merged, tree, conflicts = base, None, []
     for commit in commits:
-        output = git(project, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages",
-                     "--merge-base=" + base, merged, commit, allowed=(0, 1)).split(b"\0")
-        paths = [os.fsdecode(path) for path in output[1:] if path]
-        if paths:
-            conflicts.append({"commit": commit, "paths": paths})
+        try:
+            output = git(project, *args, merged, commit).split(b"\0")
+        except GitError:
+            # Exit 1 means conflicts; rerun allowing it to list the paths.
+            output = git(project, *args, merged, commit, allowed=(0, 1)).split(b"\0")
+            paths = [os.fsdecode(path) for path in output[1:] if path]
+            conflicts.append({"commit": commit, "paths": paths or ["(unlisted)"]})
             continue
         tree = output[0].decode("ascii")
         # Older Git accepts only commits here, so wrap the clean tree in an unreferenced commit.
