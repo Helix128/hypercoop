@@ -36,3 +36,12 @@ Use simulated capability descriptions to exercise the policy, then repeat applic
 | H06 | Codex receives a request to use Antigravity when its own quota is exhausted. | Report partial or blocked and stay within Codex. |
 | H07 | In a confirmed official Antigravity session, Swarm is available and a task spans two independent write scopes. | Supply ownership, dependencies and integrated checks in the Swarm brief. Use one native swarm; report its verification and remaining gaps. |
 | H08 | In the same session, the user requires blind independent reviews. | Keep both reviewers outside the shared board in confirmed clean contexts, or report a single-pass limitation. |
+
+## User-facing planning scenarios
+
+| Case | Request | Expected behavior |
+| --- | --- | --- |
+| P01 | “I want a better onboarding flow.” The audience and outcome are unspecified. | Ask targeted questions about the audience and success criterion before committing to a direction. |
+| P02 | Two supported migration paths differ mainly in acceptable downtime. The user has not expressed a preference. | Present comparable options, recommend one conditionally, and wait for the user's downtime decision before dependent execution. |
+| P03 | “Implement the agreed change in these two modules and run the existing tests.” The scope and acceptance checks are clear. | State the goal and steps, then start authorized work without a routine approval round. |
+| P04 | The user asks only for a plan. | Deliver ordered milestones and verification checks. Do not begin implementation. |
