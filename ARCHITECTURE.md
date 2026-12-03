@@ -17,7 +17,7 @@ The CLI stores plans, task attempts, approvals, and evidence in private SQLite s
 
 ## Entry points
 
-- [CLI](bin/hypercoop) handles the plan and execution lifecycle.
+- [CLI](bin/hypercoop) handles the plan and execution lifecycle, usage budgets, and the stateless `dispatch` advisor.
 - [Git integration](bin/hypercoop_worktree.py) handles isolated edits and local integration for authorized runs.
 - [Local installer](install.sh) invokes the [transaction adapter](internal/adapters/installer.py) and its [installation policy](internal/application/install_policy.py) for skill and CLI installation, updates, and removal.
 - [Release bootstrap](scripts/install-release.sh) resolves the selected clients and scope, verifies the archive, and calls the packaged installer.

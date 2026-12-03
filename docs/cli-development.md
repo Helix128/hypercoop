@@ -18,7 +18,7 @@ The office workflow turns an open request into testable requirements, schedules 
 
 ## 3. Run the virtual office
 
-1. The coordinator assigns work using dependency order, effective client capacity, and the run budget.
+1. The coordinator assigns work using dependency order, effective client capacity, and the run budget. Reports record per-attempt token, cache and USD usage; optional `tokens` and `usd` limits block new claims once recorded usage reaches them. `dispatch` is a pure advisory function (HC-Dispatch v0) whose constants (`alpha` 1.9, `jaccard` 0.5, `hub` 0.4, class caps) are uncalibrated priors pending H-E3 and H-E4.
 2. The analyst validates requirements. The designer records design and migration trade-offs. The implementer works within authorized path scopes. QA runs acceptance and regression checks. The security reviewer examines applicable defenses. The maintainer verifies reproducibility, handoff, and recovery.
 3. Claim tasks transactionally. Attach the current attempt to every report. Preserve history on failure, block, retry, cancellation, and revision.
 4. Confirm native worker liveness after an interruption before retrying. Preserve the same evidence contract in sequential mode.
@@ -28,7 +28,7 @@ The office workflow turns an open request into testable requirements, schedules 
 
 1. Capture the base Git revision, approval, and allowed paths. Assign independent worktrees. Serialize changes to shared contracts.
 2. Verify each worker revision and path scope. Integrate compatible work locally in a temporary revision and identify that revision for testing.
-3. Preserve the user's checkout and block on unresolved conflicts. Repeat affected checks on a changed revision.
+3. Preserve the user's checkout and block on unresolved conflicts. Accepted commits merge with `git merge-tree --write-tree` (Git 2.40+) outside any checkout; conflicts exit 3 with a structured report. Repeat affected checks on a changed revision.
 4. Verify functionality, compatibility, and rollback. Record maintenance ownership, reproducible commands, and residual risks.
 
 ## 5. Review security and compliance

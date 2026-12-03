@@ -28,6 +28,20 @@ Before the first dispatch, apply the [client mappings](clients.md). In Antigravi
 - On capacity exhaustion wait for a slot or return partial after the time limit. Retry a failed branch once only when there is a specific correction and budget remains. Unknown or disallowed model names use a permitted same-client route or inheritance if allowed. Quota exhaustion stops affected dispatches. Cancel redundant branches or all outstanding branches when stopped, where supported, and report any unconfirmed cancellation.
 - Record role, requested and effective model and effort, reason, start/end, outcome, and usage when exposed. Write unknown explicitly. Distinguish billed cost, estimated cost and quota. Keep the record in-session unless the user requests a local record and authorizes its location. Omit credentials and raw worker transcripts from persisted summaries.
 
+## Routing policy
+
+These rules come from the evidence recorded in docs/routing-evidence.md. Constants and thresholds are provisional until measured in this project.
+
+- **Default to one agent with a self-check.** Run a probe or test before reporting DONE. Use the CLI `dispatch` command to decide whether parallel workers are justified, and treat its result as the routing decision. Reads may run in parallel. Writes have a single owner. If writes must be split, make the groups disjoint and accept each group only after a merge check and an integration test pass. Disjoint file lists alone do not prevent textual conflicts.
+- **Let the stated priority decide concurrency.** When the user prioritizes wall-clock time, parallel workers may be worth their extra usage. When the priority is quota or cost, prefer one agent. Record the priority with the routing decision.
+- **Account for usage.** Record usage per worker (the CLI `usage` field) and apply any budget as a hard stop where the host can enforce it.
+- **Worker reports.** Let the worker reason in prose first, then return a packet in this order: extract, claim, source, confidence. Use JSON only for verdict and confidence fields, never for the reasoning. Each worker runs its own check before handing back.
+- **Synthesis.** The coordinator freezes each first report and synthesizes from those reports and their source pointers. Never summarize a summary, and do not rely on a structured ledger to restore what an earlier compression dropped.
+- **A/B judging.** Judge both orders. Count a verdict that changes with order as a tie. Prefer a judge from another model family or normalize the style of both answers. Record a single-pass baseline for comparison.
+- **Effort by role.** Use medium for exploration, low for mechanical work, and high for planning and synthesis. Low is not always cheaper: a model that exhausts its budget instead of giving up can cost more per solved task. Give low-effort workers a structured brief with acceptance criteria.
+- **Best-of-N.** Use it only as sequential retries against an executable verifier and stop at the first pass. Without such a verifier, do not vote, since agreement is not evidence.
+- **Advisor mode.** Optionally run a cheaper executor and let it consult a stronger model one to three times. Treat it as an alternative to A/B on medium tasks and cap the number of consultations.
+
 ## Delegated implementation
 
 Enable only on explicit request. Finish research first. Assign each file and fixture to a single implementation owner. Serialize overlapping edits and dependency chains. Use native isolated worktrees where needed and available. Integrate through the coordinator, inspect diffs, and run relevant integration and regression tests. Report unmerged work, partial state and unverified tests. Never delegate a publish or irreversible action unless already authorized.

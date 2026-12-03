@@ -24,7 +24,18 @@ Use discovery and user answers to capture scope, constraints, assumptions, decis
 | Security reviewer | Defensive findings, scoped controls, evidence and accountable review |
 | Maintainer | Repeatable build and recovery steps, ownership, and residual risks |
 
-Choose only the roles the work needs. Confirm the active client's native capacity before claiming a task. Execute eligible work in sequence when workers are unavailable. A task brief includes its criterion IDs, relevant sources, effective permissions, a stop condition and expected output. Load [client profiles](clients.md) before dispatch.
+Choose only the roles the work needs. Before planning parallel work, `dispatch` gives advisory per-layer decisions from estimated work. It reads JSON from stdin and touches no state:
+
+```sh
+"$HC" --json dispatch <<'JSON'
+{"concurrency": 3, "c_alg": 1000, "tasks": [
+  {"id": "A", "class": "broad", "tau": 8000, "reads": ["src/a"], "verifiable": true},
+  {"id": "B", "class": "broad", "tau": 8000, "reads": ["src/b"], "verifiable": true},
+  {"id": "W", "class": "impl", "tau": 5000, "writes": ["lib"], "verifiable": true, "depends_on": ["A"]}]}
+JSON
+```
+
+`class` is `lookup`, `comparison`, `broad`, `chain` or `impl`; `tau` is the estimated token budget; `c_alg` is the context each worker must repeat (default 0). Reads with Jaccard overlap above `jaccard` (0.5) merge into one group. Each layer reports `groups`, `rho` = Σtau / (max group tau + `c_alg`), `parallel` (rho above `alpha`, 1.9), `k` = min(groups, concurrency, class cap: lookup 1, comparison 4, chain 1), `writers` and `reason`. Writers stay single unless their write sets are disjoint and no writer's paths are read by more than `hub` (0.4) of the other writers. The constants are uncalibrated priors (`"calibrated": false`); override them in the input. Confirm the active client's native capacity before claiming a task. Execute eligible work in sequence when workers are unavailable. A task brief includes its criterion IDs, relevant sources, effective permissions, a stop condition and expected output. Load [client profiles](clients.md) before dispatch.
 
 ## Read-only example
 
@@ -36,7 +47,7 @@ Choose only the roles the work needs. Confirm the active client's native capacit
   "requirements": [{"id": "R1", "text": "Existing records survive rollback."}],
   "criteria": [{"id": "C1", "requirement": "R1", "text": "Cite a checked rollback path and record its result."}],
   "tasks": [{"id": "T1", "role": "qa", "brief": "Review the rollback procedure and existing test results.", "criteria": ["C1"], "depends_on": []}],
-  "limits": {"concurrency": 2, "dispatches": 4, "seconds": 900}
+  "limits": {"concurrency": 2, "dispatches": 4, "seconds": 900, "tokens": 400000, "usd": 5}
 }
 JSON
 ```
@@ -65,7 +76,9 @@ JSON
 "$HC" --json verify "$ID"
 ```
 
-Use references from the actual run when replacing the example values. Consumers should read the versioned JSON result and exit status. The CLI uses 0 for success, 2 for invalid input or operational error, 3 for a workflow or policy block, and 4 when verification does not pass. `status` retains each attempt and shows unavailable usage as null. Token use and billed, estimated, or quota usage depend on what the native host exposes.
+Use references from the actual run when replacing the example values. Consumers should read the versioned JSON result and exit status. The CLI uses 0 for success, 2 for invalid input or operational error, 3 for a workflow or policy block, and 4 when verification does not pass. `status` retains each attempt and shows unavailable usage as null.
+
+Any report may carry `usage` with `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `usd` and `quota`; send null for values the host does not expose. A later null never erases a recorded value. `status` sums known values in `usage` and per task in `usage_by_task`, and lists fields missing from any attempt under `unknown` (`usage_unknown` for the run), so a partial sum is a lower bound. The optional `tokens` and `usd` limits stop `run` with exit 3 once recorded usage reaches them; unknown usage is not counted, and the token total includes cache reads and writes.
 
 ### Attach optional Hypercompact evidence
 
@@ -104,7 +117,7 @@ Use `revise ID` with the full revised plan after resolving active attempts. Cont
 1. Use `"mode": "write"` and `"authorization": {"approved": true, "isolation": "confirmed", "by": "...", "reference": "..."}` after user approval and verification of the host sandbox.
 2. Use the committed HEAD as the implementation base. Existing local edits are preserved in the original checkout and excluded from the integration. Give each implementer a `paths` list of authorized repository-relative paths. Add `"integrated": true` to the verification tasks and make their criteria cover the write plan. Keep verification dependent on relevant implementation tasks and assign shared contracts to one implementer when feasible.
 3. Claim the implementation task, then use `worktree ID TASK`. Have the native worker work and commit only in the returned worktree. Include its full commit hash as `commit` in the review report. Review the diff and accept the task.
-4. Run `integrate ID` after accepting all implementers. Use the returned path and commit for integration QA. Resolve a conflict through a revised plan and re-run the affected work.
+4. Run `integrate ID` after accepting all implementers. It merges the accepted commits three-way with `git merge-tree` (Git 2.40+), so nearby edits in one file combine. On conflict it changes no checkout or run state, exits 3 and lists `conflicts` as `task`, `commit` and `paths`. Use the returned path and commit for integration QA. Resolve a conflict through a revised plan and re-run the affected work.
 5. Claim the integrated QA tasks, run their checks on the returned integration checkout, and submit their reviews. Run `verify ID` and hand over the integration revision, check results and commands, maintenance owner, and recovery instructions.
 
 ## Compliance evidence

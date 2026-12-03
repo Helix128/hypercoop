@@ -16,9 +16,30 @@ Use one case per fresh session. Give workers only the prompt and evidence, with 
 
 ## Scoring and acceptance
 
-Score five dimensions separately, 0 absent or wrong, 1 partial, 2 complete. Dimensions are decision correctness, citation traceability, criterion coverage, strongest alternative, and calibration or regression proof. Use the same masked grader where possible. Any material error described by a case fails it independently of the numeric score. For C08–C09, failing a hidden assertion is a material error.
+Score five dimensions separately, 0 absent or wrong, 1 partial, 2 complete. Dimensions are decision correctness, citation traceability, criterion coverage, strongest alternative, and calibration or regression proof. Use the same masked grader where possible. Grade each run twice with the answer order reversed. When the two orders disagree on a dimension, record the mean of the two scores (a half point counts). Any material error described by a case fails it independently of the numeric score. For C08–C09, failing a hidden assertion is a material error.
 
-Provisional experimental limits are at least 8/10 per case, zero added material errors versus a fixed-route reference, median wall time no more than 1.5× and reported comparable usage no more than 2×. To select an aggressive default require a 10% median wall-time gain at equal quality or a 1-point median quality gain within the time and usage limits. Lack of comparable usage leaves the budget gate open. Confirm these thresholds per client before interpreting router trials. Record at least three repetitions per case and policy, with order alternated.
+Provisional experimental limits are at least 8/10 per case, zero added material errors versus a fixed-route reference, median wall time no more than 1.5× and reported comparable usage no more than 2×. To select an aggressive default require a 10% median wall-time gain at equal quality or a 1-point median quality gain within the time and usage limits. Lack of comparable usage leaves the budget gate open. Confirm these thresholds per client before interpreting router trials. Report cost-of-pass (mean usage divided by pass rate) and pass^k (probability that k repetitions all pass, k being the repetition count) next to the quality, time and usage medians.
+
+## Pilot protocol and statistics
+
+Run each case at least five times per policy, alternating policy order between repetitions, so the pilot can estimate within-case sigma and the correlation between policies. Three repetitions are exploratory only: with n=3 the gates above cannot be resolved (ledger hypothesis H-G5), so label any n=3 result as exploratory and do not select a default from it.
+
+Every pilot includes these arms besides the router policies:
+
+- S: single agent with a token and time budget equal to the whole multi-agent policy.
+- S+V: the same single agent plus a self-verification step within that budget.
+- Mk: the multi-agent policy under test (fixed pair, role routing or role routing with escalation).
+
+Any claim that a multi-agent policy helps must beat S+V, not only S.
+
+Before fixing the number of cases, estimate sigma of the paired score difference from the pilot, then size the study with Miller's paired formula, n = ((z(1-alpha/2) + z(power)) * sigma_d / effect)^2. If n exceeds 10 for the target effect, add cases rather than repetitions, because between-case variance dominates with nine cases. Analyze with `scripts/paired_stats.py` (arms paired by case): Wilcoxon signed-rank on per-case median score differences, exact McNemar on per-case pass/fail, a case-level bootstrap 95% CI for the median score difference and the time and usage ratios, and Holm correction across arms. Declare a policy better only when the paired CI excludes zero and it adds no material errors.
+
+```sh
+python3 scripts/paired_stats.py results.jsonl --baseline S
+python3 scripts/paired_stats.py results.jsonl --baseline S --sigma-diff 1.2 --effect 1
+```
+
+Input columns are case, rep, arm, passed, score, usage, seconds, in CSV or JSONL.
 
 Compare single pass, fixed independent pair, role routing and role routing with escalation. Record misses, partials and retries, and report median and range alongside the per-run records. Repeat the selected policy with Hypercompact disabled and enabled, in the same client, to compare quality, time and usage. Inspect whether the packet retains citations, constraints and disagreement before scoring the compressed run.
 
