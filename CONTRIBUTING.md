@@ -14,6 +14,7 @@ From the repository root:
 python3 tests/cli.py
 python3 tests/worktree.py
 python3 tests/paired-stats.py
+python3 tests/corpus-eval.py
 sh tests/install-policy.sh
 sh tests/install.sh
 python3 tests/install-release.py
