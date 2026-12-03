@@ -1,11 +1,14 @@
-#!/usr/bin/env bash
+#!/bin/sh
+set -eu
+
+exec bash -c "$(cat <<'HYPERCOOP_INSTALLER'
 set -eu
 
 project=$(pwd -P)
 scope=user
 clients=()
 if [[ $# -eq 0 ]]; then
-    if [[ ! -t 0 || ! -t 1 ]]; then
+    if [[ ! -t 1 ]] || ! { exec 3</dev/tty; } 2>/dev/null; then
         printf '%s\n' 'Usage: install-release.sh codex|claude [user|project]' >&2
         exit 2
     fi
@@ -46,10 +49,10 @@ if [[ $# -eq 0 ]]; then
         printf '%s├%s┤%s\n' "$dim" "$border" "$reset"
         row '↑↓ move · space toggle · a all · enter install · q quit' "${dim}↑↓ move · space toggle · a all · enter install · q quit$reset"
         printf '%s╰%s╯%s\n' "$dim" "$border" "$reset"
-        IFS= read -rsn1 key || exit 1
+        IFS= read -rsn1 key <&3 || exit 1
         case "$key" in
             $'\e')
-                IFS= read -rsn2 -t 0.2 key || continue
+                IFS= read -rsn2 -t 0.2 key <&3 || continue
                 case "$key" in
                     '[A') cursor=$(((cursor + 2) % 3)) ;;
                     '[B') cursor=$(((cursor + 1) % 3)) ;;
@@ -100,3 +103,5 @@ for client in "${clients[@]}"; do
     fi
     HYPERCOOP_SKILLS_DIR=$skills sh ./install.sh update "$client"
 done
+HYPERCOOP_INSTALLER
+)" hypercoop-installer "$@"
