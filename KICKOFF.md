@@ -1,8 +1,8 @@
-# Kickoff de HyperCoop
+# Kickoff de Hypercoop
 
-**Estado:** 0.1.0-dev ([validación](docs/benchmarks/status.md)) · **Proyecto:** HelixAI / HyperCoop
+**Estado:** 0.1.0-dev ([validación](docs/benchmarks/status.md)) · **Proyecto:** HelixAI / Hypercoop
 
-HyperCoop organiza una mesa redonda de subagentes nativos dentro de la sesión actual de Claude Code, Codex o Antigravity. Busca completar trabajo verificable con menos tiempo y menos intervenciones del usuario. Para conseguirlo, explora en paralelo con modelos rentables y concentra el razonamiento más costoso en preguntas que pueden cambiar el resultado.
+Hypercoop organiza una mesa redonda de subagentes nativos dentro de la sesión actual de Claude Code, Codex o Antigravity. Busca completar trabajo verificable con menos tiempo y menos intervenciones del usuario. Para conseguirlo, explora en paralelo con modelos rentables y concentra el razonamiento más costoso en preguntas que pueden cambiar el resultado.
 
 ## Alcance y decisiones de partida
 
@@ -11,13 +11,13 @@ HyperCoop organiza una mesa redonda de subagentes nativos dentro de la sesión a
 - El método es portable. La configuración, los permisos, el catálogo y el control de ejecución son propios de cada cliente. La compatibilidad completa requiere pruebas en los tres.
 - La investigación precede al plan. Para una tarea mecánica puede bastar con verificar el contexto inmediato. Para una decisión importante se contrastan fuentes y se pide feedback directo sobre la visión inicial y su alternativa más fuerte.
 - El MVP evalúa decisiones en modo lectura. La implementación delegada y la distribución como plugin se incorporan cuando sus pruebas de aceptación lo justifiquen.
-- Hypercompact es un proyecto hermano y una integración opcional. HyperCoop debe poder ejecutarse por sí solo. Su combinación se evalúa dentro del mismo cliente mediante corridas comparables.
+- Hypercompact es un proyecto hermano y una integración opcional. Hypercoop debe poder ejecutarse por sí solo. Su combinación se evalúa dentro del mismo cliente mediante corridas comparables.
 
 **Hipótesis de arranque:** una skill con delegación nativa ofrece la forma más pequeña de probar el flujo. Codex es el primer piloto propuesto. Las pruebas de capacidad de Claude Code y Antigravity pueden comenzar en paralelo y se ejecutan en sesiones separadas.
 
 ## Estructura del repositorio
 
-HyperCoop sigue las convenciones de Hypercompact. `README.md` es la entrada del proyecto, `AGENTS.md` contiene las reglas para agentes y `KICKOFF.md` conserva el alcance y el roadmap. En R07, la primera skill se incorpora en `skills/hypercoop/SKILL.md`. Los resultados del benchmark van en `docs/benchmarks/` cuando existan. Si R14 justifica un ejecutable Go, `ARCHITECTURE.md` documentará los puntos de entrada en `cmd/` y la separación entre `internal/domain/`, `internal/application/` e `internal/adapters/` según las responsabilidades implementadas.
+Hypercoop sigue las convenciones de Hypercompact. `README.md` es la entrada del proyecto, `AGENTS.md` contiene las reglas para agentes y `KICKOFF.md` conserva el alcance y el roadmap. En R07, la primera skill se incorpora en `skills/hypercoop/SKILL.md`. Los resultados del benchmark van en `docs/benchmarks/` cuando existan. Si R14 justifica un ejecutable Go, `ARCHITECTURE.md` documentará los puntos de entrada en `cmd/` y la separación entre `internal/domain/`, `internal/application/` e `internal/adapters/` según las responsabilidades implementadas.
 
 ## Experiencia de una corrida
 
@@ -27,13 +27,13 @@ HyperCoop sigue las convenciones de Hypercompact. `README.md` es la entrada del 
 4. **Contrastar.** El coordinador conserva las evaluaciones originales y comprueba los hechos decisivos. Usa los mismos criterios para ambas, con nombres de modelos ocultos cuando sea viable. Pondera la calidad de la evidencia, identifica desacuerdos y, si una duda verificable puede cambiar el veredicto, encarga una comprobación focalizada. Evita decidir por votación.
 5. **Entregar.** Dar la recomendación, el mejor argumento contrario, evidencia decisiva, incertidumbre y qué hallazgo cambiaría la decisión. Mostrar el registro de enrutamiento y las mediciones cuando el usuario las solicite. Si el presupuesto se agota, entregar los resultados parciales con los huecos identificados.
 
-Ejemplo de primera corrida: decidir entre empaquetar HyperCoop como skill o como plugin con hooks. Una rama revisa documentación y capacidades nativas, otra analiza fricción de instalación y mantenimiento. Las dos evaluaciones contrastan ambas opciones con los mismos criterios. Si la decisión depende de un hook específico, el coordinador encarga verificarlo en el cliente actual.
+Ejemplo de primera corrida: decidir entre empaquetar Hypercoop como skill o como plugin con hooks. Una rama revisa documentación y capacidades nativas, otra analiza fricción de instalación y mantenimiento. Las dos evaluaciones contrastan ambas opciones con los mismos criterios. Si la decisión depende de un hook específico, el coordinador encarga verificarlo en el cliente actual.
 
 ## Swarming y enrutamiento
 
 El coordinador divide por independencia, alcance y criterio de cierre. Lanza en paralelo todo lo que esté listo y quepa en los límites del cliente, en vez de esperar a que termine una tanda completa. Junta tareas que comparten casi todas sus lecturas. Una cadena estrecha de dependencias queda en un mismo agente. Los trabajadores reciben objetivo, contexto mínimo, herramientas autorizadas, entregable, comprobación y límite. El coordinador conserva la propiedad de la síntesis y de los despachos. El piloto usa delegación de un nivel.
 
-La selección filtra por permisos, capacidades, modelos disponibles y límites del usuario. Después considera complejidad, riesgo, posibilidad de comprobar el resultado y costo esperado hasta completarlo. Las rutas se eligen tras identificar el cliente y verificar los controles expuestos en esa sesión. Codex parte del modelo y esfuerzo del padre cuando usa Sol o Astra, y puede usar Luna para exploración acotada. Claude Code considera los perfiles Explore, Sonnet y Opus según la tarea y disponibilidad. En Antigravity, HyperCoop prepara el encargo de `/swarm` y verifica el resultado integrado. La coordinación y el tablero quedan a cargo del cliente. Las evaluaciones ciegas explícitas usan contextos nativos separados. La validación se hace en el cliente oficial iniciado directamente por el usuario. La referencia experimental usa una ruta heredada fija. [Mapeo de clientes](skills/hypercoop/references/clients.md) · [Evidencia y límites](docs/routing-evidence.md)
+La selección filtra por permisos, capacidades, modelos disponibles y límites del usuario. Después considera complejidad, riesgo, posibilidad de comprobar el resultado y costo esperado hasta completarlo. Las rutas se eligen tras identificar el cliente y verificar los controles expuestos en esa sesión. Codex parte del modelo y esfuerzo del padre cuando usa Sol o Astra, y puede usar Luna para exploración acotada. Claude Code considera los perfiles Explore, Sonnet y Opus según la tarea y disponibilidad. En Antigravity, Hypercoop prepara el encargo de `/swarm` y verifica el resultado integrado. La coordinación y el tablero quedan a cargo del cliente. Las evaluaciones ciegas explícitas usan contextos nativos separados. La validación se hace en el cliente oficial iniciado directamente por el usuario. La referencia experimental usa una ruta heredada fija. [Mapeo de clientes](skills/hypercoop/references/clients.md) · [Evidencia y límites](docs/routing-evidence.md)
 
 - Ajustes del usuario: profundidad de investigación, autonomía, concurrencia, tiempo, cuota o presupuesto medible, modelos permitidos y esfuerzo máximo. Prevalecen la configuración del usuario y los límites efectivos del cliente.
 - Registrar cliente, rol, modelo y esfuerzo solicitados, valores efectivos si están disponibles, motivo, tiempo y uso disponible. Marcar explícitamente los valores desconocidos. Distinguir costo facturado, estimación API y consumo de cuota.
@@ -60,7 +60,7 @@ Cada fila es una tarea rastreable. Las dependencias identifican el camino de imp
 | R13 | Comparar políticas de concurrencia y enrutamiento. Probar un solo agente, mesa fija, mesa con rutas por rol y escalada. Acotar la comparación a un mismo cliente por corrida. | R06, R11, R12 | Calidad, latencia, cuota y vueltas por tipo de tarea, con repeticiones y decisión de política. |
 | R14 | Comparar uso manual, skill y plugin. Prototipar helper local o MCP solo si existe una carencia reproducida de activación, control o registro. | R11, R12 | Decisión de empaquetado con prueba de instalación, mantenimiento y control efectivo. |
 | R15 | Evaluar implementación delegada. Definir propiedad de archivos, dependencias, aislamiento de escrituras y revisión final con pruebas integradas. | R13 | Una tarea paralelizable y una interdependiente completadas sin conflictos de escritura y con regresiones verificadas. |
-| R16 | Comparar HyperCoop con y sin Hypercompact en el mismo cliente y con el mismo corpus. Revisar que los paquetes de evidencia preserven citas, restricciones y desacuerdo. | R12, R13 | Medición pareada de calidad, tiempo y cuota. Decisión sobre integración opcional. |
+| R16 | Comparar Hypercoop con y sin Hypercompact en el mismo cliente y con el mismo corpus. Revisar que los paquetes de evidencia preserven citas, restricciones y desacuerdo. | R12, R13 | Medición pareada de calidad, tiempo y cuota. Decisión sobre integración opcional. |
 | R17 | Preparar primera versión. Documentar perfiles, compatibilidad, casos de uso, instalación, actualización, salida de errores y resultados del benchmark. | R12–R14 | Instalación reproducible en los tres clientes, políticas visibles y limitaciones probadas. |
 
 **Hitos.** Descubrimiento y referencia en R01–R06. MVP en modo lectura en R07–R11. Compatibilidad y validación en R12–R14. Implementación delegada e integración con Hypercompact se pueden evaluar después del MVP, en paralelo cuando sus dependencias estén listas. R17 publica la primera versión de la mesa validada. El alcance de esa versión depende del resultado de las pruebas.

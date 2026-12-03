@@ -1,9 +1,9 @@
 ---
 name: hypercoop
-description: Shape an idea with the user, compare options, turn the chosen direction into a verifiable plan, and coordinate native subagents when useful. Use when the user invokes HyperCoop or explicitly requests independent subagent evaluation.
+description: Shape an idea with the user, compare options, turn the chosen direction into a verifiable plan, and coordinate native subagents when useful. Use when the user invokes Hypercoop or explicitly requests independent subagent evaluation.
 ---
 
-# HyperCoop
+# Hypercoop
 
 Use the current client for the entire run. Never use Antigravity from Codex or Claude, including `agy -p`, tools, intermediaries, credentials or subscription benefits. Antigravity may be used only in its official client in a separate session started directly by the user. Never launch another client as a fallback.
 

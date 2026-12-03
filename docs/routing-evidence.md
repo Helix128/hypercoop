@@ -1,8 +1,8 @@
-# Evidence behind HyperCoop routing
+# Evidence behind Hypercoop routing
 
 Reviewed December 3, 2026. The [client mappings](../skills/hypercoop/references/clients.md) translate these sources into runtime decisions. Provider documentation describes exposed controls. The benchmark results below are specific to the workloads and models studied.
 
-| Source | Finding and limit | HyperCoop decision |
+| Source | Finding and limit | Hypercoop decision |
 | --- | --- | --- |
 | [OpenAI · Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) and [GPT-6.2 in Codex](https://learn.chatgpt.com/guides/prompting-gpt-6-2-astra) | OpenAI recommends starting at the parent's effort for Sol and Astra and suggests Luna for tightly scoped work. Explicit model selection can change how default effort is chosen. OpenAI also describes extra model and tool work from additional branches. | Keep the parent route first, use cheaper workers for verifiable scans where supported, and record model and effort separately. |
 | [Anthropic · Claude Code subagents](https://code.claude.com/docs/en/sub-agents) and [model configuration](https://code.claude.com/docs/en/model-config) | Custom subagents can scope tools, select models, and apply supported effort or turn limits. Model aliases and permission behavior depend on configuration and surface. | Fresh Agent calls for blind work. Confirm the loaded tool allowlist and preserve partial results. |
