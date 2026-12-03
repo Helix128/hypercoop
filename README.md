@@ -4,24 +4,35 @@
 
 When independent work can help, Hypercoop gives native subagents focused assignments and brings their findings back together. Use it to challenge a proposal, investigate a decision in parallel, or coordinate an implementation you've approved.
 
-[Install](#install-and-launch) · [See an example](#example) · [How it works](#how-it-works) · [Documentation](#documentation)
+[Install](#install-and-launch) · [See an example](#example) · [Documentation](#documentation)
 
 <h2 id="install-and-launch"><img alt="Install and launch" src="docs/assets/headings/h2-install-and-launch.svg" height="44"></h2>
 
-From a local checkout on Linux, install the skill for your client:
+Install on Linux with Bash, curl, shasum and Python 3. The command verifies the installer before opening the terminal interface. The installer verifies the [release archive](https://github.com/Helix128/hypercoop/releases) before installing the skill.
 
 ```sh
-./install.sh install codex
-# or
-./install.sh install claude
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$tmp"' EXIT
+  curl -fLsS --proto '=https' --proto-redir '=https' \
+    'https://raw.githubusercontent.com/Helix128/hypercoop/d705c45e721778934c21d47758ab106e25caa711/scripts/install-release.sh' \
+    -o "$tmp/install-release.sh"
+  printf '%s  %s\n' \
+    '0d5d7266e5baee110a0b3d008180c59acd4ba86a4f6cd57535a5269d7a3a4594' \
+    "$tmp/install-release.sh" | shasum -a 256 -c
+  bash "$tmp/install-release.sh"
+)
 ```
 
-Open the same client and invoke `$hypercoop` in Codex or `/hypercoop` in Claude Code. To refresh a managed installation, run `./install.sh update codex` or `./install.sh update claude`.
+Select Codex, Claude Code, or both, then set the scope to `user` for a global installation or `project` for the current directory. Press Enter to install or refresh the managed skill.
+
+Open the client and invoke `$hypercoop` in Codex or `/hypercoop` in Claude Code.
 
 <details>
-<summary>Install inside a project</summary>
+<summary>Install without an interactive terminal</summary>
 
-Set `HYPERCOOP_SKILLS_DIR` to your project's absolute `.agents/skills` path for Codex or `.claude/skills` path for Claude Code. Pass the corresponding client to the installer.
+Pass the client and scope to the final command. For example, use `bash "$tmp/install-release.sh" codex project`. The scope defaults to `user`.
 
 </details>
 
@@ -31,7 +42,7 @@ Set `HYPERCOOP_SKILLS_DIR` to your project's absolute `.agents/skills` path for 
 
 Hypercoop checks what the code and deployment docs say. If the decision hinges on a fact it can verify, it checks that fact. If the trade-off depends on how much rollout complexity you want to take on, it asks. Independent reviewers can examine the proposal and its strongest alternative against the same criteria. You get a recommendation, the evidence behind it, and a plan with a rollback check.
 
-<h2 id="how-it-works"><img alt="How it works" src="docs/assets/headings/h2-how-it-works.svg" height="44"></h2>
+<h3 id="how-it-works"><img alt="How it works" src="docs/assets/headings/h3-how-it-works.svg" height="32"></h3>
 
 1. **Define success together.** Clarify the goal, constraints, and what a good result looks like.
 2. **Compare options.** Gather evidence, challenge assumptions, and bring the material choices back to you.
@@ -40,7 +51,10 @@ Hypercoop checks what the code and deployment docs say. If the decision hinges o
 
 Codex and Claude Code use the native tools available in the current session. The Antigravity profile focuses on preparing briefs and checking the results of native Swarm in a separate official session started by you. [Client profiles](skills/hypercoop/references/clients.md)
 
+Codex pilots covered isolated context, overlapping branches, cancellation, three decision cases, and two delegated implementation cases.
+
 <h2 id="documentation"><img alt="Documentation" src="docs/assets/headings/h2-documentation.svg" height="44"></h2>
 
-- [Skill and execution controls](skills/hypercoop/SKILL.md)
-- [Roadmap](KICKOFF.md)
+Start with the [skill and execution controls](skills/hypercoop/SKILL.md) for the full workflow, and the [client profiles](skills/hypercoop/references/clients.md) for native delegation.
+
+[Agent instructions](AGENTS.md) · [Roadmap](KICKOFF.md)
