@@ -19,6 +19,10 @@ Open a session in the chosen client. Invoke `$hypercoop` in Codex or `/hypercoop
 
 Antigravity validation is performed only in a separate official session started directly by the user. Using Antigravity from Codex or Claude, including `agy -p`, is prohibited. [Agent instructions](AGENTS.md)
 
+## How a run starts
+
+HyperCoop first clarifies the outcome with you. It checks facts it can verify, explains viable options when the decision is open, and turns the selected direction into ordered steps with measurable checks. A planning request ends with that plan. If you have authorized execution, HyperCoop carries the plan into the native workflow and returns to you when new evidence changes a material choice.
+
 ## Controls and errors
 
 The skill resolves the current client and its capabilities before dispatch, chooses a client-specific route, and uses at most two simultaneous workers by default. Model, effort, telemetry and hard permission controls depend on the host. A run reports complete, partial or blocked. Supply a deadline, maximum dispatch count or allowed models when those limits matter. A strict limit beyond the host's controls blocks the affected dispatches. The run record stays in-session by default.
