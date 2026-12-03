@@ -1,8 +1,8 @@
-![HyperCoop with a violet branching mark on a dark grid](docs/assets/hypercoop-hero.png)
+![Hypercoop with a violet branching mark on a dark grid](docs/assets/hypercoop-hero.png)
 
-**HyperCoop** helps you turn an open question into a decision your coding agent can act on. Talk through the goal, compare viable options, and turn the chosen direction into a plan with checks for each milestone.
+**Hypercoop** helps you turn an open question into a decision your coding agent can act on. Talk through the goal, compare viable options, and turn the chosen direction into a plan with checks for each milestone.
 
-When independent work can help, HyperCoop gives native subagents focused assignments and brings their findings back together. Use it to challenge a proposal, investigate a decision in parallel, or coordinate an implementation you've approved.
+When independent work can help, Hypercoop gives native subagents focused assignments and brings their findings back together. Use it to challenge a proposal, investigate a decision in parallel, or coordinate an implementation you've approved.
 
 [Install](#install-and-launch) · [See an example](#example) · [How it works](#how-it-works) · [Documentation](#documentation)
 
@@ -27,9 +27,9 @@ Set `HYPERCOOP_SKILLS_DIR` to your project's absolute `.agents/skills` path for 
 
 <h2 id="example"><img alt="Example" src="docs/assets/headings/h2-example.svg" height="44"></h2>
 
-> Use HyperCoop to decide whether to ship this database migration in one release or in stages. Start with a read-only review. I care about rollback time and keeping downtime below five minutes.
+> Use Hypercoop to decide whether to ship this database migration in one release or in stages. Start with a read-only review. I care about rollback time and keeping downtime below five minutes.
 
-HyperCoop checks what the code and deployment docs say. If the decision hinges on a fact it can verify, it checks that fact. If the trade-off depends on how much rollout complexity you want to take on, it asks. Independent reviewers can examine the proposal and its strongest alternative against the same criteria. You get a recommendation, the evidence behind it, and a plan with a rollback check.
+Hypercoop checks what the code and deployment docs say. If the decision hinges on a fact it can verify, it checks that fact. If the trade-off depends on how much rollout complexity you want to take on, it asks. Independent reviewers can examine the proposal and its strongest alternative against the same criteria. You get a recommendation, the evidence behind it, and a plan with a rollback check.
 
 <h2 id="how-it-works"><img alt="How it works" src="docs/assets/headings/h2-how-it-works.svg" height="44"></h2>
 
