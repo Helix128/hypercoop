@@ -6,11 +6,18 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
-import tempfile
 
 
 class GitError(RuntimeError):
     """The requested Git operation cannot safely proceed."""
+
+
+class MergeConflict(GitError):
+    """Accepted commits conflict; ``conflicts`` lists each commit and its conflicted paths."""
+
+    def __init__(self, conflicts):
+        super().__init__("Integration blocked: accepted commits have conflicts")
+        self.conflicts = conflicts
 
 
 def git(path, *args, data=None, extra_env=None, allowed=(0,)):
@@ -177,27 +184,40 @@ def integrate(project, directory, base, changes):
         raise GitError("At least one accepted implementation is required")
     if not directory.is_absolute() or directory.resolve() != directory:
         raise GitError("Use a canonical integration path")
-    directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # Stage in a disposable index so a conflicting patch cannot touch any checkout.
-    with tempfile.TemporaryDirectory(prefix=".index-", dir=directory.parent) as staging:
-        env = {"GIT_INDEX_FILE": str(Path(staging) / "index")}
-        git(project, "read-tree", base, extra_env=env)
-        for task_path, commit, allowed_paths in changes:
-            validate(project, task_path, base, commit, allowed_paths)
-            patch = git(project, "diff", "--binary", "--full-index", "--no-renames",
-                        "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-                        base, commit, "--")
-            try:
-                git(project, "apply", "--cached", "--whitespace=nowarn", "-", data=patch, extra_env=env)
-            except GitError as error:
-                raise GitError(f"Integration blocked: patch for {commit} conflicts") from error
-        tree = git(project, "write-tree", extra_env=env).strip().decode("ascii")
+    for task_path, commit, allowed_paths in changes:
+        validate(project, task_path, base, commit, allowed_paths)
     date = git(project, "show", "-s", "--format=%cI", base).strip().decode("ascii")
     identity = {"GIT_AUTHOR_NAME": "HyperCoop", "GIT_COMMITTER_NAME": "HyperCoop",
                 "GIT_AUTHOR_EMAIL": "hypercoop@localhost", "GIT_COMMITTER_EMAIL": "hypercoop@localhost",
                 "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+    # Merge without an index or worktree so a conflict cannot touch any checkout.
+    tree = merge_tree(project, base, [change[1] for change in changes], identity)
+    directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     message = "HyperCoop integration\n\n" + "\n".join(change[1] for change in changes) + "\n"
     revision = git(project, "commit-tree", tree, "-p", base, data=message.encode(),
                    extra_env=identity).strip().decode("ascii")
     prepare(project, directory, revision)
     return {"path": str(directory), **snapshot(directory)}
+
+
+def merge_tree(project, base, commits, identity):
+    """Three-way merge accepted commits in order with ``git merge-tree`` (Git 2.40+).
+
+    Touches no checkout or ref. Returns the merged tree or raises MergeConflict listing every
+    conflicting commit, each checked against the merge of the clean ones before it.
+    """
+    merged, tree, conflicts = base, None, []
+    for commit in commits:
+        output = git(project, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages",
+                     "--merge-base=" + base, merged, commit, allowed=(0, 1)).split(b"\0")
+        paths = [os.fsdecode(path) for path in output[1:] if path]
+        if paths:
+            conflicts.append({"commit": commit, "paths": paths})
+            continue
+        tree = output[0].decode("ascii")
+        # Older Git accepts only commits here, so wrap the clean tree in an unreferenced commit.
+        merged = git(project, "commit-tree", tree, "-p", base,
+                     data=b"HyperCoop dry run\n", extra_env=identity).strip().decode("ascii")
+    if conflicts:
+        raise MergeConflict(conflicts)
+    return tree

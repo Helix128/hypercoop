@@ -29,12 +29,19 @@ ROLES = {
     "worker": "Execute the scoped assignment and report evidence.",
 }
 ACTIVE = {"assigned", "review", "cancelling"}
+USAGE = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "usd", "quota")
+LEGACY_USAGE = ("tokens", "billed", "estimated")
+TOKEN_USAGE = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "tokens")
+# HC-Dispatch v0 priors from other systems; uncalibrated until H-E3/H-E4 measure them.
+DISPATCH_PRIORS = {"alpha": 1.9, "jaccard": 0.5, "hub": 0.4, "c_alg": 0}
+CLASS_CAP = {"lookup": 1, "comparison": 4, "chain": 1, "broad": None, "impl": None}
 
 
 class Rejected(Exception):
-    def __init__(self, message, code=2):
+    def __init__(self, message, code=2, details=None):
         super().__init__(message)
         self.code = code
+        self.details = details or {}
 
 
 def require(condition, message, code=2):
@@ -78,6 +85,12 @@ def identifier(value, name):
 
 def natural(value, name, maximum=10**9):
     require(type(value) is int and 0 < value <= maximum, f"{name} must be between 1 and {maximum}")
+    return value
+
+
+def amount(value, name, minimum=0, maximum=float("inf"), exclusive=False):
+    require(type(value) in (int, float) and (minimum < value if exclusive else minimum <= value)
+            and value <= maximum and value < float("inf"), f"Invalid {name}")
     return value
 
 
@@ -277,9 +290,91 @@ def plan(data, project):
             "concurrency": natural(limits.get("concurrency", 1), "concurrency", 64),
             "dispatches": natural(limits.get("dispatches", len(tasks) * 2), "dispatches", 10000),
             "seconds": natural(limits.get("seconds", 3600), "seconds", 86400),
+            "tokens": natural(limits["tokens"], "token limit", 10**12) if limits.get("tokens") is not None else None,
+            "usd": amount(limits["usd"], "USD limit", exclusive=True) if limits.get("usd") is not None else None,
         },
         "base": base,
     }
+
+
+def merge_groups(keys, joined):
+    """Connected components of keys under the joined(a, b) relation, in input order."""
+    groups = []
+    for key in keys:
+        linked = [group for group in groups if any(joined(key, other) for other in group)]
+        merged = [key] + [other for group in linked for other in group]
+        groups = [group for group in groups if group not in linked] + [merged]
+    order = {key: index for index, key in enumerate(keys)}
+    return sorted((sorted(group, key=order.get) for group in groups), key=lambda group: order[group[0]])
+
+
+def jaccard(first, second):
+    union = set(first) | set(second)
+    return len(set(first) & set(second)) / len(union) if union else 0.0
+
+
+def dispatch(data):
+    """HC-Dispatch v0: advise per dependency layer whether to parallelize. Reads no state."""
+    tasks = object_items(data.get("tasks"), "tasks")
+    concurrency = natural(data.get("concurrency"), "concurrency", 64)
+    priors = {
+        "alpha": amount(data.get("alpha", DISPATCH_PRIORS["alpha"]), "alpha", exclusive=True),
+        "jaccard": amount(data.get("jaccard", DISPATCH_PRIORS["jaccard"]), "jaccard", maximum=1),
+        "hub": amount(data.get("hub", DISPATCH_PRIORS["hub"]), "hub", maximum=1),
+        "c_alg": amount(data.get("c_alg", DISPATCH_PRIORS["c_alg"]), "c_alg"),
+    }
+    for key, task in tasks.items():
+        require(task.get("class") in CLASS_CAP, f"Task {key} class must be one of " + ", ".join(CLASS_CAP))
+        require(type(task.get("verifiable")) is bool, "verifiable must be boolean")
+        tasks[key] = {
+            "class": task["class"], "tau": amount(task.get("tau"), "tau", exclusive=True),
+            "reads": [safe_path(path) for path in list_value(task.get("reads", []), "reads")],
+            "writes": [safe_path(path) for path in list_value(task.get("writes", []), "writes")],
+            "verifiable": task["verifiable"], "depends_on": refs(task.get("depends_on", []), tasks, "dependencies"),
+        }
+        require(task["class"] != "impl" or tasks[key]["writes"], f"Implementation task {key} needs writes")
+    layers, done = [], set()
+    while ready := [key for key in tasks if key not in done and set(tasks[key]["depends_on"]) <= done]:
+        done.update(ready)
+        layers.append(dispatch_layer(len(layers), {key: tasks[key] for key in ready}, concurrency, priors))
+    require(done == tasks.keys(), "Task dependencies contain a cycle")
+    return {"priors": {**priors, "calibrated": False}, "concurrency": concurrency, "layers": layers}
+
+
+def dispatch_layer(index, tasks, concurrency, priors):
+    writers = [key for key, task in tasks.items() if task["writes"]]
+    readers = [key for key in tasks if key not in writers]
+    reasons = []
+    groups = merge_groups(readers, lambda a, b: jaccard(tasks[a]["reads"], tasks[b]["reads"]) > priors["jaccard"])
+    taus = [sum(tasks[key]["tau"] for key in group) for group in groups]
+    rho = round(sum(taus) / (max(taus) + priors["c_alg"]), 4) if taus else 0
+    # ponytail: mixed classes take the loosest cap; per-class caps if calibration shows it matters.
+    caps = [CLASS_CAP[tasks[key]["class"]] or concurrency for key in readers]
+    k = min(len(groups), concurrency, max(caps)) if groups else 0
+    parallel = rho > priors["alpha"] and k > 1
+    if groups:
+        reasons.append(f"rho {rho:g} {'>' if rho > priors['alpha'] else '<='} alpha {priors['alpha']:g}; "
+                       f"k = min({len(groups)} groups, concurrency {concurrency}, class cap {max(caps)})")
+        k = k if parallel else 1
+        reasons.append(f"parallel with k {k}" if parallel else "serial with one agent")
+    # Single writer unless write sets are disjoint and no writer owns a shared contract (hub).
+    shared = [key for key in writers if len(writers) > 1 and sum(
+        any(paths_overlap(read, path) for read in tasks[other]["reads"] for path in tasks[key]["writes"])
+        for other in writers if other != key) / (len(writers) - 1) > priors["hub"]]
+    if shared:
+        writer_groups = [writers] if writers else []
+        reasons.append("shared contract written by " + ", ".join(shared) + "; single writer")
+    else:
+        writer_groups = merge_groups(writers, lambda a, b: any(
+            paths_overlap(x, y) for x in tasks[a]["writes"] for y in tasks[b]["writes"]))
+        if writers:
+            reasons.append("single writer" if len(writer_groups) == 1 else
+                           f"{len(writer_groups)} disjoint writer groups; gate each on git merge-tree and integrated tests")
+    unverified = [key for key in tasks if not tasks[key]["verifiable"]]
+    if unverified:
+        reasons.append("verify " + ", ".join(unverified) + " with the strong model")
+    return {"layer": index, "tasks": list(tasks), "groups": groups, "rho": rho, "parallel": parallel,
+            "k": k, "writers": writer_groups, "reason": "; ".join(reasons)}
 
 
 def snapshot(project):
@@ -305,7 +400,44 @@ def dispatch_block(state):
         return "Dispatch limit reached"
     if sum(task["state"] in ACTIVE for task in tasks) >= state["limits"]["concurrency"]:
         return "Concurrency limit reached"
+    total = usage_totals(state)["total"]
+    tokens = sum(total[key] or 0 for key in TOKEN_USAGE)
+    for name, used, limit in (("Token", tokens, state["limits"].get("tokens")),
+                              ("USD", total["usd"] or 0, state["limits"].get("usd"))):
+        if limit is not None and used >= limit:
+            return f"{name} budget reached: {used:g} recorded of {limit:g} (unknown usage is not counted)"
     return None
+
+
+def attempt_usage(attempt):
+    """Latest known value per usage field; a later null never erases a recorded value."""
+    latest = {}
+    for entry in attempt.get("reports", []):
+        for key, value in entry["report"].get("usage", {}).items():
+            if value is not None:
+                latest[key] = value
+    return latest
+
+
+def usage_totals(state):
+    """Sum recorded usage per task and run. Fields missing from any attempt are listed as unknown."""
+    def summary():
+        return {"usage": dict.fromkeys(USAGE + LEGACY_USAGE), "samples": {}, "unknown": set()}
+    total, tasks = summary(), {}
+    for task in state["tasks"].values():
+        if "source_run" in task:
+            continue
+        tasks[task["id"]] = scope = summary()
+        for attempt in task["attempts"]:
+            latest = attempt_usage(attempt)
+            for target in (scope, total):
+                for key, value in latest.items():
+                    target["usage"][key] = (target["usage"][key] or 0) + value
+                    target["samples"][key] = target["samples"].get(key, 0) + 1
+                target["unknown"].update(key for key in USAGE if key not in latest)
+    for scope in (total, *tasks.values()):
+        scope["unknown"] = sorted(scope["unknown"], key=USAGE.index)
+    return {"total": total["usage"], "samples": total["samples"], "unknown": total["unknown"], "tasks": tasks}
 
 
 def task_block(state, task):
@@ -406,9 +538,8 @@ def report(state, data, directory):
         usage = object_value(data["usage"], "usage")
         result["usage"] = {}
         for key, value in usage.items():
-            require(key in ("tokens", "billed", "estimated", "quota"), "Unknown usage field")
-            require(type(value) in (int, float) and 0 <= value < float("inf"), "Invalid usage value")
-            result["usage"][key] = value
+            require(key in USAGE or key in LEGACY_USAGE, "Unknown usage field")
+            result["usage"][key] = None if value is None else amount(value, "usage value")
     checks = []
     for raw in list_value(data.get("evidence", []), "evidence"):
         evidence = object_value(raw, "evidence")
@@ -568,22 +699,10 @@ def status(state):
     block = dispatch_block(state)
     waiting = {task["id"]: (block or task_block(state, task)) for task in state["tasks"].values()
                if task["state"] == "pending"}
-    usage = {}
-    samples = {}
-    for task in state["tasks"].values():
-        if "source_run" in task:
-            continue
-        for attempt in task["attempts"]:
-            latest = {}
-            for entry in attempt.get("reports", []):
-                latest.update(entry["report"].get("usage", {}))
-            for key, value in latest.items():
-                usage[key] = usage.get(key, 0) + value
-                samples[key] = samples.get(key, 0) + 1
+    totals = usage_totals(state)
     return {
-        **state, "waiting": waiting,
-        "usage": {k: usage.get(k) for k in ("tokens", "billed", "estimated", "quota")},
-        "usage_samples": samples,
+        **state, "waiting": waiting, "usage": totals["total"], "usage_samples": totals["samples"],
+        "usage_unknown": totals["unknown"], "usage_by_task": totals["tasks"],
     }
 
 
@@ -629,7 +748,14 @@ def integrate(state, directory, project):
     current = snapshot(project)
     require(current and current["revision"] == state["base"]["revision"], "Original Git HEAD changed; revise the plan", 4)
     root = directory / state["id"] / "integration"
-    result = git_api()["integrate"](project, root, state["base"]["revision"], changes)
+    api = git_api()
+    try:
+        result = api["integrate"](project, root, state["base"]["revision"], changes)
+    except api["MergeConflict"] as error:
+        owners = {change[1]: key for key, change in zip(
+            [key for key, task in state["tasks"].items() if task["paths"]], changes)}
+        conflicts = [{"task": owners[item["commit"]], **item} for item in error.conflicts]
+        raise Rejected(str(error), 3, {"conflicts": conflicts}) from error
     state["integration"] = result
     return result
 
@@ -694,6 +820,7 @@ def main():
     parser.add_argument("--schema-version", action="store_true")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("plan")
+    commands.add_parser("dispatch")
     for name in ("run", "report", "status", "resume", "verify", "cancel", "retry", "revise", "worktree", "integrate", "control"):
         command = commands.add_parser(name)
         command.add_argument("id")
@@ -713,7 +840,10 @@ def main():
                 print(result["version"] if args.version else result["schema"])
             return 0
         require(args.command, "Choose an operation; see --help")
-        data = input_json() if args.command in ("plan", "report", "revise", "control") else None
+        data = input_json() if args.command in ("plan", "report", "revise", "control", "dispatch") else None
+        if args.command == "dispatch":
+            print(json.dumps({"schema": SCHEMA, **dispatch(data)}, indent=None if args.json else 2))
+            return 0
         os.umask(0o077)
         project = get_project(args.project)
         directory = state_dir(project)
@@ -765,7 +895,10 @@ def main():
     except (Rejected, ValueError, RecursionError, OSError, sqlite3.Error, subprocess.TimeoutExpired, RuntimeError) as error:
         code = error.code if isinstance(error, Rejected) else 2
         message = stored_text(str(error) or type(error).__name__, "error")
-        output = json.dumps({"schema": SCHEMA, "error": message}) if args.json else f"hypercoop: {message}"
+        details = getattr(error, "details", {})
+        output = (json.dumps({"schema": SCHEMA, "error": message, **details}) if args.json else
+                  f"hypercoop: {message}" + "".join(f"\n  {item['task']}: {', '.join(item['paths'])}"
+                                                    for item in details.get("conflicts", [])))
         print(output, file=sys.stderr)
         return code
 

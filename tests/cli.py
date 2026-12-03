@@ -231,6 +231,80 @@ class Coordination(unittest.TestCase):
         self.report(run, "accepted")
         self.assertEqual(self.cli("verify", run)["outcome"], "verified")
 
+    def test_usage_totals_mark_unknown_and_budget_blocks_dispatch(self):
+        self.plan["tasks"].append({"id": "T2", "role": "qa", "brief": "Read again", "criteria": ["C"]})
+        self.plan["limits"] = {"concurrency": 2, "tokens": 100, "usd": 0}
+        self.assertIn("USD limit", self.cli("plan", data=self.plan, code=2)["error"])
+        self.plan["limits"]["usd"] = 5
+        run = self.start()
+        self.cli("run", run)
+        self.report(run, "started", native_id="w", usage={"input_tokens": -1}, code=2)
+        self.report(run, "started", native_id="w", usage={"input_tokens": 60, "output_tokens": 50, "usd": None})
+        self.report(run, "review", evidence=[self.evidence], usage={"input_tokens": None, "usd": 0.5})
+        status = self.cli("status", run)
+        task = status["usage_by_task"]["T"]
+        self.assertEqual((task["usage"]["input_tokens"], task["usage"]["usd"]), (60, 0.5))
+        self.assertIsNone(task["usage"]["cache_read_input_tokens"])
+        self.assertEqual(task["unknown"], ["cache_read_input_tokens", "cache_creation_input_tokens", "quota"])
+        self.assertIsNone(status["usage"]["tokens"])
+        self.assertEqual(status["usage"]["output_tokens"], 50)
+        self.assertIn("Token budget reached: 110 recorded of 100", self.cli("run", run, code=3)["error"])
+        self.assertIn("Token budget", self.cli("status", run)["waiting"]["T2"])
+        self.plan["limits"] = {"concurrency": 2, "usd": 1}
+        run = self.start()
+        self.cli("run", run)
+        self.report(run, "started", native_id="w", usage={"tokens": 10, "usd": 1.5})
+        self.assertEqual(self.cli("status", run)["usage"]["tokens"], 10)
+        self.assertIn("USD budget reached", self.cli("run", run, code=3)["error"])
+
+    def test_dispatch_decides_per_layer_without_state(self):
+        def task(key, kind, reads=(), writes=(), **extra):
+            return {"id": key, "class": kind, "tau": 8000, "reads": list(reads), "writes": list(writes),
+                    "verifiable": True, **extra}
+        data = {"concurrency": 3, "c_alg": 1000, "tasks": [
+            task("a", "broad", ["src/a"]), task("b", "broad", ["src/b"]), task("c", "broad", ["src/c"]),
+            task("dup", "broad", ["src/a"], verifiable=False, tau=1000),
+            task("w1", "impl", writes=["api"], depends_on=["a"]),
+            task("w2", "impl", ["api/schema"], ["client"], depends_on=["a"]),
+            task("l", "lookup", ["docs"], depends_on=["w1"]), task("m", "lookup", ["src"], depends_on=["w1"]),
+        ]}
+        result = self.cli("dispatch", data=data)
+        self.assertFalse(result["priors"]["calibrated"])
+        first, second, third = result["layers"]
+        self.assertEqual(first["groups"], [["a", "dup"], ["b"], ["c"]])
+        self.assertEqual((first["rho"], first["parallel"], first["k"]), (2.5, True, 3))
+        self.assertIn("verify dup", first["reason"])
+        self.assertEqual(second["writers"], [["w1", "w2"]])
+        self.assertIn("shared contract written by w1", second["reason"])
+        self.assertEqual((third["parallel"], third["k"]), (False, 1))
+        data["tasks"][5]["reads"] = []
+        self.assertEqual(self.cli("dispatch", data=data)["layers"][1]["writers"], [["w1"], ["w2"]])
+        data["alpha"] = 4
+        self.assertFalse(self.cli("dispatch", data=data)["layers"][0]["parallel"])
+        data["tasks"][0]["depends_on"] = ["l"]
+        self.assertIn("cycle", self.cli("dispatch", data=data, code=2)["error"])
+        self.cli("dispatch", data={**data, "tasks": [task("x", "guess")]}, code=2)
+        self.assertFalse((Path(self.temp.name) / "state").exists())
+
+    def test_conflicting_accepted_commits_block_integration(self):
+        self.plan["tasks"].append({"id": "W2", "role": "implementer", "brief": "Also update data",
+                                      "criteria": ["C"], "paths": ["data"]})
+        run = self.write_plan()
+        for key in ("W", "W2"):
+            self.assertEqual(self.cli("run", run)["id"], key)
+            worker = Path(self.cli("worktree", run, key)["path"])
+            (worker / "data").write_text(f"{key} edit\n")
+            self.git("commit", "-qam", key, cwd=worker)
+            self.report(run, "review", task=key, commit=self.git("rev-parse", "HEAD", cwd=worker))
+            self.report(run, "accepted", task=key)
+        before = self.git("worktree", "list", "--porcelain")
+        blocked = self.cli("integrate", run, code=3)
+        self.assertEqual([(item["task"], item["paths"]) for item in blocked["conflicts"]], [("W2", ["data"])])
+        self.assertEqual((self.project / "data").read_text(), "start\n")
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+        self.assertNotIn("integration", self.cli("status", run))
+        self.assertEqual(self.cli("resume", run)["next"], "integrate")
+
 
 if __name__ == "__main__":
     unittest.main()

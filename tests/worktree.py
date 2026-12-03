@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
-from hypercoop_worktree import GitError, integrate, prepare, snapshot, validate
+from hypercoop_worktree import GitError, MergeConflict, integrate, prepare, snapshot, validate
 
 
 def git(path, *args):
@@ -65,6 +65,30 @@ class WorktreeTests(unittest.TestCase):
             integrate(self.project, destination, self.base, [left, right])
         self.assertFalse(destination.exists())
         self.assertEqual((self.project / "a").read_text(), "first\n")
+
+    def test_merges_nearby_edits_in_one_file(self):
+        (self.project / "a").write_text("".join(f"{line}\n" for line in range(10)))
+        git(self.project, "commit", "-qam", "lines")
+        self.base = snapshot(self.project)["revision"]
+        lines = [str(line) for line in range(10)]
+        drafts = []
+        for name, index in (("left", 5), ("right", 7)):
+            edited = lines[:index] + [name] + lines[index + 1:]
+            drafts.append(self.draft(name, "a", "\n".join(edited) + "\n"))
+        destination = self.state / "integration"
+        integrate(self.project, destination, self.base, drafts)
+        self.assertEqual((destination / "a").read_text().splitlines()[5:8], ["left", "6", "right"])
+
+    def test_dry_run_reports_each_conflicting_commit(self):
+        left = self.draft("left", "a", "left\n")
+        right = self.draft("right", "a", "right\n")
+        other = self.draft("other", "b", "other\n")
+        refs = git(self.project, "for-each-ref")
+        with self.assertRaises(MergeConflict) as raised:
+            integrate(self.project, self.state / "integration", self.base, [left, right, other])
+        self.assertEqual(raised.exception.conflicts, [{"commit": right[1], "paths": ["a"]}])
+        self.assertEqual(git(self.project, "for-each-ref"), refs)
+        self.assertFalse((self.state / "integration").exists())
 
     def test_validates_scope_cleanliness_and_registered_worktree(self):
         directory, commit, paths = self.draft("left", "a", "left\n")
