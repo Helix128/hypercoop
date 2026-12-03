@@ -46,8 +46,6 @@ Hypercoop records the resulting requirements and acceptance criteria, claims eli
 
 Codex and Claude Code use the native tools available in the current session. The Antigravity profile focuses on preparing briefs and checking the results of native Swarm in a separate official session started by you. [Client profiles](skills/hypercoop/references/clients.md)
 
-Codex pilots covered isolated context, overlapping branches, cancellation, three decision cases, and two delegated implementation cases.
-
 <h2 id="documentation"><img alt="Documentation" src="docs/assets/headings/h2-documentation.svg" height="44"></h2>
 
 Start with the [skill](skills/hypercoop/SKILL.md) and the [CLI walkthrough](skills/hypercoop/references/workflow.md), and the [client profiles](skills/hypercoop/references/clients.md) for native delegation.
