@@ -15,44 +15,19 @@ case "$2" in
 esac
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+. "$root/internal/application/install.sh"
+. "$root/internal/adapters/skill-files.sh"
+
 source_skill="$root/skills/hypercoop"
 target="$skills/hypercoop"
 marker=.hypercoop-installed
-if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target/$marker" ]; }; then
-    printf 'Existing unmanaged skill at %s\n' "$target" >&2
-    exit 1
-fi
 
-if [ -L "$target/$marker" ] || [ -L "$target/references" ] ||
-    [ -L "$target/SKILL.md" ] || [ -L "$target/references/clients.md" ]; then
-    printf 'Unexpected symlink in %s\n' "$target" >&2
-    exit 1
-fi
-
-if [ "$1" = uninstall ]; then
-    if [ -f "$target/$marker" ]; then
-        rm -f -- "$target/SKILL.md" "$target/references/clients.md" "$target/$marker"
-        rmdir -- "$target/references" "$target"
-    fi
-    exit
-fi
-
-if [ -f "$target/$marker" ]; then
-    if [ "$1" = install ] && ! diff -qr -x "$marker" "$source_skill" "$target"; then
-        printf 'Use update to replace the managed skill at %s\n' "$target" >&2
-        exit 1
-    fi
-fi
-mkdir -p -- "$skills"
-staging=$(mktemp -d "$skills/.hypercoop.XXXXXX")
-trap 'rm -rf -- "$staging"' EXIT
-cp -R -- "$source_skill/." "$staging/"
-touch "$staging/$marker"
-if [ -d "$target" ]; then
-    # Stage beside each destination so a reader never sees a truncated file.
-    mv -- "$staging/references/clients.md" "$target/references/clients.md"
-    mv -- "$staging/SKILL.md" "$target/SKILL.md"
-else
-    mv -T -- "$staging" "$target"
-fi
-printf '%s\n' "$target"
+status=0
+install_skill "$1" || status=$?
+case "$status" in
+    3) printf 'Existing unmanaged skill at %s\n' "$target" >&2 ;;
+    4) printf 'Unexpected symlink in %s\n' "$target" >&2 ;;
+    5) printf 'Use update to replace the managed skill at %s\n' "$target" >&2 ;;
+    *) exit "$status" ;;
+esac
+exit 1
