@@ -53,6 +53,6 @@ The office workflow turns an open request into testable requirements, schedules 
 | Skill and CLI contract | Count exactly 750 tokens. Validate invalid plans, cycles, concurrent claims, duplicate reports, recovery, cancellation, and revision. |
 | Read-only workflow | Exercise the same requirement in native Codex and Claude sessions. Include a sequential fallback and compare repository state before and after. |
 | Installer | Exercise single and dual clients, both scopes, legacy migration, partial uninstall, collisions, symlinks, and interruption. |
-| Release candidate | Exercise the TUI in a pseudoterminal, argument mode, cancellation, invalid checksum, and a packaged installation from an empty directory. |
+| Packaged installer | Automated tests cover the TUI in a pseudoterminal, argument mode, cancellation, checksum rejection, and installation from the release archive. |
 | Authorized write workflow | Exercise compatible changes, conflict, stale evidence, incomplete verification, and maintenance handoff. |
 | Publication | Record results in the [validation log](benchmarks/status.md). A release owner authorizes publication after required gates pass. |
