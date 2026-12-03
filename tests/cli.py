@@ -76,10 +76,11 @@ class Coordination(unittest.TestCase):
     def test_optional_hypercompact_evidence(self):
         run = self.start()
         self.cli("run", run)
-        reference = {"id": "a" * 32, "session": "b" * 32, "first": 2, "last": 4}
+        reference = {"id": "a" * 12, "session": "b" * 32, "first": 2, "last": 4}
         linked = {**self.evidence, "hypercompact": reference}
         self.report(run, "review", code=2,
                     evidence=[{**linked, "hypercompact": {**reference, "session": "--agent"}}])
+        self.report(run, "review", code=2, evidence=[{**linked, "hypercompact": {**reference, "id": "a" * 7}}])
         self.report(run, "review", evidence=[linked])
         self.report(run, "accepted")
 
@@ -279,6 +280,9 @@ class Coordination(unittest.TestCase):
         self.assertEqual((third["parallel"], third["k"]), (False, 1))
         data["tasks"][5]["reads"] = []
         self.assertEqual(self.cli("dispatch", data=data)["layers"][1]["writers"], [["w1"], ["w2"]])
+        data["tasks"][1]["class"] = "lookup"
+        self.assertEqual(self.cli("dispatch", data=data)["layers"][0]["k"], 1)
+        data["tasks"][1]["class"] = "broad"
         data["alpha"] = 4
         self.assertFalse(self.cli("dispatch", data=data)["layers"][0]["parallel"])
         data["tasks"][0]["depends_on"] = ["l"]

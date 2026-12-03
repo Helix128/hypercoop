@@ -348,13 +348,13 @@ def dispatch_layer(index, tasks, concurrency, priors):
     groups = merge_groups(readers, lambda a, b: jaccard(tasks[a]["reads"], tasks[b]["reads"]) > priors["jaccard"])
     taus = [sum(tasks[key]["tau"] for key in group) for group in groups]
     rho = round(sum(taus) / (max(taus) + priors["c_alg"]), 4) if taus else 0
-    # ponytail: mixed classes take the loosest cap; per-class caps if calibration shows it matters.
+    # Mixed classes take the strictest cap, the conservative default until calibration says otherwise.
     caps = [CLASS_CAP[tasks[key]["class"]] or concurrency for key in readers]
-    k = min(len(groups), concurrency, max(caps)) if groups else 0
+    k = min(len(groups), concurrency, min(caps)) if groups else 0
     parallel = rho > priors["alpha"] and k > 1
     if groups:
         reasons.append(f"rho {rho:g} {'>' if rho > priors['alpha'] else '<='} alpha {priors['alpha']:g}; "
-                       f"k = min({len(groups)} groups, concurrency {concurrency}, class cap {max(caps)})")
+                       f"k = min({len(groups)} groups, concurrency {concurrency}, class cap {min(caps)})")
         k = k if parallel else 1
         reasons.append(f"parallel with k {k}" if parallel else "serial with one agent")
     # Single writer unless write sets are disjoint and no writer owns a shared contract (hub).
@@ -494,8 +494,9 @@ def compact_reference(value):
     value = object_value(value, "hypercompact reference")
     require(value.keys() == {"id", "session", "first", "last"},
             "Hypercompact evidence requires id, session, first and last")
-    for field in ("id", "session"):
-        require(isinstance(value[field], str) and re.fullmatch(r"[0-9a-f]{32}", value[field]),
+    # Hook sessions mint short recovery IDs (a unique prefix of 8+ hex digits); sessions stay 32.
+    for field, pattern in (("id", r"[0-9a-f]{8,32}"), ("session", r"[0-9a-f]{32}")):
+        require(isinstance(value[field], str) and re.fullmatch(pattern, value[field]),
                 f"Invalid Hypercompact {field}")
     first = natural(value["first"], "first line")
     last = natural(value["last"], "last line")
