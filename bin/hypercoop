@@ -400,13 +400,27 @@ def dispatch_block(state):
         return "Dispatch limit reached"
     if sum(task["state"] in ACTIVE for task in tasks) >= state["limits"]["concurrency"]:
         return "Concurrency limit reached"
-    total = usage_totals(state)["total"]
-    tokens = sum(total[key] or 0 for key in TOKEN_USAGE)
+    tokens, usd = budget_used(state)
     for name, used, limit in (("Token", tokens, state["limits"].get("tokens")),
-                              ("USD", total["usd"] or 0, state["limits"].get("usd"))):
+                              ("USD", usd, state["limits"].get("usd"))):
         if limit is not None and used >= limit:
             return f"{name} budget reached: {used:g} recorded of {limit:g} (unknown usage is not counted)"
     return None
+
+
+def budget_used(state):
+    """Tokens and USD counted against budgets. Per attempt, detailed token fields replace the
+    legacy ``tokens`` total and ``usd`` replaces legacy ``billed``, so mixed reports never double count."""
+    tokens = usd = 0
+    for task in state["tasks"].values():
+        if "source_run" in task:
+            continue
+        for attempt in task["attempts"]:
+            latest = attempt_usage(attempt)
+            detailed = [latest[key] for key in TOKEN_USAGE[:-1] if key in latest]
+            tokens += sum(detailed) if detailed else latest.get("tokens", 0)
+            usd += latest.get("usd", latest.get("billed", 0))
+    return tokens, usd
 
 
 def attempt_usage(attempt):
