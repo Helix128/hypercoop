@@ -1,32 +1,48 @@
-# HyperCoop
+![HyperCoop with a violet branching mark on a dark grid](docs/assets/hypercoop-hero.png)
 
-HyperCoop runs a roundtable of native subagents in a single client session. It gathers evidence in parallel, evaluates a proposal and its strongest alternative independently, and reports a recommendation with sources and unresolved disagreements.
+**HyperCoop** helps you turn an open question into a decision your coding agent can act on. Talk through the goal, compare viable options, and turn the chosen direction into a plan with checks for each milestone.
 
-**Version 0.1.0-dev.** The skill is ready for pilot use. The stable release requires native validation in Codex, Claude Code and Antigravity. [Roadmap and acceptance criteria](KICKOFF.md)
+When independent work can help, HyperCoop gives native subagents focused assignments and brings their findings back together. Use it to challenge a proposal, investigate a decision in parallel, or coordinate an implementation you've approved.
 
-## Install
+[Install](#install-and-launch) · [See an example](#example) · [How it works](#how-it-works) · [Documentation](#documentation)
 
-From a checkout on Linux, install the skill into the client you will use.
+<h2 id="install-and-launch"><img alt="Install and launch" src="docs/assets/headings/h2-install-and-launch.svg" height="44"></h2>
+
+From a local checkout on Linux, install the skill for your client:
 
 ```sh
 ./install.sh install codex
+# or
 ./install.sh install claude
 ```
 
-Codex uses `~/.agents/skills`. Claude Code uses `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills`. For project installation, create `.agents/skills` or `.claude/skills` in the project and pass its absolute path as `HYPERCOOP_SKILLS_DIR`. Run the script with `update` to refresh a managed installation, or `uninstall` to remove it. Installation rejects an unmanaged skill at the same path. [Codex skills](https://learn.chatgpt.com/docs/build-skills) · [Claude Code skills](https://code.claude.com/docs/en/skills)
+Open the same client and invoke `$hypercoop` in Codex or `/hypercoop` in Claude Code. To refresh a managed installation, run `./install.sh update codex` or `./install.sh update claude`.
 
-Open a session in the chosen client. Invoke `$hypercoop` in Codex or `/hypercoop` in Claude Code, followed by a question, constraints and optional limits. For example, ask whether to keep a database migration in one release, set a concurrency limit of two, and require a read-only recommendation with evidence.
+<details>
+<summary>Install inside a project</summary>
 
-Antigravity validation is performed only in a separate official session started directly by the user. Using Antigravity from Codex or Claude, including `agy -p`, is prohibited. [Agent instructions](AGENTS.md)
+Set `HYPERCOOP_SKILLS_DIR` to your project's absolute `.agents/skills` path for Codex or `.claude/skills` path for Claude Code. Pass the corresponding client to the installer.
 
-## How a run starts
+</details>
 
-HyperCoop first clarifies the outcome with you. It checks facts it can verify, explains viable options when the decision is open, and turns the selected direction into ordered steps with measurable checks. A planning request ends with that plan. If you have authorized execution, HyperCoop carries the plan into the native workflow and returns to you when new evidence changes a material choice.
+<h2 id="example"><img alt="Example" src="docs/assets/headings/h2-example.svg" height="44"></h2>
 
-## Controls and errors
+> Use HyperCoop to decide whether to ship this database migration in one release or in stages. Start with a read-only review. I care about rollback time and keeping downtime below five minutes.
 
-The skill resolves the current client and its capabilities before dispatch, chooses a client-specific route, and uses at most two simultaneous workers by default. Model, effort, telemetry and hard permission controls depend on the host. A run reports complete, partial or blocked. Supply a deadline, maximum dispatch count or allowed models when those limits matter. A strict limit beyond the host's controls blocks the affected dispatches. The run record stays in-session by default.
+HyperCoop checks what the code and deployment docs say. If the decision hinges on a fact it can verify, it checks that fact. If the trade-off depends on how much rollout complexity you want to take on, it asks. Independent reviewers can examine the proposal and its strongest alternative against the same criteria. You get a recommendation, the evidence behind it, and a plan with a rollback check.
 
-Hypercompact is optional.
+<h2 id="how-it-works"><img alt="How it works" src="docs/assets/headings/h2-how-it-works.svg" height="44"></h2>
 
-Run `tests/install.sh` to verify installation, update, removal and conflict handling in temporary directories.
+1. **Define success together.** Clarify the goal, constraints, and what a good result looks like.
+2. **Compare options.** Gather evidence, challenge assumptions, and bring the material choices back to you.
+3. **Make a plan.** Set milestones, dependencies, and checks. Delegate independent work when execution is authorized and the client can support it.
+4. **Verify the result.** Check the work against the original goal and surface unresolved disagreements or gaps.
+
+Codex and Claude Code use the native tools available in the current session. The Antigravity profile focuses on preparing briefs and checking the results of native Swarm in a separate official session started by you. [Client profiles](skills/hypercoop/references/clients.md)
+
+<h2 id="documentation"><img alt="Documentation" src="docs/assets/headings/h2-documentation.svg" height="44"></h2>
+
+- [Skill and execution controls](skills/hypercoop/SKILL.md)
+- [Roadmap](KICKOFF.md)
+
+Part of the **HyperAI** family alongside [Hypercompact](https://github.com/Helix128/hypercompact).
