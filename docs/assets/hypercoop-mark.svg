@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 178" role="img" aria-labelledby="title">
+  <title id="title">HyperCoop branching node</title>
+  <defs>
+    <linearGradient id="metal" x2=".7" y2="1">
+      <stop stop-color="#e4d9ff"/>
+      <stop offset="1" stop-color="#af89f0"/>
+    </linearGradient>
+    <g id="symbol">
+      <path d="M49 79h52l30-47h24M101 79l30 47h24" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M12 66l13-13h27l13 13v27l-13 13H25L12 93zM155 19l13-13h27l13 13v27l-13 13h-27l-13-13zM155 113l13-13h27l13 13v27l-13 13h-27l-13-13z" fill="currentColor"/>
+    </g>
+  </defs>
+  <use href="#symbol" x="4" y="16" color="#7763ad"/>
+  <use href="#symbol" y="10" color="#d2bcfa"/>
+  <path d="M12 76l13-13h27l13 13v27l-13 13H25L12 103zM155 29l13-13h27l13 13v27l-13 13h-27l-13-13zM155 123l13-13h27l13 13v27l-13 13h-27l-13-13z" fill="url(#metal)" stroke="#eee4ff" stroke-width="1.5"/>
+  <path d="M65 84h32l31-47h27M106 97l29 47h20" fill="none" stroke="#f0e4ff" stroke-width="2" opacity=".72"/>
+</svg>
