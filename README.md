@@ -44,5 +44,3 @@ Codex and Claude Code use the native tools available in the current session. The
 
 - [Skill and execution controls](skills/hypercoop/SKILL.md)
 - [Roadmap](KICKOFF.md)
-
-Part of the **HyperAI** family alongside [Hypercompact](https://github.com/Helix128/hypercompact).
