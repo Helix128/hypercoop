@@ -37,3 +37,15 @@ C08 used two native workers, each assigned one module in a scratch copy. The coo
 ## Reproducibility
 
 Use the [corpus](corpus.md) and [run record](run-template.md). Source references for native controls are the [Codex subagent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents) and the [Claude Code subagent guide](https://code.claude.com/docs/en/sub-agents).
+
+## CLI candidate 0.2.0-dev
+
+| Scenario | Observation |
+| --- | --- |
+| Skill budget | 750 body tokens with tiktoken 0.12.0 and o200k_base. |
+| Installed CLI, native Codex | Two scoped read-only fixture assignments were claimed and performed through the native worker tool. Resume showed one outstanding attempt. Both criteria verified after coordinator review and Git status stayed clean. The worker obeyed read-only instructions in the development session. |
+| CLI and Git lifecycle | Automated cases exercise concurrent claims, cancellation confirmation, requirement revision, stale evidence, control review, path-scoped worktrees, conflict, and preservation of user changes. CLI tests also run against user- and project-scope executables. |
+| Release TUI | Pseudoterminal and noninteractive tests use a real archive and local download fixtures. They exercise scope selection, cancellation, integrity checks, archive validation, and recovery after interruption. Both client destinations are covered. |
+| Native Claude Code | Installation and programmatic workflow fixtures are covered. A native Claude Code session is needed to qualify discovery, delegation, and reconciliation. |
+
+The Codex fixture uses the current session's inherited route. Effective model, billed usage, and provider-side timing were unavailable. Local file checks use the release assets before publication. The native fixture validates coordination and evidence tracking for two synthetic requirements.

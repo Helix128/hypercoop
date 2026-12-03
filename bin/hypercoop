@@ -1,0 +1,774 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+import uuid
+import zipfile
+from datetime import date
+from pathlib import Path
+
+SCHEMA = 1
+MAX_INPUT = 1024 * 1024
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+ROLES = {
+    "coordinator": "Reconcile constraints, priorities and outstanding decisions.",
+    "analyst": "Clarify user needs and identify observable acceptance criteria.",
+    "designer": "Describe interfaces, compatibility and rollback.",
+    "implementer": "Implement only the authorized paths in the assigned worktree.",
+    "qa": "Test the assigned criteria against the supplied snapshot.",
+    "security": "Check defensive controls and record findings with evidence.",
+    "maintenance": "Document reproducible checks, ownership and remaining risks.",
+    "worker": "Execute the scoped assignment and report evidence.",
+}
+ACTIVE = {"assigned", "review", "cancelling"}
+
+
+class Rejected(Exception):
+    def __init__(self, message, code=2):
+        super().__init__(message)
+        self.code = code
+
+
+def require(condition, message, code=2):
+    if not condition:
+        raise Rejected(message, code)
+
+
+def package_version():
+    executable = Path(sys.argv[0]).resolve()
+    if zipfile.is_zipfile(executable):
+        with zipfile.ZipFile(executable) as bundle:
+            return bundle.read("VERSION").decode().strip()
+    return executable.parent.parent.joinpath("VERSION").read_text().strip()
+
+
+def git_api():
+    sys.dont_write_bytecode = True
+    import hypercoop_worktree
+    return vars(hypercoop_worktree)
+
+
+def object_value(value, name):
+    require(isinstance(value, dict), f"{name} must be an object")
+    return value
+
+
+def list_value(value, name):
+    require(isinstance(value, list), f"{name} must be an array")
+    return value
+
+
+def text_value(value, name):
+    require(isinstance(value, str) and value.strip(), f"{name} must be a nonempty string")
+    return value
+
+
+def identifier(value, name):
+    require(isinstance(value, str) and ID.fullmatch(value), f"Invalid {name}")
+    return value
+
+
+def natural(value, name, maximum=10**9):
+    require(type(value) is int and 0 < value <= maximum, f"{name} must be between 1 and {maximum}")
+    return value
+
+
+def object_items(value, name):
+    items = {}
+    for raw in list_value(value, name):
+        item = object_value(raw, name)
+        key = identifier(item.get("id"), name + " ID")
+        require(key not in items, f"Duplicate {name} ID: {key}")
+        items[key] = item
+    require(items, f"{name} must not be empty")
+    return items
+
+
+def refs(value, known, name):
+    result = [identifier(key, name) for key in list_value(value, name)]
+    require(len(result) == len(set(result)) and all(key in known for key in result), f"Invalid {name}")
+    return result
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def invalid_constant(value):
+    raise Rejected(f"Invalid JSON constant: {value}")
+
+
+def input_json():
+    content = sys.stdin.buffer.read(MAX_INPUT + 1)
+    require(len(content) <= MAX_INPUT, "Input exceeds 1 MiB")
+    return object_value(json.loads(content, object_pairs_hook=unique_object, parse_constant=invalid_constant), "Input")
+
+
+def stored_text(value, name):
+    value = text_value(value, name)
+    value = re.sub(
+        r"(?i)\b(password|secret|api[_ -]?key|access[_ -]?token)\s*[:=]\s*\S+",
+        r"\1=[redacted]", value,
+    )
+    return re.sub(r"(?i)\bbearer\s+\S+|\b(?:sk-|gh[pousr]_)[\w-]{10,}", "[redacted]", value)
+
+
+def state_dir(project):
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state").resolve()
+    path = root / "hypercoop" / hashlib.sha256(os.fsencode(project)).hexdigest()
+    require(path.resolve() == path and path != project and project not in path.parents,
+            "State must be outside the project and free of symlinks", 3)
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for private in (path.parent, path):
+        info = private.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077, f"Private state directory required: {private}", 3)
+    return path
+
+
+def open_state(path):
+    file = path / "runs.sqlite3"
+    fd = os.open(file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077 and info.st_nlink == 1, "Private state database required", 3)
+    finally:
+        os.close(fd)
+    db = sqlite3.connect(file, timeout=30)
+    db.execute("BEGIN IMMEDIATE")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    require(version in (0, SCHEMA), f"State schema {version} cannot be opened by schema {SCHEMA}", 3)
+    if version == 0:
+        db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, state TEXT NOT NULL)")
+        db.execute(f"PRAGMA user_version = {SCHEMA}")
+    return db
+
+
+def git_probe(directory, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(directory), *args],
+        capture_output=True, timeout=10, env=env,
+    )
+
+
+def get_project(path):
+    directory = Path(path).expanduser().resolve(strict=True)
+    require(directory.is_dir(), "Project must be a directory")
+    result = git_probe(directory, "rev-parse", "--show-toplevel")
+    return Path(os.fsdecode(result.stdout.rstrip(b"\n"))).resolve() if result.returncode == 0 else directory
+
+
+def safe_path(value):
+    require(isinstance(value, str) and value and not any(char in value for char in "\\\x00\r\n") and
+            all(part.casefold() not in {"", ".", "..", ".git"} for part in value.split("/")),
+            "Authorized paths must be explicit relative paths")
+    return value
+
+
+def paths_overlap(first, second):
+    return first == second or first.startswith(second + "/") or second.startswith(first + "/")
+
+
+def plan(data, project):
+    client = data.get("client")
+    require(client in ("codex", "claude"), "Use the active Codex or Claude client", 3)
+    requirements = object_items(data.get("requirements"), "requirements")
+    criteria = object_items(data.get("criteria"), "criteria")
+    tasks = object_items(data.get("tasks"), "tasks")
+    limits = object_value(data.get("limits", {}), "limits")
+    mode = data.get("mode", "read")
+    require(mode in ("read", "write"), "Mode must be read or write")
+    authorization = data.get("authorization")
+    if mode == "write":
+        auth = object_value(authorization, "authorization")
+        require(auth.get("approved") is True, "Explicit write authorization required", 3)
+        require(auth.get("isolation") == "confirmed", "Confirm effective client isolation before planning writes", 3)
+        authorization = {
+            "approved": True, "isolation": "confirmed",
+            "by": stored_text(auth.get("by"), "approver"),
+            "reference": stored_text(auth.get("reference"), "authorization reference"),
+        }
+    else:
+        authorization = None
+    for key, req in requirements.items():
+        requirements[key] = {"id": key, "text": stored_text(req.get("text"), "requirement text")}
+        for field in ("user", "priority", "owner", "exclusions"):
+            if field in req:
+                requirements[key][field] = stored_text(req[field], field)
+    for key, criterion in criteria.items():
+        requirement = identifier(criterion.get("requirement"), "requirement ID")
+        require(requirement in requirements, "Unknown requirement")
+        criteria[key] = {
+            "id": key, "requirement": requirement, "text": stored_text(criterion.get("text"), "criterion text"),
+        }
+    require({c["requirement"] for c in criteria.values()} == requirements.keys(), "Every requirement needs a criterion")
+    for key, task in tasks.items():
+        role = identifier(task.get("role"), "role")
+        require(role in ROLES, f"Unknown role: {role}")
+        paths = [safe_path(path) for path in list_value(task.get("paths", []), "paths")]
+        require(len(paths) == len(set(paths)), "Duplicate authorized path")
+        require(not paths or (mode == "write" and role == "implementer"), "Paths require an authorized implementer", 3)
+        require(role != "implementer" or bool(paths), "Implementer requires authorized paths", 3)
+        require(type(task.get("integrated", False)) is bool, "integrated must be boolean")
+        require(not task.get("integrated") or (mode == "write" and not paths),
+                "Integrated checks must be read-only tasks in write mode", 3)
+        tasks[key] = {
+            "id": key, "role": role, "brief": stored_text(task.get("brief"), "task brief"),
+            "guidance": ROLES[role], "criteria": refs(task.get("criteria"), criteria, "criteria"),
+            "depends_on": refs(task.get("depends_on", []), tasks, "dependencies"), "paths": paths,
+            "integrated": task.get("integrated", False), "state": "pending", "attempts": [],
+        }
+        require(tasks[key]["criteria"], f"Task {key} needs a criterion")
+    require({c for task in tasks.values() for c in task["criteria"]} == criteria.keys(),
+            "Every criterion needs an assigned task")
+    ordered = {}
+    integrated_dependents = set()
+    while ready := [key for key in tasks if key not in ordered and set(tasks[key]["depends_on"]) <= ordered.keys()]:
+        for key in ready:
+            task = tasks[key]
+            ordered[key] = task
+            if task["integrated"] or integrated_dependents.intersection(task["depends_on"]):
+                integrated_dependents.add(key)
+    require(ordered.keys() == tasks.keys(), "Task dependencies contain a cycle")
+    tasks = ordered
+    writers = {key for key, task in tasks.items() if task["paths"]}
+    if mode == "write":
+        require(writers, "Write mode needs at least one implementer")
+        require({c for task in tasks.values() if task["integrated"] for c in task["criteria"]} == criteria.keys(),
+                "Write mode needs integrated checks covering every criterion")
+        require(not writers.intersection(integrated_dependents),
+                "Implementers cannot depend on integrated checks")
+    for control in list_value(data.get("controls", []), "controls"):
+        object_value(control, "control")
+    controls = object_items(data["controls"], "controls") if data.get("controls") else {}
+    for key, control in controls.items():
+        controls[key] = {field: stored_text(control.get(field), f"control {field}") for field in
+                         ("source", "version", "owner", "review_date")}
+        require(controls[key]["source"].startswith("https://"), "Control source must be HTTPS")
+        controls[key]["criteria"] = refs(control.get("criteria"), criteria, "control criteria")
+        require(controls[key]["criteria"], "Control needs evidence criteria")
+    context = object_value(data.get("context", {}), "context")
+    if controls:
+        require(all(field in context for field in ("jurisdiction", "sector", "data", "third_parties", "owner")),
+                "Compliance needs jurisdiction, sector, data, third_parties and owner")
+    base = git_api()["snapshot"](project) if mode == "write" else snapshot(project)
+    return {
+        "id": uuid.uuid4().hex, "project": str(project), "client": client, "mode": mode,
+        "goal": stored_text(data.get("goal"), "goal"), "requirements": requirements, "criteria": criteria,
+        "context": {key: stored_text(value, key) for key, value in context.items()}, "controls": controls,
+        "assumptions": [stored_text(item, "assumption") for item in list_value(data.get("assumptions", []), "assumptions")],
+        "decisions": [stored_text(item, "decision") for item in list_value(data.get("decisions", []), "decisions")],
+        "authorization": authorization, "tasks": tasks, "start": time.time(), "cancelled": False,
+        "limits": {
+            "concurrency": natural(limits.get("concurrency", 1), "concurrency", 64),
+            "dispatches": natural(limits.get("dispatches", len(tasks) * 2), "dispatches", 10000),
+            "seconds": natural(limits.get("seconds", 3600), "seconds", 86400),
+        },
+        "base": base,
+    }
+
+
+def snapshot(project):
+    probe = git_probe(project, "rev-parse", "--verify", "HEAD")
+    if probe.returncode != 0:
+        return None
+    return git_api()["snapshot"](project)
+
+
+def task_at(state, key):
+    key = identifier(key, "task ID")
+    require(key in state["tasks"], f"Unknown task: {key}")
+    return state["tasks"][key]
+
+
+def dispatch_block(state):
+    if state["cancelled"]:
+        return "Run cancelled"
+    if time.time() - state["start"] >= state["limits"]["seconds"]:
+        return "Time limit reached"
+    tasks = state["tasks"].values()
+    if sum(len(task["attempts"]) for task in tasks if "source_run" not in task) >= state["limits"]["dispatches"]:
+        return "Dispatch limit reached"
+    if sum(task["state"] in ACTIVE for task in tasks) >= state["limits"]["concurrency"]:
+        return "Concurrency limit reached"
+    return None
+
+
+def task_block(state, task):
+    dependencies = [key for key in task["depends_on"] if state["tasks"][key]["state"] != "accepted"]
+    if dependencies:
+        return "Waiting for " + ", ".join(dependencies)
+    if task["integrated"] and "integration" not in state:
+        return "Waiting for integration"
+    if task["paths"]:
+        for other in state["tasks"].values():
+            if other["state"] in ACTIVE and any(paths_overlap(a, b) for a in task["paths"] for b in other["paths"]):
+                return f"Overlapping write scope with {other['id']}"
+    return None
+
+
+def claim(state, owner):
+    block = dispatch_block(state)
+    require(not block, block, 3)
+    for task in state["tasks"].values():
+        if task["state"] == "pending" and not task_block(state, task):
+            attempt = {"number": len(task["attempts"]) + 1, "owner": stored_text(owner, "owner"), "start": time.time()}
+            if not task["paths"]:
+                observed = snapshot(target(state, task))
+                require(not task["integrated"] or integration_matches(state, observed),
+                        "Integration checkout no longer matches its recorded revision and content", 4)
+                attempt["snapshot"] = observed
+            task["attempts"].append(attempt)
+            task["state"] = "assigned"
+            return {
+                **task, "attempt": attempt["number"], "client": state["client"],
+                "authority": "isolated-write" if task["paths"] else "read-only",
+                "acceptance": [state["criteria"][key] for key in task["criteria"]],
+                "integration": state.get("integration") if task["integrated"] else None,
+            }
+    raise Rejected("No ready task", 3)
+
+
+def target(state, task):
+    if task["integrated"]:
+        return Path(state["integration"]["path"])
+    return Path(state["project"])
+
+
+def integration_matches(state, observed):
+    integration = state["integration"]
+    return observed == {key: integration[key] for key in ("revision", "dirty", "fingerprint")}
+
+
+def worktree_path(state, task, directory):
+    return directory / state["id"] / f"task-{task['id']}-{len(task['attempts'])}"
+
+
+def compact_reference(value):
+    value = object_value(value, "hypercompact reference")
+    require(value.keys() == {"id", "session", "first", "last"},
+            "Hypercompact evidence requires id, session, first and last")
+    for field in ("id", "session"):
+        require(isinstance(value[field], str) and re.fullmatch(r"[0-9a-f]{32}", value[field]),
+                f"Invalid Hypercompact {field}")
+    first = natural(value["first"], "first line")
+    last = natural(value["last"], "last line")
+    require(first <= last, "Invalid Hypercompact line range")
+    return value
+
+
+def compact_available(reference, path, client, timeout):
+    search = os.pathsep.join(entry for entry in os.get_exec_path() if os.path.isabs(entry))
+    executable = shutil.which("hc-hooks", path=search)
+    if executable is None or timeout <= 0:
+        return False
+    args = [executable, "show", reference["id"], "--session", reference["session"],
+            "--agent", client, "--lines", f"{reference['first']}:{reference['last']}"]
+    try:
+        return subprocess.run(args, cwd=path, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=timeout).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def report(state, data, directory):
+    task = task_at(state, data.get("task"))
+    number = natural(data.get("attempt"), "attempt")
+    require(task["attempts"] and number == len(task["attempts"]), "Stale or unassigned attempt", 3)
+    attempt = task["attempts"][-1]
+    outcome = data.get("outcome")
+    require(outcome in ("started", "review", "accepted", "failed", "blocked", "cancelled"), "Unknown report outcome")
+    result = {"outcome": outcome, "summary": stored_text(data.get("summary"), "summary")}
+    if "native_id" in data:
+        result["native_id"] = stored_text(data["native_id"], "native ID")
+    if "routing" in data:
+        route = object_value(data["routing"], "routing")
+        require(route.get("mode") in ("native", "sequential"), "Routing mode must be native or sequential")
+        require(route.get("isolation") in ("enforced", "instruction-only", "unknown"), "Invalid effective isolation")
+        result["routing"] = {"mode": route["mode"], "isolation": route["isolation"]}
+        for key in ("requested_model", "effective_model", "requested_effort", "effective_effort", "reason"):
+            result["routing"][key] = stored_text(route[key], key) if route.get(key) is not None else None
+    if "usage" in data:
+        usage = object_value(data["usage"], "usage")
+        result["usage"] = {}
+        for key, value in usage.items():
+            require(key in ("tokens", "billed", "estimated", "quota"), "Unknown usage field")
+            require(type(value) in (int, float) and 0 <= value < float("inf"), "Invalid usage value")
+            result["usage"][key] = value
+    checks = []
+    for raw in list_value(data.get("evidence", []), "evidence"):
+        evidence = object_value(raw, "evidence")
+        key = identifier(evidence.get("criterion"), "criterion")
+        require(key in task["criteria"], "Evidence criterion is outside the task")
+        require(evidence.get("status") in ("passed", "failed", "pending"), "Invalid evidence status")
+        check = {"criterion": key, "status": evidence["status"],
+                 "reference": stored_text(evidence.get("reference"), "evidence reference")}
+        if "hypercompact" in evidence:
+            check["hypercompact"] = compact_reference(evidence["hypercompact"])
+        checks.append(check)
+    if checks:
+        result["evidence"] = checks
+    if "commit" in data:
+        commit = data["commit"]
+        require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit), "Invalid commit hash")
+        result["commit"] = commit
+    reports = attempt.setdefault("reports", [])
+    if any(previous["report"] == result for previous in reports):
+        return task
+    current = task["state"]
+    transition = {
+        "started": {"assigned"}, "review": {"assigned"},
+        "accepted": {"review"}, "failed": {"assigned", "review"},
+        "blocked": {"assigned", "review"}, "cancelled": {"cancelling"},
+    }
+    require(current in transition[outcome], f"Cannot report {outcome} from {current}", 3)
+    if outcome == "started":
+        require("native_id" in result or "routing" in result, "A started report needs a native agent ID or route")
+        if task["paths"] and "routing" in result:
+            require(result["routing"]["isolation"] == "enforced", "Write starts require effective client isolation", 3)
+        require(not any(entry["report"]["outcome"] == "started" for entry in reports), "Native identity already recorded", 3)
+    if outcome == "review":
+        if task["paths"]:
+            require("commit" in result, "Write output requires a scoped commit")
+            git_api()["validate"](Path(state["project"]), worktree_path(state, task, directory),
+                                  state["base"]["revision"], result["commit"], task["paths"])
+        else:
+            require("commit" not in result, "Read-only tasks cannot register a commit", 3)
+    entry = {"report": result, "time": time.time()}
+    if checks or outcome == "review":
+        observed = snapshot(worktree_path(state, task, directory) if task["paths"] else target(state, task))
+        entry["snapshot"] = observed
+        if not task["paths"]:
+            require(observed == attempt["snapshot"], "Project changed since assignment", 4)
+        require(not checks or entry["snapshot"] is not None, "Evidence requires a committed Git baseline", 4)
+    if outcome == "accepted":
+        review = next(item for item in reversed(reports) if item["report"]["outcome"] == "review")
+        require(not any(check["status"] == "failed" for check in review["report"].get("evidence", []) + checks),
+                "Failed evidence must be resolved before accepting", 4)
+        if task["paths"]:
+            git_api()["validate"](Path(state["project"]), worktree_path(state, task, directory),
+                                  state["base"]["revision"], review["report"]["commit"], task["paths"])
+        else:
+            require(review.get("snapshot") == snapshot(target(state, task)), "Project changed since review", 4)
+        require("commit" not in result, "Accept the recorded review commit", 3)
+    reports.append(entry)
+    if outcome != "started":
+        task["state"] = outcome
+    return task
+
+
+def verify(state):
+    evidence = {criterion: [] for criterion in state["criteria"]}
+    unavailable = []
+    recovered = {}
+    deadline = time.monotonic() + 3
+    fresh = {}
+    project = Path(state["project"])
+    baseline = snapshot(project)
+    if state["mode"] == "read":
+        fresh[project] = baseline
+    stale_base = state["mode"] == "write" and (baseline is None or baseline["revision"] != state["base"]["revision"])
+    for task in state["tasks"].values():
+        if stale_base or (state["mode"] == "write" and not task["integrated"]):
+            continue
+        if not task["attempts"]:
+            continue
+        path = target(state, task)
+        if path not in fresh:
+            fresh[path] = snapshot(path)
+        if task["integrated"] and not integration_matches(state, fresh[path]):
+            continue
+        for entry in task["attempts"][-1].get("reports", []):
+            if entry.get("snapshot") is None or entry["snapshot"] != fresh[path]:
+                continue
+            for check in entry["report"].get("evidence", []):
+                if check["status"] == "failed" or task["state"] == "accepted":
+                    reference = check.get("hypercompact")
+                    if reference and check["status"] == "passed":
+                        key = (path, reference["id"], reference["session"], reference["first"], reference["last"])
+                        if key not in recovered:
+                            recovered[key] = compact_available(reference, path, state["client"],
+                                                               deadline - time.monotonic())
+                        if not recovered[key]:
+                            unavailable.append({"task": task["id"], "attempt": len(task["attempts"]),
+                                                "criterion": check["criterion"], "hypercompact": reference})
+                            continue
+                    evidence[check["criterion"]].append((check, entry["snapshot"], task["id"], len(task["attempts"])))
+    criteria = {}
+    for key, records in evidence.items():
+        values = {record[0]["status"] for record in records}
+        criteria[key] = "failed" if "failed" in values else "passed" if "passed" in values else "pending"
+    controls = {}
+    for key, control in state["controls"].items():
+        results = [criteria[c] for c in control["criteria"]]
+        ready = "failed" if "failed" in results else "ready" if all(v == "passed" for v in results) else "pending"
+        checks = {c: evidence[c] for c in control["criteria"]}
+        anchor = baseline if state["mode"] == "read" else baseline and baseline["revision"]
+        basis = hashlib.sha256(json.dumps({"checks": checks, "snapshots": sorted(fresh.values(), key=str),
+                                          "baseline": anchor},
+                                         sort_keys=True).encode()).hexdigest()
+        old = control.get("review")
+        current = old if old and old["basis"] == basis and not stale_base else None
+        controls[key] = {
+            "evidence": ready, "basis": basis, "review": current,
+            "disposition": current["disposition"] if current else "failed" if ready == "failed" else "pending",
+        }
+    all_accepted = all(task["state"] == "accepted" for task in state["tasks"].values())
+    outcome = "failed" if "failed" in criteria.values() or any(
+        control["disposition"] == "failed" for control in controls.values()) else "pending"
+    if (all_accepted and not state["cancelled"] and not state.get("superseded_by")
+            and all(v == "passed" for v in criteria.values()) and all(
+                control["disposition"] in ("approved", "exception") for control in controls.values())):
+        outcome = "verified"
+    result = {"outcome": outcome, "criteria": criteria, "controls": controls}
+    if unavailable:
+        result["unavailable_evidence"] = unavailable
+    return result
+
+
+def review_control(state, key, data):
+    key = identifier(key, "control ID")
+    require(key in state["controls"], f"Unknown control: {key}")
+    require(not state["cancelled"], "Run cancelled", 3)
+    disposition = data.get("disposition")
+    require(disposition in ("approved", "pending", "failed", "exception"), "Invalid control disposition")
+    reviewer = stored_text(data.get("reviewer"), "reviewer")
+    rationale = stored_text(data.get("rationale"), "rationale")
+    reviewed_on = text_value(data.get("date"), "review date")
+    require(date.fromisoformat(reviewed_on).isoformat() == reviewed_on, "Review date must be YYYY-MM-DD")
+    observed = verify(state)["controls"][key]
+    require(data.get("basis") == observed["basis"], "Evidence changed; inspect verify before recording review", 4)
+    require(disposition != "approved" or observed["evidence"] == "ready", "Approval needs passing evidence", 4)
+    review = {"disposition": disposition, "reviewer": reviewer, "rationale": rationale,
+              "date": reviewed_on, "basis": observed["basis"]}
+    if disposition == "exception":
+        review["authorization"] = stored_text(data.get("authorization"), "exception authorization reference")
+    control = state["controls"][key]
+    if control.get("review") != review:
+        control.setdefault("history", []).append(review)
+        control["review"] = review
+    return review
+
+
+def status(state):
+    block = dispatch_block(state)
+    waiting = {task["id"]: (block or task_block(state, task)) for task in state["tasks"].values()
+               if task["state"] == "pending"}
+    usage = {}
+    samples = {}
+    for task in state["tasks"].values():
+        if "source_run" in task:
+            continue
+        for attempt in task["attempts"]:
+            latest = {}
+            for entry in attempt.get("reports", []):
+                latest.update(entry["report"].get("usage", {}))
+            for key, value in latest.items():
+                usage[key] = usage.get(key, 0) + value
+                samples[key] = samples.get(key, 0) + 1
+    return {
+        **state, "waiting": waiting,
+        "usage": {k: usage.get(k) for k in ("tokens", "billed", "estimated", "quota")},
+        "usage_samples": samples,
+    }
+
+
+def resume(state):
+    observed = verify(state)
+    active = [{"task": task["id"], "attempt": task["attempts"][-1], "state": task["state"]}
+              for task in state["tasks"].values() if task["state"] in ACTIVE]
+    return {
+        "reconcile": active, "verify": observed,
+        "next": "reconcile" if active else (
+            "claim" if any(reason is None for reason in status(state)["waiting"].values())
+            else "integrate" if can_integrate(state) and "integration" not in state else "inspect"),
+    }
+
+
+def cancel(state):
+    state["cancelled"] = True
+    pending = []
+    for task in state["tasks"].values():
+        if task["state"] in {"assigned", "cancelling"}:
+            task["state"] = "cancelling"
+            native_id = next((entry["report"]["native_id"] for entry in task["attempts"][-1].get("reports", [])
+                              if "native_id" in entry["report"]), None)
+            pending.append({"task": task["id"], "attempt": len(task["attempts"]), "native_id": native_id})
+        elif task["state"] in {"pending", "review", "failed", "blocked"}:
+            task["state"] = "cancelled"
+    return {"requested": pending, "confirmed": not pending}
+
+
+def can_integrate(state):
+    return (state["mode"] == "write" and not state["cancelled"]
+            and all(task["state"] == "accepted" for task in state["tasks"].values() if task["paths"]))
+
+
+def integrate(state, directory, project):
+    require(can_integrate(state), "Accept all write tasks before integration", 3)
+    changes = []
+    for task in state["tasks"].values():
+        if task["paths"]:
+            attempt = task["attempts"][-1]
+            review = next(entry["report"] for entry in attempt["reports"] if entry["report"]["outcome"] == "review")
+            changes.append((worktree_path(state, task, directory), review["commit"], task["paths"]))
+    current = snapshot(project)
+    require(current and current["revision"] == state["base"]["revision"], "Original Git HEAD changed; revise the plan", 4)
+    root = directory / state["id"] / "integration"
+    result = git_api()["integrate"](project, root, state["base"]["revision"], changes)
+    state["integration"] = result
+    return result
+
+
+def retry(state, key):
+    require(not state["cancelled"], "Run cancelled", 3)
+    task = task_at(state, key)
+    require(task["state"] in ("failed", "blocked"), "Retry requires a confirmed failed or blocked attempt", 3)
+    task["state"] = "pending"
+    return task
+
+
+def reuse_read_evidence(state, replacement):
+    if state["cancelled"] or state["mode"] != "read" or replacement["mode"] != "read" or not replacement["base"]:
+        return
+    shared_context = ("goal", "client", "context", "assumptions", "decisions")
+    if any(state[key] != replacement[key] for key in shared_context):
+        return
+    old_controls = {key: {field: value for field, value in control.items() if field not in ("review", "history")}
+                    for key, control in state["controls"].items()}
+    if old_controls != replacement["controls"]:
+        return
+    accepted = set()
+    for key, task in replacement["tasks"].items():
+        previous = state["tasks"].get(key)
+        if not previous or previous["state"] != "accepted" or not set(task["depends_on"]) <= accepted:
+            continue
+        if any(previous[field] != value for field, value in task.items() if field not in ("state", "attempts")):
+            continue
+        for criterion in task["criteria"]:
+            item = replacement["criteria"][criterion]
+            req = item["requirement"]
+            if item != state["criteria"].get(criterion) or replacement["requirements"][req] != state["requirements"].get(req):
+                break
+        else:
+            if previous["attempts"][-1].get("snapshot") == replacement["base"]:
+                task.update(state="accepted", attempts=previous["attempts"],
+                            source_run=previous.get("source_run", state["id"]))
+                accepted.add(key)
+
+
+def revise(state, data, project):
+    require(not any(task["state"] in ACTIVE for task in state["tasks"].values()),
+            "Resolve active attempts before revising the plan", 3)
+    replacement = plan(data, project)
+    reuse_read_evidence(state, replacement)
+    replacement["supersedes"] = state["id"]
+    state["superseded_by"] = replacement["id"]
+    return replacement
+
+
+def save(db, state):
+    db.execute("INSERT INTO runs VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
+               (state["id"], json.dumps(state, ensure_ascii=False, allow_nan=False)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Track and verify native agent work.", allow_abbrev=False)
+    parser.add_argument("--project", default=".")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--version", action="store_true")
+    parser.add_argument("--schema-version", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("plan")
+    for name in ("run", "report", "status", "resume", "verify", "cancel", "retry", "revise", "worktree", "integrate", "control"):
+        command = commands.add_parser(name)
+        command.add_argument("id")
+        if name in ("retry", "worktree"):
+            command.add_argument("task")
+        if name == "control":
+            command.add_argument("control")
+        if name == "run":
+            command.add_argument("--owner", default="coordinator")
+    args = parser.parse_args()
+    try:
+        if args.version or args.schema_version:
+            result = {"version": package_version(), "schema": SCHEMA}
+            if args.json:
+                print(json.dumps(result))
+            else:
+                print(result["version"] if args.version else result["schema"])
+            return 0
+        require(args.command, "Choose an operation; see --help")
+        data = input_json() if args.command in ("plan", "report", "revise", "control") else None
+        os.umask(0o077)
+        project = get_project(args.project)
+        directory = state_dir(project)
+        db = open_state(directory)
+        exit_code = 0
+        with db:
+            if args.command == "plan":
+                state = plan(data, project)
+                result = {"id": state["id"], "project": str(project), "mode": state["mode"]}
+            else:
+                identifier(args.id, "run ID")
+                record = db.execute("SELECT state FROM runs WHERE id=?", (args.id,)).fetchone()
+                require(record is not None, "Unknown run for this project")
+                state = json.loads(record[0])
+                require(args.command in ("status", "verify") or not state.get("superseded_by"),
+                        "Run was superseded; inspect status for the replacement ID", 3)
+                if args.command == "run":
+                    result = claim(state, args.owner)
+                elif args.command == "report":
+                    result = report(state, data, directory)
+                elif args.command == "status":
+                    result = status(state)
+                elif args.command == "resume":
+                    result = resume(state)
+                elif args.command == "verify":
+                    result = verify(state)
+                    exit_code = 0 if result["outcome"] == "verified" else 4
+                elif args.command == "cancel":
+                    result = cancel(state)
+                elif args.command == "retry":
+                    result = retry(state, args.task)
+                elif args.command == "revise":
+                    replacement = revise(state, data, project)
+                    save(db, replacement)
+                    result = {"id": replacement["id"], "supersedes": state["id"]}
+                elif args.command == "control":
+                    result = review_control(state, args.control, data)
+                elif args.command == "worktree":
+                    task = task_at(state, args.task)
+                    require(not state["cancelled"] and task["paths"] and task["state"] == "assigned",
+                            "Worktree requires an active, authorized write assignment", 3)
+                    result = git_api()["prepare"](project, worktree_path(state, task, directory), state["base"]["revision"])
+                else:
+                    result = integrate(state, directory, project)
+            if args.command not in ("status", "resume", "verify"):
+                save(db, state)
+        print(json.dumps({"schema": SCHEMA, **result}, indent=None if args.json else 2, ensure_ascii=False))
+        return exit_code
+    except (Rejected, ValueError, RecursionError, OSError, sqlite3.Error, subprocess.TimeoutExpired, RuntimeError) as error:
+        code = error.code if isinstance(error, Rejected) else 2
+        message = stored_text(str(error) or type(error).__name__, "error")
+        output = json.dumps({"schema": SCHEMA, "error": message}) if args.json else f"hypercoop: {message}"
+        print(output, file=sys.stderr)
+        return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+import copy
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+CLI = os.environ.get("HYPERCOOP_TEST_CLI") or Path(__file__).resolve().parents[1] / "bin" / "hypercoop"
+
+
+class Coordination(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.project = root / "Project with spaces"
+        self.project.mkdir()
+        self.env = {**os.environ, "XDG_STATE_HOME": str(root / "state")}
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.test")
+        (self.project / "data").write_text("start\n")
+        self.git("add", "data")
+        self.git("commit", "-qm", "baseline")
+        self.plan = {
+            "client": "codex",
+            "goal": "Show the data",
+            "requirements": [{"id": "R", "text": "Load the data", "secret": "discard-this"}],
+            "criteria": [{"id": "C", "requirement": "R", "text": "Reads existing data"}],
+            "tasks": [{"id": "T", "role": "qa", "brief": "Read data", "criteria": ["C"]}],
+        }
+        self.evidence = {"criterion": "C", "status": "passed", "reference": "Fixture data passed"}
+        self.command = [str(CLI), "--project", str(self.project), "--json"]
+
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(["git", *args], cwd=cwd or self.project, env=self.env).decode().strip()
+
+    def cli(self, *args, data=None, code=0):
+        process = subprocess.run(self.command + list(args), env=self.env, text=True,
+                                 input=json.dumps(data), capture_output=True)
+        self.assertEqual(process.returncode, code, (process.stdout, process.stderr))
+        return json.loads(process.stdout or process.stderr)
+
+    def start(self, data=None):
+        return self.cli("plan", data=data or self.plan)["id"]
+
+    def report(self, run, outcome, attempt=1, task="T", code=0, **fields):
+        return self.cli("report", run, code=code, data={
+            "task": task, "attempt": attempt, "outcome": outcome, "summary": "Test report", **fields,
+        })
+
+    def test_read_lifecycle_and_evidence_invalidation(self):
+        self.plan["client"] = "claude"
+        (self.project / "data").write_text("before\n")
+        run = self.start()
+        task = self.cli("run", run)
+        self.assertEqual(task["attempt"], 1)
+        self.assertEqual(task["authority"], "read-only")
+        self.assertEqual(self.cli("resume", run)["next"], "reconcile")
+        route = {"mode": "native", "isolation": "enforced", "effective_model": "default"}
+        self.report(run, "started", native_id="worker-1", routing=route)
+        attempt = self.cli("status", run)["tasks"]["T"]["attempts"][0]
+        self.assertIsNone(attempt["reports"][0]["report"]["routing"]["requested_model"])
+        self.report(run, "review", evidence=[self.evidence])
+        self.report(run, "accepted")
+        self.report(run, "accepted")
+        self.assertEqual(self.cli("verify", run)["outcome"], "verified")
+        self.assertNotIn("discard-this", str(self.cli("status", run)))
+        (self.project / "data").write_text("after\n")
+        self.assertEqual(self.cli("verify", run, code=4)["criteria"], {"C": "pending"})
+        self.assertEqual(self.git("status", "--porcelain"), "M data")
+
+    def test_optional_hypercompact_evidence(self):
+        run = self.start()
+        self.cli("run", run)
+        reference = {"id": "a" * 32, "session": "b" * 32, "first": 2, "last": 4}
+        linked = {**self.evidence, "hypercompact": reference}
+        self.report(run, "review", code=2,
+                    evidence=[{**linked, "hypercompact": {**reference, "session": "--agent"}}])
+        self.report(run, "review", evidence=[linked])
+        self.report(run, "accepted")
+
+        tools = Path(self.temp.name) / "tools"
+        tools.mkdir()
+        for command in ("git", "python3"):
+            (tools / command).symlink_to(shutil.which(command))
+        hook = tools / "hc-hooks"
+        self.env["PATH"] = str(tools)
+        pending = self.cli("verify", run, code=4)
+        self.assertEqual(pending["criteria"], {"C": "pending"})
+        self.assertEqual(pending["unavailable_evidence"][0]["hypercompact"], reference)
+
+        hook.write_text(
+            "#!/bin/sh\n"
+            f'test "$*" = "show {reference["id"]} --session {reference["session"]} --agent codex --lines 2:4" || exit 1\n'
+            "printf 'Private output\\n'\n"
+        )
+        hook.chmod(0o700)
+        verified = self.cli("verify", run)
+        self.assertEqual(verified["outcome"], "verified")
+        self.assertNotIn("Private output", str(verified))
+        self.assertNotIn("Private output", str(self.cli("status", run)))
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        self.cli("verify", run, code=4)
+
+        ordinary = self.start()
+        self.cli("run", ordinary)
+        self.report(ordinary, "review", evidence=[self.evidence, linked])
+        self.report(ordinary, "accepted")
+        self.assertEqual(self.cli("verify", ordinary)["outcome"], "verified")
+
+    def test_concurrent_claim_and_cancellation_confirmation(self):
+        run = self.start()
+        calls = [subprocess.Popen(self.command + ["run", run], env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) for _ in range(2)]
+        for call in calls:
+            call.communicate(timeout=10)
+        self.assertEqual(sorted(call.returncode for call in calls), [0, 3])
+        self.report(run, "started", native_id="worker-1")
+        self.assertEqual(self.cli("cancel", run)["requested"][0]["native_id"], "worker-1")
+        self.cli("run", run, code=3)
+        self.report(run, "cancelled")
+        self.assertTrue(self.cli("cancel", run)["confirmed"])
+
+    def test_validation_cycle_retry_and_revised_run(self):
+        invalid = copy.deepcopy(self.plan)
+        invalid["tasks"][0]["depends_on"] = ["T"]
+        self.assertIn("cycle", self.cli("plan", data=invalid, code=2)["error"])
+        run = self.start()
+        self.cli("run", run)
+        self.report(run, "failed")
+        self.cli("retry", run, "T")
+        self.assertEqual(self.cli("run", run)["attempt"], 2)
+        self.report(run, "review", code=3)
+        self.report(run, "review", 2, evidence=[{**self.evidence, "status": "failed"}])
+        self.report(run, "accepted", 2, code=4)
+        self.report(run, "failed", 2)
+        replacement = self.cli("revise", run, data=self.plan)
+        self.assertEqual(replacement["supersedes"], run)
+        self.assertEqual(self.cli("status", run)["superseded_by"], replacement["id"])
+        self.cli("run", run, code=3)
+
+    def test_revision_preserves_independent_evidence_and_invalidates_dependents(self):
+        self.plan["requirements"].append({"id": "R2", "text": "Preserve formatting"})
+        self.plan["criteria"].append({"id": "C2", "requirement": "R2", "text": "Formatting preserved"})
+        self.plan["tasks"] += [
+            {"id": "T2", "role": "qa", "brief": "Check formatting", "criteria": ["C2"]},
+            {"id": "T3", "role": "qa", "brief": "Retest loading", "criteria": ["C"], "depends_on": ["T2"]},
+        ]
+        run = self.start()
+        for task, criterion in (("T", "C"), ("T2", "C2"), ("T3", "C")):
+            self.assertEqual(self.cli("run", run)["id"], task)
+            self.report(run, "review", task=task, evidence=[{**self.evidence, "criterion": criterion}])
+            self.report(run, "accepted", task=task)
+        self.plan["requirements"][1]["text"] = "Change formatting"
+        replacement = self.cli("revise", run, data=self.plan)["id"]
+        tasks = self.cli("status", replacement)["tasks"]
+        self.assertEqual([tasks[key]["state"] for key in ("T", "T2", "T3")],
+                         ["accepted", "pending", "pending"])
+        self.assertEqual(self.cli("verify", replacement, code=4)["criteria"], {"C": "passed", "C2": "pending"})
+
+    def test_rejects_evidence_if_checkout_changes_during_task(self):
+        run = self.start()
+        self.cli("run", run)
+        (self.project / "data").write_text("changed during task\n")
+        self.report(run, "review", code=4, evidence=[self.evidence])
+        self.assertEqual(self.cli("status", run)["tasks"]["T"]["state"], "assigned")
+
+    def test_control_review_is_bound_to_current_evidence(self):
+        self.plan["controls"] = [{
+            "id": "P", "source": "https://example.test/policy", "version": "v1",
+            "owner": "Privacy team", "review_date": "2026-12-03", "criteria": ["C"],
+        }]
+        self.plan["context"] = {
+            "jurisdiction": "Chile", "sector": "fixture", "data": "synthetic",
+            "third_parties": "none", "owner": "Fixture owner",
+        }
+        run = self.start()
+        self.cli("run", run)
+        self.report(run, "review", evidence=[self.evidence])
+        self.report(run, "accepted")
+        control = self.cli("verify", run, code=4)["controls"]["P"]
+        self.assertEqual((control["evidence"], control["disposition"]), ("ready", "pending"))
+        review = {
+            "disposition": "approved", "reviewer": "Policy owner", "date": "2026-12-03",
+            "rationale": "Reviewed fixture evidence", "basis": control["basis"],
+        }
+        self.cli("control", run, "P", data=review)
+        self.assertEqual(self.cli("verify", run)["controls"]["P"]["disposition"], "approved")
+        (self.project / "data").write_text("stale evidence\n")
+        self.assertEqual(self.cli("verify", run, code=4)["controls"]["P"]["disposition"], "pending")
+        self.cli("control", run, "P", data=review, code=4)
+
+    def write_plan(self):
+        self.plan["mode"] = "write"
+        self.plan["tasks"][0]["integrated"] = True
+        self.plan["tasks"].insert(0, {
+            "id": "W", "role": "implementer", "brief": "Update data", "criteria": ["C"], "paths": ["data"],
+        })
+        self.cli("plan", code=2, data=self.plan)
+        self.plan["authorization"] = {
+            "approved": True, "isolation": "confirmed", "by": "Project owner", "reference": "decision #1",
+        }
+        return self.start()
+
+    def test_authorized_write_and_integrated_checks_preserve_user_edits(self):
+        (self.project / "data").write_text("user edits\n")
+        run = self.write_plan()
+        self.assertEqual(self.cli("run", run)["id"], "W")
+        worker = Path(self.cli("worktree", run, "W")["path"])
+        (worker / "data").write_text("new implementation\n")
+        self.git("add", "data", cwd=worker)
+        self.git("commit", "-qm", "implement", cwd=worker)
+        commit = self.git("rev-parse", "HEAD", cwd=worker)
+        self.report(run, "review", task="W", commit=commit)
+        self.report(run, "accepted", task="W")
+        result = self.cli("integrate", run)
+        self.assertEqual(self.cli("integrate", run), result)
+        self.assertEqual(Path(result["path"], "data").read_text(), "new implementation\n")
+        self.assertEqual((self.project / "data").read_text(), "user edits\n")
+        integrated_data = Path(result["path"], "data")
+        integrated_data.write_text("unreviewed integration edit\n")
+        self.cli("run", run, code=4)
+        integrated_data.write_text("new implementation\n")
+        task = self.cli("run", run)
+        self.assertEqual(task["integration"]["path"], result["path"])
+        self.report(run, "review", evidence=[self.evidence])
+        self.report(run, "accepted")
+        self.assertEqual(self.cli("verify", run)["outcome"], "verified")
+
+
+if __name__ == "__main__":
+    unittest.main()
