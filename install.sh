@@ -23,19 +23,21 @@ if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target/$marker" ]; }; then
     exit 1
 fi
 
+if [ -L "$target/$marker" ] || [ -L "$target/references" ] ||
+    [ -L "$target/SKILL.md" ] || [ -L "$target/references/clients.md" ]; then
+    printf 'Unexpected symlink in %s\n' "$target" >&2
+    exit 1
+fi
+
 if [ "$1" = uninstall ]; then
     if [ -f "$target/$marker" ]; then
-        rm -- "$target/SKILL.md" "$target/references/clients.md" "$target/$marker"
+        rm -f -- "$target/SKILL.md" "$target/references/clients.md" "$target/$marker"
         rmdir -- "$target/references" "$target"
     fi
     exit
 fi
 
 if [ -f "$target/$marker" ]; then
-    if [ -L "$target/references" ] || [ -L "$target/SKILL.md" ] || [ -L "$target/references/clients.md" ]; then
-        printf 'Unexpected symlink in %s\n' "$target" >&2
-        exit 1
-    fi
     if [ "$1" = install ] && ! diff -qr -x "$marker" "$source_skill" "$target"; then
         printf 'Use update to replace the managed skill at %s\n' "$target" >&2
         exit 1

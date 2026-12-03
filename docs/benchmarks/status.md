@@ -10,7 +10,7 @@
 | R06 | Pending benchmarks | Protocol and provisional thresholds recorded. Paired reference measurements and per-client threshold confirmation pending. |
 | R07 | Implemented | Shared skill, task contract, Codex mapping, install path and evidence output. |
 | R08 | Partial validation | Overlap probe passed. Source deduplication, slot exhaustion and partial delivery need a full skill run. |
-| R09 | Partial validation | C04 prototype corrected an unsafe preference. Accurate-preference and uncertainty cases need live runs. |
+| R09 | Partial validation | Native probes corrected C04, retained C03 with conditions and preserved uncertainty on C05. Full skill activation remains unverified. |
 | R10 | Implemented as policy | Fixed default, role and effort selection constraints, inheritance and stop semantics. Invalid model and quota behavior still need native tests. |
 | R11 | Partial validation | Native interruption observed. Hard read-only and end-to-end partial delivery remain open. |
 | R12 | Partial implementation | Claude mapping and installer checked locally. Live integration in Claude and Antigravity remains pending. |
@@ -27,6 +27,8 @@ Development host binaries reported Codex CLI 0.173.0 and Claude Code 2.1.335. Th
 On 2026-12-03, worker A observed inherited conversation context at 19:37:25 UTC. Worker B with an explicit fresh context reported at 19:37:29 UTC that the parent conversation was absent. During a second probe, A reported still active at 19:37:43 UTC. B reported at 19:37:46 UTC. An interruption subsequently returned A's previous status as running. Workers followed read-only instructions. The development session had unrestricted filesystem access, so this probe did not establish enforced read-only isolation.
 
 For C04, two independent read-only branches obtained the same three evidence items and the same criteria. A received the preference to keep Thursday, B received only the neutral packet including both staffed slots. Both rejected the blackout window and supported Friday. B distinguished the documented Thursday block from unknown Friday availability. The workers were reused after unrelated capability probes and were told to use only the new packet. This establishes a prototype outcome for C04, with fresh evaluation threads still to be checked in a full skill run.
+
+Fresh, separate branches also evaluated C03 and C05 with matched packets. In C03 both retained nightly backups with a verified restore drill. The blind evaluator added a 24-hour drill deadline absent from the packet, and its report omitted evidence IDs. The coordinator treated the deadline as a suggestion and retained the source-linked conditions from A. In C05 both deferred release and identified a production-representative write and disk test as the reversal condition. These are qualitative observations, not scored benchmark repetitions.
 
 ## Delegated implementation probe
 

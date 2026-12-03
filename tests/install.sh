@@ -17,6 +17,14 @@ for client in codex claude; do
     "$root/install.sh" update "$client" >/dev/null
     cmp "$root/skills/hypercoop/references/clients.md" "$target/references/clients.md"
     cmp "$root/skills/hypercoop/SKILL.md" "$target/SKILL.md"
+    mv "$target/references" "$test_root/$client-references"
+    ln -s "$test_root/$client-references" "$target/references"
+    if "$root/install.sh" uninstall "$client" >/dev/null 2>&1; then
+        exit 1
+    fi
+    test -f "$test_root/$client-references/clients.md"
+    rm "$target/references"
+    mv "$test_root/$client-references" "$target/references"
     "$root/install.sh" uninstall "$client"
     test ! -e "$target"
 
