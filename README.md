@@ -8,22 +8,13 @@ When independent work can help, Hypercoop gives native subagents focused assignm
 
 <h2 id="install-and-launch"><img alt="Install and launch" src="docs/assets/headings/h2-install-and-launch.svg" height="44"></h2>
 
-Install on Linux with Bash, curl, shasum and Python 3. The command verifies the installer before opening the terminal interface. The installer verifies the [release archive](https://github.com/Helix128/hypercoop/releases) before installing the skill.
+Install the skill from [GitHub Releases](https://github.com/Helix128/hypercoop/releases):
 
 ```sh
-(
-  set -eu
-  tmp=$(mktemp -d)
-  trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$tmp"' EXIT
-  curl -fLsS --proto '=https' --proto-redir '=https' \
-    'https://raw.githubusercontent.com/Helix128/hypercoop/d705c45e721778934c21d47758ab106e25caa711/scripts/install-release.sh' \
-    -o "$tmp/install-release.sh"
-  printf '%s  %s\n' \
-    '0d5d7266e5baee110a0b3d008180c59acd4ba86a4f6cd57535a5269d7a3a4594' \
-    "$tmp/install-release.sh" | shasum -a 256 -c
-  bash "$tmp/install-release.sh"
-)
+curl -fsSL https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/install-release.sh | sh
 ```
+
+The installer verifies the release archive's SHA-256 before installing.
 
 Select Codex, Claude Code, or both, then set the scope to `user` for a global installation or `project` for the current directory. Press Enter to install or refresh the managed skill.
 
@@ -32,7 +23,7 @@ Open the client and invoke `$hypercoop` in Codex or `/hypercoop` in Claude Code.
 <details>
 <summary>Install without an interactive terminal</summary>
 
-Pass the client and scope to the final command. For example, use `bash "$tmp/install-release.sh" codex project`. The scope defaults to `user`.
+Pass the client and scope to the final command. For example, replace `sh` with `sh -s -- codex project`. The scope defaults to `user`.
 
 </details>
 
