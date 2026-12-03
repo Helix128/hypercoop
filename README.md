@@ -48,4 +48,4 @@ Codex pilots covered isolated context, overlapping branches, cancellation, three
 
 Start with the [skill and execution controls](skills/hypercoop/SKILL.md) for the full workflow, and the [client profiles](skills/hypercoop/references/clients.md) for native delegation.
 
-[Agent instructions](AGENTS.md) · [Roadmap](KICKOFF.md)
+[Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [GPL 3.0](LICENSE) · [Agent instructions](AGENTS.md) · [Roadmap](KICKOFF.md)
