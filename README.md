@@ -1,4 +1,4 @@
-![Hypercoop with a violet branching mark on a dark grid](docs/assets/hypercoop-hero.png)
+![Hypercoop with a violet branching mark on a dark grid](docs/assets/hypercoop-branches.png)
 
 **Hypercoop** helps you turn an open question into a decision your coding agent can act on. Talk through the goal, compare viable options, and turn the chosen direction into a plan with checks for each milestone.
 
