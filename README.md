@@ -21,7 +21,7 @@ Antigravity validation is performed only in a separate official session started 
 
 ## Controls and errors
 
-The default pilot uses a fixed inherited route and at most two simultaneous workers. Model, effort, telemetry and hard permission controls depend on the host. A run reports complete, partial or blocked. Supply a deadline, maximum dispatch count or allowed models when those limits matter. A strict limit beyond the host's controls blocks the affected dispatches. The run record stays in-session by default.
+The skill resolves the current client and its capabilities before dispatch, chooses a client-specific route, and uses at most two simultaneous workers by default. Model, effort, telemetry and hard permission controls depend on the host. A run reports complete, partial or blocked. Supply a deadline, maximum dispatch count or allowed models when those limits matter. A strict limit beyond the host's controls blocks the affected dispatches. The run record stays in-session by default.
 
 Hypercompact is optional.
 
