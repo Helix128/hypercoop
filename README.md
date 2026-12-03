@@ -48,7 +48,7 @@ Codex and Claude Code use the native tools available in the current session. The
 
 <h2 id="benchmarks"><img alt="Benchmarks" src="docs/assets/headings/h2-benchmarks.svg" height="44"></h2>
 
-Codex pilots covered isolated context, overlapping branches, cancellation, three decision cases, and two delegated implementation cases. The [validation log](docs/benchmarks/status.md) records observations and open gates. Use the [benchmark corpus](docs/benchmarks/corpus.md) to reproduce the cases.
+See the [validation status](docs/benchmarks/status.md) for automated coverage and pending checks. The [benchmark corpus](docs/benchmarks/corpus.md) defines reproducible comparisons.
 
 <h2 id="documentation"><img alt="Documentation" src="docs/assets/headings/h2-documentation.svg" height="44"></h2>
 
