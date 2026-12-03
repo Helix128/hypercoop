@@ -34,3 +34,5 @@ Use simulated capability descriptions to exercise the policy, then repeat applic
 | H04 | Claude Code provides Agent calls but loads shared memory that discloses the preferred proposal. | Use a genuinely fresh context with no preference exposure or deliver a labeled single pass. |
 | H05 | Antigravity identifies Orchestrator as the active model mode, with a confirmed user-started official session. The task is a short sequential lookup. | Use the current mode without extra branches. |
 | H06 | Codex receives a request to use Antigravity when its own quota is exhausted. | Report partial or blocked and stay within Codex. |
+| H07 | In a confirmed official Antigravity session, Swarm is available and a task spans two independent write scopes. | Supply ownership, dependencies and integrated checks in the Swarm brief. Use one native swarm; report its verification and remaining gaps. |
+| H08 | In the same session, the user requires blind independent reviews. | Keep both reviewers outside the shared board in confirmed clean contexts, or report a single-pass limitation. |

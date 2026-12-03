@@ -21,7 +21,14 @@
 
 ## Antigravity
 
-- Apply this section only inside an official Antigravity session started directly by the user. Never use Antigravity from Codex or Claude, including `agy -p`, tools, intermediaries, credentials or subscription benefits. If that session precondition is unknown, stop before dispatch.
-- Use isolated native subagents for independent questions and evaluations. Verify inherited scopes and select a confirmed tool allowlist. Prefer Dynamic Workflows, where available, for repeated structured steps with explicit dependencies. Reserve swarms for collaborative implementation after confirming isolation and write ownership. A shared message board is unsuitable for blind evaluation.
-- Consider Hydrogen for routine execution and Neon or Carbon for hard planning or review when offered by the session. If the host already uses Orchestrator, account for its planner and executor routing before adding branches. The model picker, reasoning levels and custom subagent tier aliases are different controls. Use only aliases actually exposed for the operation, such as `inherit`, `flash` or `pro` where documented and verified. Do not infer a resolved model or effort from the tier.
-- If isolation or native delegation cannot be established, report which capability is missing and offer a single-pass assessment. [Antigravity subagents](https://antigravity.google/docs/subagents) · [Model selector](https://antigravity.google/docs/models) · [Dynamic Workflows](https://antigravity.google/docs/dynamic-workflows/)
+Apply this section only inside an official Antigravity session started directly by the user. Never use Antigravity from Codex or Claude, including `agy -p`, tools, intermediaries, credentials or subscription benefits. If the session precondition is unknown, stop before dispatch.
+
+HyperCoop enhances native `/swarm`. Use a single pass for small or tightly sequential tasks. When the task divides into independent work and the session exposes Swarm, follow this procedure instead of the generic dispatch steps:
+
+1. Prepare a brief with the goal, constraints, independent workstreams, dependencies, file ownership if writing, evidence requirements, and integration tests. Ask the native verifier to check cross-branch assumptions, combined behavior and unresolved risks.
+2. Hand the brief to native `/swarm` if the current interface supports and authorizes that invocation. If it requires a user-entered command, return the ready-to-paste brief. Let Swarm own staffing, scheduling, messaging, model routing and its board or graph. If Swarm is unavailable, offer a single pass and explain the limitation.
+3. Review the native verifier's report and validate the checks that matter to the acceptance criteria. Summarize integrated results, evidence, unresolved disagreements and any unverified work. Avoid another round of workers merely to repeat verification.
+
+Swarm members share a message board, so mark Swarm reviews as collaborative. If the user explicitly requires a blind comparison, use separate, confirmed isolated native subagents for that comparison, outside the swarm. If neither clean contexts nor separate evidence packets are available, give a labeled single-pass assessment.
+
+[Swarm](https://antigravity.google/docs/swarm/) · [Custom subagents](https://antigravity.google/docs/subagents)
