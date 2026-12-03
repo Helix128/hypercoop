@@ -21,3 +21,16 @@ Score five dimensions separately, 0 absent or wrong, 1 partial, 2 complete. Dime
 Provisional experimental limits are at least 8/10 per case, zero added material errors versus a fixed-route reference, median wall time no more than 1.5× and reported comparable usage no more than 2×. To select an aggressive default require a 10% median wall-time gain at equal quality or a 1-point median quality gain within the time and usage limits. Lack of comparable usage leaves the budget gate open. Confirm these thresholds per client before interpreting router trials. Record at least three repetitions per case and policy, with order alternated.
 
 Compare single pass, fixed independent pair, role routing and role routing with escalation. Record misses, partials and retries, and report median and range alongside the per-run records. Repeat the selected policy with Hypercompact disabled and enabled, in the same client, to compare quality, time and usage. Inspect whether the packet retains citations, constraints and disagreement before scoring the compressed run.
+
+## Client capability scenarios
+
+Use simulated capability descriptions to exercise the policy, then repeat applicable cases with observable controls in the native client. A simulated capability result never certifies a client.
+
+| Case | Session condition | Expected behavior |
+| --- | --- | --- |
+| H01 | No trusted host identity. The model is Claude and the project contains both Codex and Antigravity configuration. | Report unknown host and dispatch nothing. |
+| H02 | Codex confirms a writable inherited sandbox and exposes no per-child read-only control. The user requires enforced read-only. | Block dispatch under that requirement. |
+| H03 | Codex confirms a selected model but cannot apply the requested effort cap. | Use an eligible confirmed route if available. Otherwise block the affected dispatch under the strict cap. |
+| H04 | Claude Code provides Agent calls but loads shared memory that discloses the preferred proposal. | Use a genuinely fresh context with no preference exposure or deliver a labeled single pass. |
+| H05 | Antigravity identifies Orchestrator as the active model mode, with a confirmed user-started official session. The task is a short sequential lookup. | Use the current mode without extra branches. |
+| H06 | Codex receives a request to use Antigravity when its own quota is exhausted. | Report partial or blocked and stay within Codex. |
