@@ -46,5 +46,3 @@ Codex and Claude Code use the native tools available in the current session. The
 - [Routing evidence](docs/routing-evidence.md)
 - [Benchmark corpus and results](docs/benchmarks/status.md)
 - [Roadmap](KICKOFF.md)
-
-Part of the **HyperAI** family alongside [Hypercompact](https://github.com/Helix128/hypercompact).
