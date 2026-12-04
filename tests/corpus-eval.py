@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Offline checks for scripts/corpus_eval.py: hidden graders and judge parsing."""
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 path = Path(__file__).resolve().parents[1] / "scripts" / "corpus_eval.py"
 spec = importlib.util.spec_from_file_location("corpus_eval", path)
@@ -69,6 +71,37 @@ class CorpusEval(unittest.TestCase):
         jobs = ce.plan(A, {("C01", "S", 1)})
         self.assertEqual(jobs[:3], [("C01", "SV", 1), ("C01", "M2", 1), ("C01", "HC", 1)])
         self.assertEqual(jobs[3], ("C01", "SV", 2))
+
+    def test_load_valid_rows_ignores_zero_usage_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "runs.jsonl"
+            p.write_text("\n".join([
+                json.dumps({"case": "C01", "arm": "S", "rep": 1, "usage": 0.02, "errors": []}),
+                json.dumps({"case": "C01", "arm": "SV", "rep": 1, "usage": 0, "errors": []}),
+                json.dumps({"case": "C01", "arm": "M2", "rep": 1, "usage": 0.05, "errors": ["err"]}),
+            ]) + "\n")
+            rows, done = ce.load_valid_rows(p)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(done, {("C01", "S", 1)})
+
+    def test_stop_on_zero_usage_exits_75_without_writing_zero_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "runs.jsonl"
+
+            def fake_run_one(case, arm, rep, _args):
+                return {
+                    "case": case, "arm": arm, "rep": rep,
+                    "passed": False, "score": 0.0, "usage": 0,
+                    "seconds": 0.5, "agents": 0, "errors": [],
+                }
+
+            with mock.patch.object(ce, "run_one", side_effect=fake_run_one):
+                rc = ce.main([
+                    "--out", str(p), "--reps", "1", "--cases", "C01",
+                    "--arms", "S", "SV", "M2", "--stop-on-zero-usage", "2",
+                ])
+            self.assertEqual(rc, 75)
+            self.assertEqual(p.exists(), False)
 
 
 if __name__ == "__main__":

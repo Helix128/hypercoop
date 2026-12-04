@@ -346,7 +346,34 @@ def plan(args, done):
     return jobs
 
 
-def main(argv=None):
+def load_valid_rows(path: Path) -> tuple[list[dict], set[tuple[str, str, int]]]:
+    valid_rows: list[dict] = []
+    done: set[tuple[str, str, int]] = set()
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (r.get("usage") or 0) <= 0 or r.get("errors"):
+            continue
+        key = (r.get("case"), r.get("arm"), r.get("rep"))
+        if None in key or key in done:
+            continue
+        done.add(key)
+        valid_rows.append(r)
+    return valid_rows, done
+
+
+def _rewrite_jsonl_atomic(path: Path, rows: list[dict]) -> None:
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    os.replace(tmp_path, path)
+
+
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=Path("corpus-runs.jsonl"))
     ap.add_argument("--reps", type=int, default=5)
@@ -356,33 +383,57 @@ def main(argv=None):
     ap.add_argument("--judge-model", default="claude-sonnet-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--stop-on-zero-usage", type=int, default=3,
+                    help="Stop with exit 75 after N consecutive zero-usage rows (0 disables).")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
-    done = set()
+    done: set[tuple[str, str, int]] = set()
     if a.out.exists():
-        for line in a.out.read_text().splitlines():
-            r = json.loads(line)
-            if not r.get("errors"):
-                done.add((r["case"], r["arm"], r["rep"]))
+        valid_rows, done = load_valid_rows(a.out)
+        if not a.dry_run:
+            _rewrite_jsonl_atomic(a.out, valid_rows)
     jobs = plan(a, done)
     if a.dry_run:
         print(json.dumps({"jobs": len(jobs), "first": jobs[:8], "skill": str(SKILL), "skill_exists": SKILL.exists()}))
-        return
+        return 0
     if a.reps < 5:
         print(f"warning: {a.reps} repetitions < 5; exploratory only (H-G5)", file=sys.stderr)
 
+    state = {"zero_streak": 0, "stop": False}
+
     def work(job):
+        with lock:
+            if state["stop"]:
+                return
         row = run_one(*job, a)
         with lock:
+            if state["stop"]:
+                return
+            if (row.get("usage") or 0) <= 0:
+                state["zero_streak"] += 1
+                if a.stop_on_zero_usage > 0:
+                    if state["zero_streak"] >= a.stop_on_zero_usage:
+                        state["stop"] = True
+                        print(f"stopping: {state['zero_streak']} consecutive zero-usage rows", file=sys.stderr)
+                    return
+            else:
+                state["zero_streak"] = 0
+            a.out.parent.mkdir(parents=True, exist_ok=True)
             with a.out.open("a") as f:
                 f.write(json.dumps(row) + "\n")
             print(f"{row['case']} {row['arm']} r{row['rep']} pass={row['passed']} score={row['score']} "
                   f"usd={row['usage']} s={row['seconds']} agents={row['agents']}", flush=True)
 
     with cf.ThreadPoolExecutor(a.jobs) as ex:
-        for fut in cf.as_completed([ex.submit(work, j) for j in jobs]):
+        futs = [ex.submit(work, j) for j in jobs]
+        for fut in cf.as_completed(futs):
             fut.result()
+            if state["stop"]:
+                for pending in futs:
+                    pending.cancel()
+                return 75
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
