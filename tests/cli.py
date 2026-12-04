@@ -298,6 +298,27 @@ class Coordination(unittest.TestCase):
         self.cli("dispatch", data={**data, "tasks": [task("x", "guess")]}, code=2)
         self.assertFalse((Path(self.temp.name) / "state").exists())
 
+    def test_dispatch_priority_modes(self):
+        def task(key, tau=5000, reads=()):
+            return {"id": key, "class": "broad", "tau": tau, "reads": list(reads), "writes": [], "verifiable": True}
+        # rho = 12000 / (5000 + 2000) = 1.7143 -> serial under balanced (1.9) and quota (2.5), parallel under time (1.5)
+        borderline = {"concurrency": 3, "c_alg": 2000, "tasks": [
+            task("a", 5000, ["r/a"]), task("b", 4000, ["r/b"]), task("c", 3000, ["r/c"]),
+        ]}
+        bal = self.cli("dispatch", data=borderline)
+        self.assertEqual(bal["priority"], "balanced")
+        self.assertFalse(bal["layers"][0]["parallel"])
+        tmode = self.cli("dispatch", data={**borderline, "priority": "time"})
+        self.assertEqual(tmode["priority"], "time")
+        self.assertEqual((tmode["layers"][0]["parallel"], tmode["layers"][0]["k"]), (True, 3))
+        # High rho (2.5) under quota: stays serial (rho <= 2.5) and even if rho > 2.5, k is capped at 2
+        high_rho = {"concurrency": 4, "c_alg": 0, "priority": "quota", "tasks": [
+            task("a", 1000, ["r/a"]), task("b", 1000, ["r/b"]), task("c", 1000, ["r/c"]), task("d", 1000, ["r/d"]),
+        ]}
+        qmode = self.cli("dispatch", data=high_rho)
+        self.assertEqual((qmode["layers"][0]["parallel"], qmode["layers"][0]["k"]), (True, 2))
+        self.assertIn("priority", self.cli("dispatch", data={**borderline, "priority": "fastest"}, code=2)["error"])
+
     def test_conflicting_accepted_commits_block_integration(self):
         self.plan["tasks"].append({"id": "W2", "role": "implementer", "brief": "Also update data",
                                       "criteria": ["C"], "paths": ["data"]})

@@ -313,10 +313,15 @@ def jaccard(first, second):
     return len(set(first) & set(second)) / len(union) if union else 0.0
 
 
+DISPATCH_PRIORITIES = ("balanced", "time", "quota")
+
+
 def dispatch(data):
     """HC-Dispatch v0: advise per dependency layer whether to parallelize. Reads no state."""
     tasks = object_items(data.get("tasks"), "tasks")
     concurrency = natural(data.get("concurrency"), "concurrency", 64)
+    priority = data.get("priority", "balanced")
+    require(priority in DISPATCH_PRIORITIES, "priority must be one of " + ", ".join(DISPATCH_PRIORITIES))
     priors = {
         "alpha": amount(data.get("alpha", DISPATCH_PRIORS["alpha"]), "alpha", exclusive=True),
         "jaccard": amount(data.get("jaccard", DISPATCH_PRIORS["jaccard"]), "jaccard", maximum=1),
@@ -336,12 +341,12 @@ def dispatch(data):
     layers, done = [], set()
     while ready := [key for key in tasks if key not in done and set(tasks[key]["depends_on"]) <= done]:
         done.update(ready)
-        layers.append(dispatch_layer(len(layers), {key: tasks[key] for key in ready}, concurrency, priors))
+        layers.append(dispatch_layer(len(layers), {key: tasks[key] for key in ready}, concurrency, priors, priority))
     require(done == tasks.keys(), "Task dependencies contain a cycle")
-    return {"priors": {**priors, "calibrated": False}, "concurrency": concurrency, "layers": layers}
+    return {"priors": {**priors, "calibrated": False}, "priority": priority, "concurrency": concurrency, "layers": layers}
 
 
-def dispatch_layer(index, tasks, concurrency, priors):
+def dispatch_layer(index, tasks, concurrency, priors, priority="balanced"):
     writers = [key for key, task in tasks.items() if task["writes"]]
     readers = [key for key in tasks if key not in writers]
     reasons = []
@@ -351,9 +356,15 @@ def dispatch_layer(index, tasks, concurrency, priors):
     # Mixed classes take the strictest cap, the conservative default until calibration says otherwise.
     caps = [CLASS_CAP[tasks[key]["class"]] or concurrency for key in readers]
     k = min(len(groups), concurrency, min(caps)) if groups else 0
-    parallel = rho > priors["alpha"] and k > 1
+    effective_alpha = priors["alpha"]
+    if priority == "quota":
+        effective_alpha = max(effective_alpha, 2.5)
+        k = min(k, 2)
+    elif priority == "time":
+        effective_alpha = min(effective_alpha, 1.5)
+    parallel = rho > effective_alpha and k > 1
     if groups:
-        reasons.append(f"rho {rho:g} {'>' if rho > priors['alpha'] else '<='} alpha {priors['alpha']:g}; "
+        reasons.append(f"rho {rho:g} {'>' if parallel else '<='} alpha {effective_alpha:g} ({priority}); "
                        f"k = min({len(groups)} groups, concurrency {concurrency}, class cap {min(caps)})")
         k = k if parallel else 1
         reasons.append(f"parallel with k {k}" if parallel else "serial with one agent")
