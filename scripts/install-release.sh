@@ -4,7 +4,7 @@ set -eu
 exec bash -c "$(cat <<'HYPERCOOP_INSTALLER'
 set -eu
 
-version=0.2.0-dev
+version=0.2.0
 project=$(pwd -P)
 interactive=0
 scope=user

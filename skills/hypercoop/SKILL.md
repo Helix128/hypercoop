@@ -3,7 +3,7 @@ name: hypercoop
 description: Clarify software requirements, evaluate options, and coordinate a verifiable delivery with native subagents. Use when Hypercoop or independent agent review is requested.
 metadata:
   hypercoop-schema: '1'
-  hypercoop-version: '0.2.0-dev'
+  hypercoop-version: '0.2.0'
 ---
 
 # Hypercoop
