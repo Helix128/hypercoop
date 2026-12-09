@@ -6,6 +6,7 @@ mod mcp;
 mod optimize;
 mod setup;
 mod status;
+mod update;
 
 use std::{
     ffi::OsString,
@@ -43,9 +44,10 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop release <TASK_ID> [--force] [--json]
      hypercoop mcp
      hypercoop setup [--target <codex|claude|agy|all>] [--local|--global] [--optimize] [--dry-run] [--force]
-     hypercoop doctor [--target <codex|claude|agy|all>]";
+     hypercoop doctor [--target <codex|claude|agy|all>]
+     hypercoop update [--version <TAG>]";
 
-const SUBCOMMANDS: [&str; 18] = [
+const SUBCOMMANDS: [&str; 19] = [
     "init",
     "validate",
     "status",
@@ -64,6 +66,7 @@ const SUBCOMMANDS: [&str; 18] = [
     "mcp",
     "setup",
     "doctor",
+    "update",
 ];
 
 fn main() -> ExitCode {
@@ -107,6 +110,23 @@ fn main() -> ExitCode {
                 return usage_error();
             };
             checked(doctor::run(target))
+        }
+        "update" => {
+            let version = match rest {
+                [] => None,
+                [flag, tag] if flag == "--version" => match tag.to_str() {
+                    Some(tag) => Some(tag),
+                    None => return usage_error(),
+                },
+                _ => return usage_error(),
+            };
+            match update::run(version) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         "mcp" if rest.is_empty() => match mcp::run() {
             Ok(()) => ExitCode::SUCCESS,

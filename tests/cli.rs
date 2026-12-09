@@ -2527,3 +2527,12 @@ fn mcp_new_tools_and_gated_lifecycle_end_to_end() {
 
     assert!(client.finish().is_empty());
 }
+
+#[test]
+fn update_rejects_unknown_flags() {
+    let out = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+        .args(["update", "--bogus"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
