@@ -1,35 +1,35 @@
 # Architecture
 
-Hypercoop is a single Rust binary and library (`hypercoop`, Rust 2024 edition) that owns durable workflow state, contract validation, adaptive DAG dispatch, blind A/B evaluation, isolated QA packets, `git merge-tree` integration gating, per-task usage accounting, and a stdio JSON-RPC 2.0 MCP server (`hypercoop mcp`, `serverInfo.name = "hypercoop"`).
+Hypercoop is a single Rust binary and library (`hypercoop`, Rust 2024 edition). It owns the durable workflow state and does the contract validation, adaptive DAG dispatch, blind A/B evaluation, isolated QA packets, `git merge-tree` integration gating, and per-task usage accounting. It also serves MCP over stdio with JSON-RPC 2.0 (`hypercoop mcp`, `serverInfo.name = "hypercoop"`).
 
-AI clients (**Codex**, **Claude Code**, and **Antigravity (`agy`)**) own the interactive conversation, native subagents, and sandbox/permission enforcement. **Hypercompact (`hypercomp`, Go)** runs underneath as Layer 0 to fold noisy command/test output and expose recoverable evidence (`hypercomp show <REF_ID> --dir <ROOT>`), including across Git worktrees.
+The AI clients (Codex, Claude Code, and Antigravity (`agy`)) own the interactive conversation, their native subagents, and sandbox and permission enforcement. Hypercoop does not replace any of that. Underneath, Hypercompact (`hypercomp`, written in Go) runs as Layer 0. It folds noisy command and test output and exposes the original as recoverable evidence (`hypercomp show <REF_ID> --dir <ROOT>`), including across Git worktrees.
 
 ---
 
-## Crate & Module Layout
+## Crate and module layout
 
 ### Library (`src/lib.rs`)
 
-- **`contracts.rs`**: Validates `docs/PRD.md`, `docs/ARCHITECTURE.md`, and `docs/TASKS.md` (H2 ordering, code-fence/comment ignoring, `AC-XXX` coverage, acyclic `depends:`, `resolve_criteria`, and deterministic contract SHA-256 hashes ignoring eligible `- [ ]` / `- [x]` checkboxes in `docs/TASKS.md`).
-- **`specs.rs`**: Parses `docs/TASKS.md` tasks (`TXXX`, `depends:`, `accepts:`, optional `files:` and `class: impl|research|read-only` in either order), provides pure path-prefix `files_overlap`, class-aware conflict detection (`tasks_conflict_for_class`), topological wave decomposition (`compute_waves`), and `critical_path_len`.
-- **`config.rs`**: Loads and validates `.hypercoop/config.toml` (`schema_version = 1`, `mode`, `max_parallel`, `max_qa_retries`, `worktree_dir`, `impl_max_parallel` `1..=4`, `research_max_parallel` `1..=16`, `dispatch_priority` `balanced|time|quota`, optional `client_concurrency_limit`, optional `integration_test_cmd`) with `#[serde(deny_unknown_fields)]` and symlink rejection.
-- **`ab_eval.rs`**: Phase 1 blind two-order A/B decision engine (`AbEvalRequest` -> `AbEvalOutcome`). Requires `isolated: true` on both candidate positions, distinct summaries, and judgments in both `(A, B)` and `(B, A)` orders; resolves order disagreement, ties, or material errors on the winning candidate to `tie`; persists atomically to `.hypercoop/decisions/<ID>.json`.
-- **`dispatch.rs`**: Phase 2 adaptive DAG gate (`dispatch_plan`, `analyze_dag`). Separates `Impl` (`S+V` sequential fast path vs `ParallelWaves` capped at `2..=4` in `producer_to_consumer` order, treating empty-`files:` `Impl` tasks and >40% dependency hubs conservatively) from `Research` (`1..=16` cap bounded by `client_concurrency_limit` and `quota` priority, `cheapest_viable` model, `fresh_clean` context, `no_heavy_fork: true`, `.hypercoop/artifacts/<TASK_ID>.md` output contract, reserving strong models for synthesis, verification, and failure escalation).
-- **`state.rs`**: Task lifecycle (`ready_overview`, `claim_task`, `qa_packet`, `record_qa_with_evidence`, `complete_task_with_gate`, `release_task`). Enforces per-task lock files (`.hypercoop/tasks/<TASK_ID>.lock`), validates `HypercompactEvidenceRef` (`parse_hc_ref_spec`, `validate_hc_ref`, optional `verify_hc_ref`), strips worker traces/owners from `QaAuditPacket`, skips worktrees/merges for `Research` tasks while requiring non-empty regular `.hypercoop/artifacts/<TASK_ID>.md`, and enforces `QaPassed` before completion.
-- **`worktree.rs`**: Manages isolated task worktrees (`.hypercoop/worktrees/<TASK_ID>` on branch `hc/<task_id>`), `<git-common-dir>/info/exclude` entries, repo-level `.hypercoop/integration.lock`, `git -c merge.renames=false merge-tree --write-tree --name-only -z --no-messages` conflict detection, detached `_gate_<TASK_ID>` integration test execution before updating `main`, and safe `merge --no-ff` + cleanup.
-- **`usage.rs`**: Per-task and run-level usage/cost ledger (`.hypercoop/usage/<TASK_ID>.json`) protected by `.hypercoop/usage/<TASK_ID>.lock`, preserving previously recorded non-null fields across updates, tracking missing fields in `unknown`, and rejecting negative/non-finite numbers.
-- **`blueprints.rs`**: Embeds and validates `blueprints/` templates for rules, skills, agents, and starter contract docs.
+- `contracts.rs` validates `docs/PRD.md`, `docs/ARCHITECTURE.md`, and `docs/TASKS.md`. It checks H2 ordering, ignores code fences and comments, requires every `AC-XXX` to be covered, requires `depends:` to be acyclic, and provides `resolve_criteria`. The contract SHA-256 hash ignores eligible `- [ ]` / `- [x]` checkboxes in `docs/TASKS.md`, so ticking a task does not invalidate an approval.
+- `specs.rs` parses the tasks in `docs/TASKS.md`: `TXXX`, `depends:`, `accepts:`, and optional `files:` and `class: impl|research|read-only` in either order. It also holds the pure path-prefix check `files_overlap`, class-aware conflict detection (`tasks_conflict_for_class`), topological wave decomposition (`compute_waves`), and `critical_path_len`.
+- `config.rs` loads and validates `.hypercoop/config.toml`. The fields are `schema_version = 1`, `mode`, `max_parallel`, `max_qa_retries`, `worktree_dir`, `impl_max_parallel` (`1..=4`), `research_max_parallel` (`1..=16`), `dispatch_priority` (`balanced|time|quota`), an optional `client_concurrency_limit`, and an optional `integration_test_cmd`. Unknown fields are rejected (`#[serde(deny_unknown_fields)]`), and so are symlinks.
+- `ab_eval.rs` is the Phase 1 blind A/B decision engine (`AbEvalRequest` to `AbEvalOutcome`). Both candidate positions must have `isolated: true` and distinct summaries, and there must be judgments in both the `(A, B)` and `(B, A)` orders. If the two orders disagree, the result is a tie, or the winning candidate has a material error, the outcome becomes `tie`. The record is written atomically to `.hypercoop/decisions/<ID>.json`.
+- `dispatch.rs` is the Phase 2 adaptive DAG gate (`dispatch_plan`, `analyze_dag`). For `Impl` tasks it chooses between the `S+V` sequential fast path and `ParallelWaves`, capped at `2..=4` workers in `producer_to_consumer` order. It treats `Impl` tasks with empty `files:` and dependency hubs above 40% conservatively. For `Research` tasks the cap is `1..=16`, bounded by `client_concurrency_limit` and by `quota` priority. They use the `cheapest_viable` model and a `fresh_clean` context with `no_heavy_fork: true`, and their output contract is `.hypercoop/artifacts/<TASK_ID>.md`. Strong models are reserved for synthesis, verification, and failure escalation.
+- `state.rs` implements the task lifecycle: `ready_overview`, `claim_task`, `qa_packet`, `record_qa_with_evidence`, `complete_task_with_gate`, and `release_task`. It enforces per-task lock files (`.hypercoop/tasks/<TASK_ID>.lock`) and validates `HypercompactEvidenceRef` (`parse_hc_ref_spec`, `validate_hc_ref`, and an optional `verify_hc_ref`). It strips worker traces and owners from `QaAuditPacket`. For `Research` tasks it skips worktrees and merges and requires a non-empty regular `.hypercoop/artifacts/<TASK_ID>.md`. It enforces `QaPassed` before a task can complete.
+- `worktree.rs` manages the isolated task worktrees (`.hypercoop/worktrees/<TASK_ID>` on branch `hc/<task_id>`) and the entries in `<git-common-dir>/info/exclude`. It takes the repo-level `.hypercoop/integration.lock` and detects conflicts with `git -c merge.renames=false merge-tree --write-tree --name-only -z --no-messages`. It runs the integration tests in a detached `_gate_<TASK_ID>` worktree before updating `main`, then does a `merge --no-ff` and cleans up.
+- `usage.rs` keeps the per-task and run-level usage and cost ledger (`.hypercoop/usage/<TASK_ID>.json`), protected by `.hypercoop/usage/<TASK_ID>.lock`. Updates keep previously recorded non-null fields, missing fields are tracked in `unknown`, and negative or non-finite numbers are rejected.
+- `blueprints.rs` embeds and validates the `blueprints/` templates for rules, skills, agents, and starter contract documents.
 
 ### Binary (`src/main.rs`)
 
-- **`init.rs` & `emitters/{mod,codex,claude,agy}.rs`**: Non-destructive progressive disclosure for `AGENTS.md` / `CLAUDE.md` via `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->`, emitting full workflow rules into `.agents/rules/workflow.md` and `.claude/rules/workflow.md`, plus native agent profiles and skills.
-- **`setup.rs` & `doctor.rs`**: Client MCP and subagent limit configuration (`codex`, `claude`, `agy`), preserving Hypercompact blocks/hooks/plugins, and read-only environment diagnostics (`hypercoop doctor`) with advisory `hypercomp` detection.
-- **`mcp.rs`**: Stdio JSON-RPC 2.0 MCP server (`2025-11-25`) exposing 11 tools: `validate_specs`, `get_next_task`, `get_ready_tasks`, `claim_task`, `record_qa`, `complete_task`, `release_task`, `dispatch_plan`, `evaluate_ab`, `get_qa_packet`, `record_usage`.
-- **`approval.rs`, `status.rs`, `optimize.rs`**: Contract validation/approval, workspace + usage status reporting, and advisory CoW filesystem / shared cache / prunable worktree optimization.
+- `init.rs` and `emitters/{mod,codex,claude,agy}.rs` write the managed block in `AGENTS.md` and `CLAUDE.md` between `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->` and leave the rest of those files alone. The full workflow rules go to `.agents/rules/workflow.md` and `.claude/rules/workflow.md`, together with native agent profiles and skills.
+- `setup.rs` and `doctor.rs` configure each client's MCP server and subagent limits (`codex`, `claude`, `agy`) while preserving Hypercompact blocks, hooks, and plugins. `hypercoop doctor` is read-only and reports on the environment, with advisory detection of `hypercomp`.
+- `mcp.rs` is the stdio JSON-RPC 2.0 MCP server (protocol version `2025-11-25`). It exposes 11 tools: `validate_specs`, `get_next_task`, `get_ready_tasks`, `claim_task`, `record_qa`, `complete_task`, `release_task`, `dispatch_plan`, `evaluate_ab`, `get_qa_packet`, `record_usage`.
+- `approval.rs`, `status.rs`, and `optimize.rs` handle contract validation and approval, workspace and usage status reporting, and advisory optimization (CoW filesystem, shared cache, prunable worktrees).
 
 ---
 
-## State Layout & Git Exclusion
+## State layout and Git exclusion
 
 ```text
 .hypercoop/
@@ -43,13 +43,34 @@ AI clients (**Codex**, **Claude Code**, and **Antigravity (`agy`)**) own the int
 └── integration.lock     # Git-excluded RAII lock serializing merge-tree gate
 ```
 
-`worktree::ensure_git_exclude` adds `.hypercoop/worktrees/`, `.hypercoop/tasks/`, `.hypercoop/artifacts/`, `.hypercoop/decisions/`, and `.hypercoop/usage/` to `<git-common-dir>/info/exclude` without touching `.gitignore`.
+`worktree::ensure_git_exclude` adds `.hypercoop/worktrees/`, `.hypercoop/tasks/`, `.hypercoop/artifacts/`, `.hypercoop/decisions/`, and `.hypercoop/usage/` to `<git-common-dir>/info/exclude`. It does not touch `.gitignore`.
 
 ---
 
-## Trust & Isolation Boundaries
+## Trust and isolation boundaries
 
-- **Read-only planning & isolated QA**: `architect` has read-only access (no terminal execution). `qa-auditor` receives only `QaAuditPacket` (`AC-XXX` text, diff/artifact, test hints) and never worker transcripts or owner identifiers.
-- **No headless AI client invocation**: `hypercoop` never spawns `claude`, `codex`, `agy`, or any external LLM binary.
-- **Atomic writes & symlink rejection**: All state, config, approval, usage, decision, and client config writes validate parent directories against symlinks and persist via `tempfile::NamedTempFile`.
-- **Integration safety**: `merge_task_branch_gated` checks worktree cleanliness, `main` cleanliness (excluding `docs/TASKS.md` when the merged branch does not modify it), `MERGE_HEAD` absence, `git merge-tree`, and optional detached `_gate_<TASK_ID>` tests before touching `main`.
+Planning is read-only and QA is isolated. The `architect` agent has read-only access and no terminal execution. The `qa-auditor` receives only a `QaAuditPacket` (`AC-XXX` text, the diff or artifact, and test hints) and never sees worker transcripts or owner identifiers.
+
+Hypercoop never starts an AI client. It does not spawn `claude`, `codex`, `agy`, or any other external LLM binary.
+
+Writes are atomic and symlinks are rejected. Every write of state, config, approval, usage, decisions, and client config checks the parent directories for symlinks and goes through `tempfile::NamedTempFile`.
+
+Integration is guarded. Before touching `main`, `merge_task_branch_gated` checks that the worktree is clean, that `main` is clean (excluding `docs/TASKS.md` when the merged branch does not modify it), that `MERGE_HEAD` is absent, and that `git merge-tree` reports no conflict. It then runs the optional detached `_gate_<TASK_ID>` tests.
+
+---
+
+## Commands and MCP tools by phase
+
+The CLI command and the MCP tool behind each workflow step, for reference when reading the README walkthrough.
+
+| Step | CLI | MCP tool |
+| --- | --- | --- |
+| Blind A/B evaluation | `hypercoop ab-eval --save` | `evaluate_ab` |
+| Contract validation | `hypercoop validate` | `validate_specs` |
+| Human approval (`strict` mode) | `hypercoop approve` | none |
+| Dispatch plan | `hypercoop dispatch` | `dispatch_plan` |
+| Ready tasks | `hypercoop ready` | `get_ready_tasks` |
+| QA packet | `hypercoop qa-packet <TASK_ID>` | `get_qa_packet` |
+| Record QA verdict | `hypercoop record-qa` (`--hc-ref`) | `record_qa` (`evidence_refs`) |
+| Gated merge | `hypercoop complete` (`--test-cmd`) | `complete_task` (`test_cmd`) |
+| Usage | `hypercoop record-usage`, `usage`, `status` | `record_usage` |

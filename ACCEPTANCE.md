@@ -1,42 +1,42 @@
-# Acceptance & Verification Status
+# Acceptance and verification status
 
-This document separates **automated non-headless checks** (executed locally without invoking real AI clients) from the **manual live-client verification checklist** reserved for the user.
+This page splits verification in two. The automated checks run locally and never start a real AI client. The manual checklist is for you to run, with the real clients, in a test repository.
 
 ---
 
-## 1. Automated Non-Headless Verification
+## 1. Automated verification
 
-All automated checks run offline against temporary directories, `$HYPERCOOP_HOME`, and local `PATH` stubs:
+All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and local `PATH` stubs:
 
-| Check | Command | Scope Covered |
+| Check | Command | Scope covered |
 | --- | --- | --- |
 | Formatting | `cargo fmt --check` | Rust formatting across `src/` and `tests/` |
-| Linting | `cargo clippy --all-targets -- -D warnings` | Zero compiler/clippy warnings across library, binary, and integration tests |
-| Unit & Integration Suites | `cargo test --locked` | `lib` unit tests, `bin` unit tests (emitters, non-destructive `init`, `setup`, `doctor`, 11-tool `mcp`), `ab_eval_and_dispatch`, `worktree_gate`, and `cli` E2E tests |
-| Build | `cargo build --locked` | Reproducible locked binary build (`target/debug/hypercoop`) |
-| Smoke Script | `./scripts/verify.sh` | Full build + temp-repo `init`, `status`, `setup --dry-run`, `doctor`, `validate`, `ready`, `claim`, `record-qa`, `complete`, and idempotent rerun |
+| Linting | `cargo clippy --all-targets -- -D warnings` | No compiler or clippy warnings across the library, binary, and integration tests |
+| Unit and integration suites | `cargo test --locked` | `lib` unit tests, `bin` unit tests (emitters, non-destructive `init`, `setup`, `doctor`, 11-tool `mcp`), `ab_eval_and_dispatch`, `worktree_gate`, and `cli` E2E tests |
+| Build | `cargo build --locked` | Locked binary build (`target/debug/hypercoop`) |
+| Smoke Script | `./scripts/verify.sh` | Full build, then in a temporary repo: `init`, `status`, `setup --dry-run`, `doctor`, `validate`, `ready`, `claim`, `record-qa`, `complete`, and idempotent rerun |
 
-### Verified Automated Contracts
+### What the automated checks cover
 
-- **Suite Convergence & Naming**: `hypercoop` crate/binary, `serverInfo.name = "hypercoop"`, `.hypercoop/` state directory, `hc/tXXX` branches, GPL-3.0 `LICENSE`, preserved `Helix128/hypercoop` history, zero `hyperfactory` user-facing identifiers.
-- **Phase 1 (Discovery & Blind A/B)**: `PRD.md` (`AC-XXX`), `ARCHITECTURE.md`, `TASKS.md` (`depends:`, `files:`, `class:`), and `ab-eval` / `evaluate_ab` two-order consistency, tie resolution, disqualification on material errors, and `.hypercoop/decisions/<ID>.json` persistence.
-- **Phase 2 (Adaptive `dispatch`)**: `S+V` fast path (`effective_cap = 1`) for small/coupled/sequential/empty-`files:`/`quota` `impl` DAGs; `ParallelWaves` (`2..=4`, `producer_to_consumer`) for disjoint explicit-`files:` `impl` waves; `research` / `read-only` capped up to `12..=16` (bounded by `client_limit`), `cheapest_viable` model, `fresh_clean` context, `no_heavy_fork: true`, `.hypercoop/artifacts/<TASK_ID>.md`, and strong model reservation.
-- **Phase 3 (QA Isolation, Integration Gate, Usage & Config Coexistence)**:
+- Naming: `hypercoop` crate/binary, `serverInfo.name = "hypercoop"`, `.hypercoop/` state directory, `hc/tXXX` branches, GPL-3.0 `LICENSE`, preserved `Helix128/hypercoop` history, zero `hyperfactory` user-facing identifiers.
+- Phase 1 (discovery and blind A/B): `PRD.md` (`AC-XXX`), `ARCHITECTURE.md`, `TASKS.md` (`depends:`, `files:`, `class:`), and `ab-eval` / `evaluate_ab` two-order consistency, tie resolution, disqualification on material errors, and `.hypercoop/decisions/<ID>.json` persistence.
+- Phase 2 (adaptive `dispatch`): `S+V` fast path (`effective_cap = 1`) for small/coupled/sequential/empty-`files:`/`quota` `impl` DAGs; `ParallelWaves` (`2..=4`, `producer_to_consumer`) for disjoint explicit-`files:` `impl` waves; `research` / `read-only` capped up to `12..=16` (bounded by `client_limit`), `cheapest_viable` model, `fresh_clean` context, `no_heavy_fork: true`, `.hypercoop/artifacts/<TASK_ID>.md`, and strong model reservation.
+- Phase 3 (QA isolation, integration gate, usage, and config coexistence):
   - `qa-packet` / `get_qa_packet` excludes worker owner/traces/prior QA findings.
   - `complete` / `complete_task` runs `git merge-tree` + detached `_gate_<TASK_ID>` test command under `.hypercoop/integration.lock`, leaving `main` and `docs/TASKS.md` untouched on conflicts or failing `--test-cmd`.
   - `record-usage` / `usage` / `status` aggregate per-task and run-level tokens, USD, and quota without erasing prior non-null fields.
   - `record-qa --hc-ref` / `evidence_refs` validates and stores `HypercompactEvidenceRef` pointers (tested with local `hypercomp` stubs and when `hypercomp` is absent).
-  - Non-destructive `AGENTS.md` / `CLAUDE.md` managed blocks preserve user text verbatim across `init` and `init --force`.
+  - The managed blocks in `AGENTS.md` and `CLAUDE.md` leave user text exactly as it was across `init` and `init --force`.
   - `setup` / `doctor` preserve `# BEGIN/END hypercompact-skills MCP` in `.codex/config.toml`, `hooks` + `hypercompact-skills` in `.claude/settings.json` + `.mcp.json`, and `~/.gemini/config/mcp_config.json` + plugin directories for `agy`.
 
 ---
 
-## 2. Manual Live-Client Verification Checklist (User-Executed)
+## 2. Manual live-client checklist
 
-Per the non-headless verification constraint, **real AI clients (`claude`, `codex`, `agy`) are never executed headlessly by automated scripts or agents**. Run the following interactive checks manually in a test repository when ready:
+Real AI clients (`claude`, `codex`, `agy`) are never run headlessly by automated scripts or agents. When you are ready, run these interactive checks yourself in a test repository.
 
 ### Codex CLI (`codex`)
-1. Install/configure Layer 0 + Hypercoop:
+1. Install and configure Layer 0 and Hypercoop:
    - Run `hypercomp install codex` (from `hypercompact/`) and `hypercoop init --target codex && hypercoop setup --target codex --local`.
    - Confirm `hypercoop doctor --target codex` reports `complete`, `MCP: registered`, and `hypercompact (hypercomp): available`.
 2. Interactive workflow in `codex`:
@@ -45,7 +45,7 @@ Per the non-headless verification constraint, **real AI clients (`claude`, `code
    - Run an `impl` wave via `dispatch_plan` / `claim_task`, verify `hypercomp` folds noisy test output and `hypercomp show <REF_ID>` recovers it from both the worktree and main repo root after merge, and verify `qa-auditor` completes via `get_qa_packet` -> `record_qa` -> `complete_task`.
 
 ### Claude Code (`claude`)
-1. Install/configure Layer 0 + Hypercoop:
+1. Install and configure Layer 0 and Hypercoop:
    - Run `hypercomp install claude` and `hypercoop init --target claude && hypercoop setup --target claude --local`.
    - Confirm `.mcp.json` retains both `hypercompact-skills` and `hypercoop`, `.claude/settings.json` retains `PreToolUse`/`PostToolUse`/`SessionStart` hooks alongside `enabledMcpjsonServers`, and `hypercoop doctor --target claude` passes.
 2. Interactive workflow in `claude`:
@@ -54,7 +54,7 @@ Per the non-headless verification constraint, **real AI clients (`claude`, `code
    - Confirm `PostToolUse` folding emits recoverable refs and `record_qa` attaches `evidence_refs` + `usage`.
 
 ### Antigravity CLI (`agy`)
-1. Install/configure Layer 0 + Hypercoop:
+1. Install and configure Layer 0 and Hypercoop:
    - Run `hypercomp install agy` and `hypercoop init --target agy && hypercoop setup --target agy --global`.
    - Confirm `~/.gemini/config/mcp_config.json` contains `hypercoop`, `.agents/plugins/hypercompact/` and `~/.gemini/config/plugins/hypercompact/` remain intact, and `hypercoop doctor --target agy` passes.
 2. Interactive workflow in a user-started `agy` session:

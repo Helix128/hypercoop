@@ -1,6 +1,10 @@
 ![Hypercoop with a violet branching mark on a dark grid](docs/assets/hypercoop-branches.png)
 
-**Hypercoop** is a contract-driven workflow engine, adaptive DAG dispatcher, and MCP server written in Rust. Paired with **Hypercompact (`hypercomp`)** as Layer 0 reversible compaction and evidence folding, it lets coding agents (`claude`, `codex`, and `agy`) run structured discovery, blind A/B technical evaluation, isolated parallel execution, clean-context QA, and gated Git integration.
+Coding agents are good at the next edit and bad at running a project. Ask one to build a feature and it will start coding on a half-understood request, let parallel workers overwrite each other's files, grade its own work with the context that produced it, and merge whatever is on the branch. When the session ends, the plan and the decisions go with it.
+
+**Hypercoop** is a workflow engine and MCP server written in Rust that puts those steps under explicit contracts. It works with `claude`, `codex`, and `agy`. You and the agent first agree on written requirements and a task graph. Hypercoop then decides how many workers can safely run in parallel, gives each one its own Git worktree, hands a reviewer a packet with only the acceptance criteria and the diff, and merges only when the result passes. All state lives in files inside the repository.
+
+Hypercoop never launches an AI client itself. The client keeps the conversation, its own subagents, and its permission model, and calls Hypercoop through MCP or the CLI. It pairs with [Hypercompact](https://github.com/Helix128/hypercompact) (`hypercomp`), which folds noisy command and test output underneath and keeps the original recoverable. Hypercompact is optional.
 
 [Install and setup](#install-and-launch) · [3-Phase workflow](#example) · [Client alignment](#client-setup) · [Documentation](#documentation)
 
@@ -29,7 +33,7 @@ Or build from source (Rust 2024 edition): `cargo install --path . --locked`.
 Initialize a project and register the `hypercoop` MCP server for your coding agent:
 
 ```sh
-# Emit non-destructive rules, skills, agent profiles, and starter contracts
+# Emit rules, skills, agent profiles, and starter contracts
 hypercoop init --target all
 
 # Register MCP servers and subagent limits (preserving existing Hypercompact configs/hooks)
@@ -41,35 +45,42 @@ hypercoop setup --target agy --global
 hypercoop doctor --target all
 ```
 
-`hypercoop init` uses non-destructive progressive disclosure for `AGENTS.md` and `CLAUDE.md` via `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->` markers: pre-existing user instructions are preserved verbatim, while full workflow rules live in `.agents/rules/workflow.md` (`codex`, `agy`) and `.claude/rules/workflow.md` (`claude`).
+`hypercoop init` only adds a short block to `AGENTS.md` and `CLAUDE.md`, between `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->` markers. Anything you already wrote there is left as it was, and the full workflow rules go in `.agents/rules/workflow.md` (`codex`, `agy`) and `.claude/rules/workflow.md` (`claude`).
 
 <h2 id="example"><img alt="Example" src="docs/assets/headings/h2-example.svg" height="44"></h2>
 
 <h3 id="how-it-works"><img alt="How it works" src="docs/assets/headings/h3-how-it-works.svg" height="32"></h3>
 
-1. **Phase 1 — Conversational Discovery & Optional Blind A/B Evaluation**
-   - `discovery` interviews the user in 3–4 focused rounds targeting ambiguities, constraints, and edge cases, producing lean `docs/PRD.md` (`AC-XXX`), `docs/ARCHITECTURE.md` (concrete interfaces/boundaries), and `docs/TASKS.md` (DAG with `depends:`, `files:`, and optional `class: impl|research`).
-   - For complex or ambiguous technical decisions, `hypercoop ab-eval --save` (MCP: `evaluate_ab`) evaluates two isolated positions in both presentation orders `(A, B)` and `(B, A)`, forcing order disagreements or material errors to `tie`, and persists the decision record under `.hypercoop/decisions/<ID>.json`.
-   - `architect` (read-only) reviews contract consistency and DAG wave decomposition; `hypercoop validate` / `validate_specs` checks structure and approval (`auto` mode proceeds on valid contracts; `strict` mode requires human `hypercoop approve`).
+Say you ask the agent for a new feature. The work goes through three phases. This is the short version; [ARCHITECTURE.md](ARCHITECTURE.md) has the module-level detail.
 
-2. **Phase 2 — Adaptive `dispatch` Gate**
-   - `hypercoop dispatch` (MCP: `dispatch_plan`) and `hypercoop ready` (`get_ready_tasks`) analyze the `docs/TASKS.md` DAG and separate task classes:
-     - **Implementation (`impl`)**: small, coupled, sequential, empty-`files:`, or `quota`-priority DAGs route to the **`S+V` fast path** (1 sequential worker + isolated `qa-auditor`). Disjoint-module waves with real critical-path gain route to **2–4 parallel workers** in producer-to-consumer order, each in an isolated Git worktree (`hc/tXXX`).
-     - **Research / read-only (`research` / `read-only`)**: supports configurable higher concurrency (**up to 12–16 workers**, bounded by active client limits), routed to the **`cheapest_viable` model** in a **`fresh_clean` context** (`no_heavy_fork: true`), skipping Git worktrees, persisting full findings to `.hypercoop/artifacts/<TASK_ID>.md`, and returning only a compact summary + pointer. Strong models remain reserved for synthesis, verification, and failure escalation.
+**Phase 1: discovery and optional blind A/B evaluation.** The `discovery` skill interviews you in 3-4 focused rounds about ambiguities, constraints, and edge cases. It writes three short documents: `docs/PRD.md` with numbered acceptance criteria (`AC-XXX`), `docs/ARCHITECTURE.md` with concrete interfaces and boundaries, and `docs/TASKS.md`, a task graph where each task lists `depends:`, `files:`, and optionally `class: impl|research`.
 
-3. **Phase 3 — Isolated QA, `git merge-tree` Gate & Usage Tracking**
-   - `hypercoop qa-packet <TASK_ID>` (MCP: `get_qa_packet`) constructs a clean-context audit packet containing only `AC-XXX` criteria, Git diff (or research artifact status), and deterministic `test_hints` — never worker owner IDs, prompts, or traces.
-   - `hypercoop record-qa` (MCP: `record_qa`) records pass/fail verdicts, optional Layer 0 `hypercomp show` evidence pointers (`--hc-ref` / `evidence_refs`), and optional usage entries, escalating after `max_qa_retries` failures.
-   - `hypercoop complete` (MCP: `complete_task`) acquires `.hypercoop/integration.lock`, tests mergeability in-memory with `git merge-tree --write-tree`, optionally runs the integration test gate (`--test-cmd`, `test_cmd`, or `integration_test_cmd`) inside a temporary detached `_gate_<TASK_ID>` worktree before touching `main`, merges on success, removes the worktree/branch, and checks off `[x]` in `docs/TASKS.md`. For `research` tasks, it verifies a non-empty regular `.hypercoop/artifacts/<TASK_ID>.md` file.
-   - `hypercoop record-usage` / `hypercoop usage` / `hypercoop status` track per-task and run-level tokens, USD, and quota without erasing earlier non-null fields.
+If a decision is hard or contested, `hypercoop ab-eval --save` (MCP: `evaluate_ab`) judges two isolated positions in both presentation orders, `(A, B)` and `(B, A)`. If the verdict changes with the order, or a material error shows up, the result is forced to `tie`. The record is saved to `.hypercoop/decisions/<ID>.json`.
+
+The read-only `architect` agent then reviews the contracts and the decomposition of the graph into waves, and `hypercoop validate` (MCP: `validate_specs`) checks structure and approval. In `auto` mode a valid set of contracts goes ahead; in `strict` mode a human has to run `hypercoop approve` first.
+
+**Phase 2: the adaptive `dispatch` gate.** `hypercoop dispatch` (MCP: `dispatch_plan`) and `hypercoop ready` (MCP: `get_ready_tasks`) read the graph in `docs/TASKS.md` and sort tasks by class.
+
+- Implementation tasks (`impl`) take the `S+V` fast path when the graph is small, tightly coupled, sequential, has empty `files:`, or uses `quota` priority: one sequential worker, then an isolated `qa-auditor`. When disjoint modules give a real critical-path gain, they run as 2-4 parallel workers in producer-to-consumer order, each in its own Git worktree (`hc/tXXX`).
+- Research and read-only tasks (`research` / `read-only`) can run with much higher concurrency, up to 12-16 workers and never above what the client allows. They use the `cheapest_viable` model in a `fresh_clean` context (`no_heavy_fork: true`) and skip Git worktrees. Each writes its full findings to `.hypercoop/artifacts/<TASK_ID>.md` and returns only a short summary and a pointer. Strong models stay reserved for synthesis, verification, and failure escalation.
+
+**Phase 3: isolated QA, the `git merge-tree` gate, and usage tracking.** When a worker finishes, `hypercoop qa-packet <TASK_ID>` (MCP: `get_qa_packet`) builds a packet for a reviewer with clean context. It has the `AC-XXX` criteria, the Git diff (or the research artifact status), and `test_hints`. It never includes the worker's ID, prompts, or traces.
+
+`hypercoop record-qa` (MCP: `record_qa`) stores the pass/fail verdict, optional Hypercompact `hypercomp show` pointers as evidence (`--hc-ref` / `evidence_refs`), and optional usage entries. After `max_qa_retries` failures the task escalates.
+
+`hypercoop complete` (MCP: `complete_task`) takes `.hypercoop/integration.lock` and checks in memory with `git merge-tree --write-tree` that the branch merges cleanly. If you pass a test command (`--test-cmd`, `test_cmd`, or `integration_test_cmd`), it runs in a temporary detached `_gate_<TASK_ID>` worktree before `main` is touched. On success it merges, removes the worktree and branch, and ticks `[x]` in `docs/TASKS.md`. For `research` tasks it checks instead that `.hypercoop/artifacts/<TASK_ID>.md` exists, is a regular file, and is not empty.
+
+`hypercoop record-usage`, `hypercoop usage`, and `hypercoop status` track tokens, USD, and quota per task and for the whole run. Recording again never erases a field that was already set.
 
 <h2 id="client-setup">Client Alignment & Layer 0 Coexistence</h2>
 
+Each client gets its own files. `hypercoop setup` leaves existing Hypercompact configuration in place.
+
 | Client | Managed Files & MCP Config | Hypercompact (`hypercomp`) Coexistence |
 | --- | --- | --- |
-| **Codex** | `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/discovery/SKILL.md`, `.codex/agents/*.toml`, `.codex/config.toml` | Preserves `# BEGIN hypercompact-skills MCP ... # END hypercompact-skills MCP` verbatim (aborts safely on malformed markers) |
-| **Claude Code** | `CLAUDE.md`, `.claude/rules/workflow.md`, `.claude/skills/discovery/SKILL.md`, `.claude/agents/*.md`, `.mcp.json`, `.claude/settings.json` | Preserves `mcpServers.hypercompact-skills` and `hooks` (`PreToolUse`, `PostToolUse`, `SessionStart`) |
-| **Antigravity (`agy`)** | `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/discovery/SKILL.md`, `.agents/agents/*/agent.md`, `~/.gemini/config/mcp_config.json` (`--global`) | Coexists with `.agents/plugins/hypercompact/` and `~/.gemini/config/plugins/hypercompact/` |
+| Codex | `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/discovery/SKILL.md`, `.codex/agents/*.toml`, `.codex/config.toml` | Preserves `# BEGIN hypercompact-skills MCP ... # END hypercompact-skills MCP` verbatim (aborts safely on malformed markers) |
+| Claude Code | `CLAUDE.md`, `.claude/rules/workflow.md`, `.claude/skills/discovery/SKILL.md`, `.claude/agents/*.md`, `.mcp.json`, `.claude/settings.json` | Preserves `mcpServers.hypercompact-skills` and `hooks` (`PreToolUse`, `PostToolUse`, `SessionStart`) |
+| Antigravity (`agy`) | `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/discovery/SKILL.md`, `.agents/agents/*/agent.md`, `~/.gemini/config/mcp_config.json` (`--global`) | Coexists with `.agents/plugins/hypercompact/` and `~/.gemini/config/plugins/hypercompact/` |
 
 
 <h2 id="documentation"><img alt="Documentation" src="docs/assets/headings/h2-documentation.svg" height="44"></h2>
