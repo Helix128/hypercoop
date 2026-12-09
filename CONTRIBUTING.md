@@ -25,7 +25,7 @@ The automated tests run offline. They use temporary directories, `$HYPERCOOP_HOM
 - `src/`: library modules (`ab_eval`, `blueprints`, `config`, `contracts`, `dispatch`, `specs`, `state`, `usage`, `worktree`) and the CLI/MCP binary (`main`, `mcp`, `init`, `setup`, `doctor`, `emitters/`, `approval`, `status`, `optimize`).
 - `blueprints/`: embedded templates for rules (`global.md`, `workflow.md`), `discovery` skill, agent profiles (`architect`, `worker`, `qa-auditor`), and starter contracts (`PRD.md`, `ARCHITECTURE.md`, `TASKS.md`).
 - `tests/`: integration suites (`cli.rs`, `ab_eval_and_dispatch.rs`, `worktree_gate.rs`).
-- `scripts/`: end-to-end smoke verification (`verify.sh`, `verify.ps1`) and install helpers (`install.sh`, `install.ps1`).
+- `scripts/`: end-to-end smoke verification (`verify.sh`, `verify.ps1`) and the install helper (`install.sh`).
 
 ---
 

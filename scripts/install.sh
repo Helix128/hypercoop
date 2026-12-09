@@ -24,8 +24,7 @@ esac
 
 case "$(uname -s)" in
     Linux) os=linux ;;
-    Darwin) os=darwin ;;
-    *) fail "Unsupported OS: $(uname -s). On Windows use scripts/install.ps1." ;;
+    *) fail "Unsupported OS: $(uname -s). Releases are built for Linux only." ;;
 esac
 case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;

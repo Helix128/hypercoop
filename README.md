@@ -10,16 +10,10 @@ Hypercoop never launches an AI client itself. The client keeps the conversation,
 
 <h2 id="install-and-launch"><img alt="Install and launch" src="docs/assets/headings/h2-install-and-launch.svg" height="44"></h2>
 
-Install the latest release (Linux / macOS, checksum-verified; installs to `~/.local/bin`):
+Install the latest release (Linux, checksum-verified; installs to `~/.local/bin`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/install.sh | sh
-```
-
-Windows (PowerShell):
-
-```powershell
-irm https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/install.ps1 | iex
 ```
 
 Set `HYPERCOOP_VERSION` to pin a tag and `HYPERCOOP_INSTALL_DIR` to change the destination. Optionally install [Hypercompact](https://github.com/Helix128/hypercompact) (`hypercomp`) as Layer 0 token compaction and recoverable evidence:
