@@ -1,0 +1,61 @@
+# Acceptance & Verification Status
+
+This document separates **automated non-headless checks** (executed locally without invoking real AI clients) from the **manual live-client verification checklist** reserved for the user.
+
+---
+
+## 1. Automated Non-Headless Verification
+
+All automated checks run offline against temporary directories, `$HYPERCOOP_HOME`, and local `PATH` stubs:
+
+| Check | Command | Scope Covered |
+| --- | --- | --- |
+| Formatting | `cargo fmt --check` | Rust formatting across `src/` and `tests/` |
+| Linting | `cargo clippy --all-targets -- -D warnings` | Zero compiler/clippy warnings across library, binary, and integration tests |
+| Unit & Integration Suites | `cargo test --locked` | `lib` unit tests, `bin` unit tests (emitters, non-destructive `init`, `setup`, `doctor`, 11-tool `mcp`), `ab_eval_and_dispatch`, `worktree_gate`, and `cli` E2E tests |
+| Build | `cargo build --locked` | Reproducible locked binary build (`target/debug/hypercoop`) |
+| Smoke Script | `./scripts/verify.sh` | Full build + temp-repo `init`, `status`, `setup --dry-run`, `doctor`, `validate`, `ready`, `claim`, `record-qa`, `complete`, and idempotent rerun |
+
+### Verified Automated Contracts
+
+- **Suite Convergence & Naming**: `hypercoop` crate/binary, `serverInfo.name = "hypercoop"`, `.hypercoop/` state directory, `hc/tXXX` branches, GPL-3.0 `LICENSE`, preserved `Helix128/hypercoop` history, zero `hyperfactory` user-facing identifiers.
+- **Phase 1 (Discovery & Blind A/B)**: `PRD.md` (`AC-XXX`), `ARCHITECTURE.md`, `TASKS.md` (`depends:`, `files:`, `class:`), and `ab-eval` / `evaluate_ab` two-order consistency, tie resolution, disqualification on material errors, and `.hypercoop/decisions/<ID>.json` persistence.
+- **Phase 2 (Adaptive `dispatch`)**: `S+V` fast path (`effective_cap = 1`) for small/coupled/sequential/empty-`files:`/`quota` `impl` DAGs; `ParallelWaves` (`2..=4`, `producer_to_consumer`) for disjoint explicit-`files:` `impl` waves; `research` / `read-only` capped up to `12..=16` (bounded by `client_limit`), `cheapest_viable` model, `fresh_clean` context, `no_heavy_fork: true`, `.hypercoop/artifacts/<TASK_ID>.md`, and strong model reservation.
+- **Phase 3 (QA Isolation, Integration Gate, Usage & Config Coexistence)**:
+  - `qa-packet` / `get_qa_packet` excludes worker owner/traces/prior QA findings.
+  - `complete` / `complete_task` runs `git merge-tree` + detached `_gate_<TASK_ID>` test command under `.hypercoop/integration.lock`, leaving `main` and `docs/TASKS.md` untouched on conflicts or failing `--test-cmd`.
+  - `record-usage` / `usage` / `status` aggregate per-task and run-level tokens, USD, and quota without erasing prior non-null fields.
+  - `record-qa --hc-ref` / `evidence_refs` validates and stores `HypercompactEvidenceRef` pointers (tested with local `hypercomp` stubs and when `hypercomp` is absent).
+  - Non-destructive `AGENTS.md` / `CLAUDE.md` managed blocks preserve user text verbatim across `init` and `init --force`.
+  - `setup` / `doctor` preserve `# BEGIN/END hypercompact-skills MCP` in `.codex/config.toml`, `hooks` + `hypercompact-skills` in `.claude/settings.json` + `.mcp.json`, and `~/.gemini/config/mcp_config.json` + plugin directories for `agy`.
+
+---
+
+## 2. Manual Live-Client Verification Checklist (User-Executed)
+
+Per the non-headless verification constraint, **real AI clients (`claude`, `codex`, `agy`) are never executed headlessly by automated scripts or agents**. Run the following interactive checks manually in a test repository when ready:
+
+### Codex CLI (`codex`)
+1. Install/configure Layer 0 + Hypercoop:
+   - Run `hypercomp install codex` (from `hypercompact/`) and `hypercoop init --target codex && hypercoop setup --target codex --local`.
+   - Confirm `hypercoop doctor --target codex` reports `complete`, `MCP: registered`, and `hypercompact (hypercomp): available`.
+2. Interactive workflow in `codex`:
+   - Invoke `$discovery` to run a 3–4 round interview and (for an architectural trade-off) confirm blind two-order A/B evaluation via `evaluate_ab` saves `.hypercoop/decisions/<ID>.json`.
+   - Confirm `architect` runs read-only without terminal commands.
+   - Run an `impl` wave via `dispatch_plan` / `claim_task`, verify `hypercomp` folds noisy test output and `hypercomp show <REF_ID>` recovers it from both the worktree and main repo root after merge, and verify `qa-auditor` completes via `get_qa_packet` -> `record_qa` -> `complete_task`.
+
+### Claude Code (`claude`)
+1. Install/configure Layer 0 + Hypercoop:
+   - Run `hypercomp install claude` and `hypercoop init --target claude && hypercoop setup --target claude --local`.
+   - Confirm `.mcp.json` retains both `hypercompact-skills` and `hypercoop`, `.claude/settings.json` retains `PreToolUse`/`PostToolUse`/`SessionStart` hooks alongside `enabledMcpjsonServers`, and `hypercoop doctor --target claude` passes.
+2. Interactive workflow in `claude`:
+   - Invoke `/discovery` and verify `PRD.md`, `ARCHITECTURE.md`, and `TASKS.md` (with mixed `class: research` and `class: impl` tasks).
+   - Confirm `research` tasks dispatch to clean-context `haiku` / Explore workers writing `.hypercoop/artifacts/<TASK_ID>.md` and returning compact summaries, while `sonnet`/`opus` handles synthesis and isolated `qa-auditor` verification.
+   - Confirm `PostToolUse` folding emits recoverable refs and `record_qa` attaches `evidence_refs` + `usage`.
+
+### Antigravity CLI (`agy`)
+1. Install/configure Layer 0 + Hypercoop:
+   - Run `hypercomp install agy` and `hypercoop init --target agy && hypercoop setup --target agy --global`.
+   - Confirm `~/.gemini/config/mcp_config.json` contains `hypercoop`, `.agents/plugins/hypercompact/` and `~/.gemini/config/plugins/hypercompact/` remain intact, and `hypercoop doctor --target agy` passes.
+2. Interactive workflow in a user-started `agy` session:
+   - Invoke `/discovery`, inspect `.agents/rules/workflow.md` auto-loading, and verify native subagent/Swarm execution against `hypercoop` MCP tools (`dispatch_plan`, `get_ready_tasks`, `claim_task`, `get_qa_packet`, `record_qa`, `record_usage`, `complete_task`).

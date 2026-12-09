@@ -1,0 +1,398 @@
+mod agy;
+mod claude;
+mod codex;
+
+use std::collections::{BTreeMap, btree_map::Entry};
+
+use hypercoop::{
+    blueprints::{self, Blueprint, Metadata, SourceAccess, TestExecution},
+    config::{self, WorkflowMode},
+};
+use serde::Serialize;
+
+pub(crate) const BEGIN_MARKER: &str = "<!-- BEGIN hypercoop -->";
+pub(crate) const END_MARKER: &str = "<!-- END hypercoop -->";
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Codex,
+    Claude,
+    Agy,
+    All,
+}
+
+impl Target {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            "agy" => Some(Self::Agy),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Output {
+    pub content: String,
+    pub protected: bool,
+}
+
+type Outputs = BTreeMap<String, Output>;
+
+fn insert(outputs: &mut Outputs, path: String, output: Output) -> Result<(), String> {
+    match outputs.entry(path) {
+        Entry::Vacant(entry) => {
+            entry.insert(output);
+        }
+        Entry::Occupied(entry) if entry.get() == &output => {}
+        Entry::Occupied(entry) => return Err(format!("conflicting outputs for {}", entry.key())),
+    }
+    Ok(())
+}
+
+pub fn render(target: Target) -> Result<Outputs, String> {
+    render_with_mode(target, WorkflowMode::Auto)
+}
+
+pub fn render_with_mode(target: Target, mode: WorkflowMode) -> Result<Outputs, String> {
+    let mut outputs = Outputs::new();
+    let blueprints = blueprints::EMBEDDED
+        .iter()
+        .map(|(path, source)| blueprints::parse(path, source).map_err(|err| err.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rules = blueprints
+        .iter()
+        .filter(|bp| matches!(bp.metadata, Metadata::Rule { .. }))
+        .map(|bp| bp.body.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+        + "\n";
+    let targets: &[_] = match target {
+        Target::All => &[Target::Codex, Target::Claude, Target::Agy],
+        _ => std::slice::from_ref(&target),
+    };
+
+    for bp in &blueprints {
+        if let Metadata::Spec { id, .. } = &bp.metadata {
+            insert(
+                &mut outputs,
+                format!("docs/{}.md", id.to_ascii_uppercase()),
+                Output {
+                    content: bp.body.into(),
+                    protected: true,
+                },
+            )?;
+        }
+    }
+    insert(
+        &mut outputs,
+        config::CONFIG_PATH.into(),
+        Output {
+            content: config::render_default(mode),
+            protected: true,
+        },
+    )?;
+    for &target in targets {
+        let (root, rules_path, skill_path, rule_content) = if matches!(target, Target::Claude) {
+            (
+                "CLAUDE.md",
+                ".claude/rules/workflow.md",
+                ".claude/skills/discovery/SKILL.md",
+                rules.clone(),
+            )
+        } else {
+            (
+                "AGENTS.md",
+                ".agents/rules/workflow.md",
+                ".agents/skills/discovery/SKILL.md",
+                format!("---\ntrigger: always_on\n---\n{rules}"),
+            )
+        };
+        insert(
+            &mut outputs,
+            root.into(),
+            Output {
+                content: progressive_disclosure_block(rules_path, skill_path),
+                protected: false,
+            },
+        )?;
+        insert(
+            &mut outputs,
+            rules_path.into(),
+            Output {
+                content: rule_content,
+                protected: false,
+            },
+        )?;
+        for bp in &blueprints {
+            let output = match &bp.metadata {
+                Metadata::Skill {
+                    id, description, ..
+                } => {
+                    let dir = if matches!(target, Target::Claude) {
+                        ".claude"
+                    } else {
+                        ".agents"
+                    };
+                    (
+                        format!("{dir}/skills/{id}/SKILL.md"),
+                        markdown(
+                            &Identity {
+                                name: id,
+                                description,
+                            },
+                            bp.body,
+                        )?,
+                    )
+                }
+                Metadata::Agent { .. } => match target {
+                    Target::Codex => codex::agent(bp)?,
+                    Target::Claude => claude::agent(bp)?,
+                    Target::Agy => agy::agent(bp)?,
+                    Target::All => unreachable!(),
+                },
+                _ => continue,
+            };
+            insert(
+                &mut outputs,
+                output.0,
+                Output {
+                    content: output.1,
+                    protected: false,
+                },
+            )?;
+        }
+    }
+    Ok(outputs)
+}
+
+fn progressive_disclosure_block(rules_path: &str, skill_path: &str) -> String {
+    format!(
+        "{BEGIN_MARKER}\n\
+         # Hypercoop\n\n\
+         This repository uses Hypercoop for contract-driven workflow, adaptive DAG dispatch, and isolated QA.\n\n\
+         - Rules & workflow: `{rules_path}`\n\
+         - Discovery skill: `{skill_path}`\n\
+         - Project contracts: `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`\n\
+         {END_MARKER}\n"
+    )
+}
+
+#[derive(Serialize)]
+struct Identity<'a> {
+    name: &'a str,
+    description: &'a str,
+}
+
+fn markdown(header: &impl Serialize, body: &str) -> Result<String, String> {
+    let yaml = serde_saphyr::to_string(header).map_err(|err| err.to_string())?;
+    Ok(format!("---\n{}\n---\n{body}", yaml.trim_end()))
+}
+
+fn tool_access<'a>(bp: &'a Blueprint<'_>) -> (&'a str, &'a str, bool, bool) {
+    let Metadata::Agent {
+        id,
+        description,
+        source_access,
+        test_execution,
+        ..
+    } = &bp.metadata
+    else {
+        unreachable!()
+    };
+    (
+        id,
+        description,
+        matches!(source_access, SourceAccess::ReadWrite),
+        matches!(test_execution, TestExecution::Workspace),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_outputs_require_identical_content() {
+        let mut outputs = Outputs::new();
+        for content in ["identical", "identical"] {
+            insert(
+                &mut outputs,
+                "AGENTS.md".into(),
+                Output {
+                    content: content.into(),
+                    protected: false,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(outputs.len(), 1);
+        assert!(
+            insert(
+                &mut outputs,
+                "AGENTS.md".into(),
+                Output {
+                    content: "divergent".into(),
+                    protected: false
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn codex_agents_emit_expected_sandbox_mode() {
+        let outputs = render(Target::Codex).unwrap();
+
+        let cases = [
+            (".codex/agents/architect.toml", "architect", "read-only"),
+            (".codex/agents/worker.toml", "worker", "workspace-write"),
+            (
+                ".codex/agents/qa-auditor.toml",
+                "qa-auditor",
+                "workspace-write",
+            ),
+        ];
+
+        for (path, expected_name, expected_sandbox) in cases {
+            let output = outputs.get(path).expect("missing codex agent output");
+            assert!(!output.protected);
+            let parsed: toml::Value = toml::from_str(&output.content).unwrap();
+            assert_eq!(parsed["name"].as_str(), Some(expected_name));
+            assert_eq!(parsed["sandbox_mode"].as_str(), Some(expected_sandbox));
+            assert!(parsed["description"].as_str().is_some());
+            assert!(parsed["model_reasoning_effort"].as_str().is_some());
+            assert!(parsed["developer_instructions"].as_str().is_some());
+        }
+    }
+
+    #[test]
+    fn config_toml_is_emitted_as_protected_for_auto_and_strict() {
+        for mode in [WorkflowMode::Auto, WorkflowMode::Strict] {
+            let outputs = render_with_mode(Target::All, mode).unwrap();
+            let output = outputs
+                .get(config::CONFIG_PATH)
+                .expect("missing config.toml output");
+            assert!(output.protected);
+            assert_eq!(output.content, config::render_default(mode));
+            let parsed: config::Config = toml::from_str(&output.content).unwrap();
+            assert_eq!(parsed.mode, mode);
+        }
+
+        let default_outputs = render(Target::Codex).unwrap();
+        let default_config = default_outputs
+            .get(config::CONFIG_PATH)
+            .expect("missing default config.toml output");
+        assert!(default_config.protected);
+        assert_eq!(
+            default_config.content,
+            config::render_default(WorkflowMode::Auto)
+        );
+    }
+
+    #[test]
+    fn architect_prompt_and_outputs_do_not_require_terminal_commands() {
+        #[derive(serde::Deserialize)]
+        struct ClaudeHeader {
+            tools: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AgyHeader {
+            tools: Vec<String>,
+            command_execution_policy: String,
+        }
+
+        let outputs = render(Target::All).unwrap();
+
+        let codex = &outputs[".codex/agents/architect.toml"].content;
+        let codex_lower = codex.to_ascii_lowercase();
+        assert!(!codex_lower.contains("terminal"));
+        assert!(!codex_lower.contains("run_command"));
+
+        let claude = &outputs[".claude/agents/architect.md"].content;
+        let claude_frontmatter = claude
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .unwrap()
+            .0;
+        let claude_header: ClaudeHeader = serde_saphyr::from_str(claude_frontmatter).unwrap();
+        assert_eq!(claude_header.tools, "Read, Grep, Glob");
+        assert!(!claude.contains("Bash"));
+        assert!(!claude.to_ascii_lowercase().contains("terminal"));
+
+        let agy = &outputs[".agents/agents/architect/agent.md"].content;
+        let agy_frontmatter = agy
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .unwrap()
+            .0;
+        let agy_header: AgyHeader = serde_saphyr::from_str(agy_frontmatter).unwrap();
+        assert_eq!(agy_header.tools, vec!["read_file"]);
+        assert_eq!(agy_header.command_execution_policy, "off");
+        assert!(!agy.contains("run_command"));
+        assert!(!agy.to_ascii_lowercase().contains("terminal"));
+    }
+
+    #[test]
+    fn progressive_disclosure_and_rules_deduplicate_cleanly() {
+        let all = render(Target::All).unwrap();
+        let codex = render(Target::Codex).unwrap();
+        let agy = render(Target::Agy).unwrap();
+        let claude = render(Target::Claude).unwrap();
+
+        assert_eq!(codex["AGENTS.md"], agy["AGENTS.md"]);
+        assert_eq!(codex["AGENTS.md"], all["AGENTS.md"]);
+        assert_eq!(
+            codex[".agents/rules/workflow.md"],
+            agy[".agents/rules/workflow.md"]
+        );
+        assert_eq!(
+            codex[".agents/rules/workflow.md"],
+            all[".agents/rules/workflow.md"]
+        );
+        assert_eq!(claude["CLAUDE.md"], all["CLAUDE.md"]);
+        assert_eq!(
+            claude[".claude/rules/workflow.md"],
+            all[".claude/rules/workflow.md"]
+        );
+
+        let agents_md = &all["AGENTS.md"].content;
+        assert!(agents_md.starts_with(&format!("{BEGIN_MARKER}\n")));
+        assert!(agents_md.ends_with(&format!("{END_MARKER}\n")));
+        for expected in [
+            "docs/PRD.md",
+            "docs/ARCHITECTURE.md",
+            "docs/TASKS.md",
+            ".agents/skills/discovery/SKILL.md",
+            ".agents/rules/workflow.md",
+        ] {
+            assert!(agents_md.contains(expected), "{agents_md}");
+        }
+        assert!(!agents_md.contains("Global Rules"));
+
+        let claude_md = &all["CLAUDE.md"].content;
+        assert!(claude_md.starts_with(&format!("{BEGIN_MARKER}\n")));
+        assert!(claude_md.ends_with(&format!("{END_MARKER}\n")));
+        for expected in [
+            "docs/PRD.md",
+            "docs/ARCHITECTURE.md",
+            "docs/TASKS.md",
+            ".claude/skills/discovery/SKILL.md",
+            ".claude/rules/workflow.md",
+        ] {
+            assert!(claude_md.contains(expected), "{claude_md}");
+        }
+
+        let agents_rules = &all[".agents/rules/workflow.md"].content;
+        assert!(agents_rules.starts_with("---\ntrigger: always_on\n---\n# Global Rules"));
+        assert!(agents_rules.contains("# Workflow"));
+        assert!(agents_rules.contains("dispatch_plan"));
+
+        let claude_rules = &all[".claude/rules/workflow.md"].content;
+        assert!(claude_rules.starts_with("# Global Rules"));
+        assert!(claude_rules.contains("# Workflow"));
+    }
+}

@@ -1,0 +1,22 @@
+pub mod ab_eval;
+pub mod blueprints;
+pub mod config;
+pub mod contracts;
+pub mod dispatch;
+pub mod specs;
+pub mod state;
+pub mod usage;
+pub mod worktree;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Diagnostic<'a> {
+    pub file: &'a str,
+    pub line: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for Diagnostic<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: {}", self.file, self.line, self.message)
+    }
+}

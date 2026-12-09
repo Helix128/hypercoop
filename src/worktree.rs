@@ -1,0 +1,868 @@
+use std::{
+    collections::HashSet,
+    fs::{self, Metadata, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use crate::{config::Config, specs::numbered_id};
+
+const EXCLUDE_ENTRIES: [&str; 5] = [
+    ".hypercoop/worktrees/",
+    ".hypercoop/tasks/",
+    ".hypercoop/artifacts/",
+    ".hypercoop/decisions/",
+    ".hypercoop/usage/",
+];
+
+pub const PRE_COMMIT_HOOK_CONTENT: &str = "#!/bin/sh\nexec hypercoop validate\n";
+pub const INTEGRATION_LOCK_PATH: &str = ".hypercoop/integration.lock";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    pub branch: String,
+    pub path: String,
+    pub base_commit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeResult {
+    Merged(String),
+    Conflict(String),
+}
+
+pub fn is_git_repo(root: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(root.join(".git")) {
+        Ok(entry) => Ok(entry.is_dir() || entry.is_file()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!(
+            "failed to inspect .git in {}: {err}",
+            root.display()
+        )),
+    }
+}
+
+pub fn has_head_commit(root: &Path) -> Result<bool, String> {
+    if !is_git_repo(root)? {
+        return Ok(false);
+    }
+    let output = run_git_raw(root, &["rev-parse", "--verify", "HEAD"])?;
+    Ok(output.status.success())
+}
+
+pub fn ensure_git_exclude(root: &Path) -> Result<(), String> {
+    if !is_git_repo(root)? {
+        return Ok(());
+    }
+    let git_dir = resolve_git_common_dir(root)?;
+    let exclude_path = git_dir.join("info").join("exclude");
+    if let Some(parent) = exclude_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    let existing = match fs::read_to_string(&exclude_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("{}: {err}", exclude_path.display())),
+    };
+
+    let mut missing = Vec::new();
+    for entry in EXCLUDE_ENTRIES {
+        if !existing.lines().any(|line| line.trim() == entry) {
+            missing.push(entry);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    for entry in missing {
+        updated.push_str(entry);
+        updated.push('\n');
+    }
+
+    let parent = exclude_path.parent().expect("exclude path has parent");
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|err| format!("{}: {err}", exclude_path.display()))?;
+    temp.write_all(updated.as_bytes())
+        .map_err(|err| format!("{}: {err}", exclude_path.display()))?;
+    temp.persist(&exclude_path)
+        .map_err(|err| format!("{}: {}", exclude_path.display(), err.error))?;
+    Ok(())
+}
+
+pub fn create(root: &Path, config: &Config, task_id: &str) -> Result<WorktreeInfo, String> {
+    if !numbered_id(task_id, "T") {
+        return Err(format!("invalid task ID '{task_id}'"));
+    }
+    if !has_head_commit(root)? {
+        return Err("git repository has no HEAD commit".into());
+    }
+
+    let branch = format!("hc/{}", task_id.to_ascii_lowercase());
+    let base_dir = normalize_relative_dir(&config.worktree_dir);
+    let wt_rel = format!("{base_dir}/{task_id}");
+
+    ensure_git_exclude(root)?;
+
+    let abs_worktree = resolve_worktree_path(root, &wt_rel);
+    if let Some(parent) = abs_worktree.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+
+    let base_commit = run_git_checked(root, &["rev-parse", "HEAD"])?;
+    let abs_str = abs_worktree
+        .to_str()
+        .ok_or_else(|| "worktree path is not valid UTF-8".to_owned())?;
+    run_git_checked(root, &["worktree", "add", "-b", &branch, abs_str, "HEAD"])?;
+
+    Ok(WorktreeInfo {
+        branch,
+        path: wt_rel,
+        base_commit,
+    })
+}
+
+pub struct IntegrationLock {
+    path: PathBuf,
+}
+
+impl IntegrationLock {
+    pub fn acquire(root: &Path) -> Result<Self, String> {
+        let state_dir = ensure_real_dir(root, ".hypercoop")?;
+        let path = state_dir.join("integration.lock");
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                let _ = writeln!(file, "pid={}", std::process::id());
+                Ok(Self { path })
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                "integration gate is currently locked by another concurrent merge ({})",
+                INTEGRATION_LOCK_PATH
+            )),
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        }
+    }
+}
+
+impl Drop for IntegrationLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+struct GateWorktreeGuard {
+    root: PathBuf,
+    gate_abs: PathBuf,
+}
+
+impl Drop for GateWorktreeGuard {
+    fn drop(&mut self) {
+        if let Some(abs_str) = self.gate_abs.to_str() {
+            let _ = run_git_raw(&self.root, &["worktree", "remove", "--force", abs_str]);
+        }
+        let _ = run_git_raw(&self.root, &["worktree", "prune"]);
+        if fs::symlink_metadata(&self.gate_abs).is_ok() {
+            let _ = fs::remove_dir_all(&self.gate_abs);
+            let _ = run_git_raw(&self.root, &["worktree", "prune"]);
+        }
+    }
+}
+
+pub fn is_clean(worktree_path: &Path) -> Result<bool, String> {
+    let output = run_git_checked(worktree_path, &["status", "--porcelain"])?;
+    Ok(output.trim().is_empty())
+}
+
+pub fn diff_from_base(worktree_path: &Path, base_commit: &str) -> Result<(String, String), String> {
+    let base = base_commit.trim();
+    if base.is_empty()
+        || base.starts_with('-')
+        || base.chars().any(char::is_whitespace)
+        || base.contains('\0')
+    {
+        return Err(format!("invalid base commit '{base_commit}'"));
+    }
+    let range = format!("{base}..HEAD");
+    let stat_out = run_git_raw(worktree_path, &["diff", "--stat", &range])?;
+    if !stat_out.status.success() {
+        return Err(format!(
+            "git diff --stat {range} failed: {}",
+            combine_output(&stat_out)
+        ));
+    }
+    let diff_out = run_git_raw(worktree_path, &["diff", &range])?;
+    if !diff_out.status.success() {
+        return Err(format!(
+            "git diff {range} failed: {}",
+            combine_output(&diff_out)
+        ));
+    }
+    let stat = String::from_utf8_lossy(&stat_out.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    let diff = String::from_utf8_lossy(&diff_out.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    Ok((stat, diff))
+}
+
+pub fn merge_and_cleanup(
+    root: &Path,
+    branch: &str,
+    worktree_rel: &str,
+    task_id: &str,
+    description: &str,
+) -> Result<MergeResult, String> {
+    merge_task_branch_gated(
+        root,
+        ".hypercoop/worktrees",
+        branch,
+        worktree_rel,
+        task_id,
+        description,
+        None,
+    )
+}
+
+pub fn merge_task_branch_gated(
+    root: &Path,
+    worktree_dir: &str,
+    branch: &str,
+    worktree_rel: &str,
+    task_id: &str,
+    description: &str,
+    test_cmd: Option<&str>,
+) -> Result<MergeResult, String> {
+    if let Some(cmd) = test_cmd
+        && cmd.trim().is_empty()
+    {
+        return Err("integration test command must not be empty".into());
+    }
+
+    let _lock = IntegrationLock::acquire(root)?;
+    merge_task_branch_gated_locked(
+        root,
+        worktree_dir,
+        branch,
+        worktree_rel,
+        task_id,
+        description,
+        test_cmd,
+        &_lock,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn merge_task_branch_gated_locked(
+    root: &Path,
+    worktree_dir: &str,
+    branch: &str,
+    worktree_rel: &str,
+    task_id: &str,
+    description: &str,
+    test_cmd: Option<&str>,
+    _lock: &IntegrationLock,
+) -> Result<MergeResult, String> {
+    if let Some(cmd) = test_cmd
+        && cmd.trim().is_empty()
+    {
+        return Err("integration test command must not be empty".into());
+    }
+
+    let abs_worktree = resolve_worktree_path(root, worktree_rel);
+    if !abs_worktree.is_dir() {
+        return Err(format!(
+            "task worktree does not exist at {}",
+            abs_worktree.display()
+        ));
+    }
+    if !is_clean(&abs_worktree)? {
+        return Err("worktree has uncommitted changes; commit them before completing".into());
+    }
+    if merge_in_progress(root)? {
+        return Err("main repository has a merge in progress".into());
+    }
+    let main_head = run_git_checked(root, &["rev-parse", "HEAD"])?;
+    let branch_head = run_git_checked(root, &["rev-parse", branch])?;
+    ensure_main_safe_to_merge(root, &main_head, branch)?;
+
+    let merge_tree_out = run_git_raw(
+        root,
+        &[
+            "-c",
+            "merge.renames=false",
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "-z",
+            "--no-messages",
+            &main_head,
+            branch,
+        ],
+    )?;
+
+    let exit_code = merge_tree_out.status.code();
+    let tree_sha = match exit_code {
+        Some(0) => parse_merge_tree_sha(&merge_tree_out.stdout)?,
+        Some(1) => {
+            let conflicted = parse_merge_tree_conflicts(&merge_tree_out.stdout);
+            let details = if conflicted.is_empty() {
+                combine_output(&merge_tree_out)
+            } else {
+                format!("conflicted files: {}", conflicted.join(", "))
+            };
+            return Ok(MergeResult::Conflict(details));
+        }
+        _ => {
+            return Err(format!(
+                "git merge-tree failed: {}",
+                combine_output(&merge_tree_out)
+            ));
+        }
+    };
+
+    if let Some(cmd) = test_cmd.map(str::trim).filter(|s| !s.is_empty()) {
+        let gate_msg = format!("hypercoop: integration gate {task_id}");
+        let gate_commit =
+            commit_tree_with_fallback(root, &tree_sha, &main_head, &branch_head, &gate_msg)?;
+
+        let base_dir = normalize_relative_dir(worktree_dir);
+        let gate_rel = format!("{base_dir}/_gate_{task_id}");
+        let gate_abs = resolve_worktree_path(root, &gate_rel);
+        if fs::symlink_metadata(&gate_abs).is_ok() {
+            if let Some(abs_str) = gate_abs.to_str() {
+                let _ = run_git_raw(root, &["worktree", "remove", "--force", abs_str]);
+            }
+            let _ = run_git_raw(root, &["worktree", "prune"]);
+        }
+        if let Some(parent) = gate_abs.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+        }
+        let gate_abs_str = gate_abs
+            .to_str()
+            .ok_or_else(|| "gate worktree path is not valid UTF-8".to_owned())?;
+        run_git_checked(
+            root,
+            &["worktree", "add", "--detach", gate_abs_str, &gate_commit],
+        )?;
+        let _gate_guard = GateWorktreeGuard {
+            root: root.to_path_buf(),
+            gate_abs: gate_abs.clone(),
+        };
+
+        let test_output = run_shell_command(&gate_abs, cmd)?;
+        if !test_output.status.success() {
+            let code = test_output
+                .status
+                .code()
+                .map_or_else(|| "signal".to_owned(), |c| c.to_string());
+            return Err(format!(
+                "integration gate failed for {task_id} (`{cmd}` exited with {code}): {}",
+                combine_output(&test_output)
+            ));
+        }
+    }
+
+    let current_head = run_git_checked(root, &["rev-parse", "HEAD"])?;
+    if current_head != main_head {
+        return Err(format!(
+            "main repository HEAD changed during integration gate (expected {main_head}, found {current_head})"
+        ));
+    }
+
+    let message = format!("hypercoop: complete {task_id} - {description}");
+    let merge_output =
+        run_git_with_identity_fallback(root, &["merge", "--no-ff", branch, "-m", &message])?;
+    if !merge_output.status.success() {
+        let msg = if merge_in_progress(root)? {
+            let details = merge_conflict_details(root, &merge_output);
+            run_git_checked(root, &["merge", "--abort"])?;
+            details
+        } else {
+            combine_output(&merge_output)
+        };
+        return Err(format!("git merge failed: {msg}"));
+    }
+
+    let commit_sha = run_git_checked(root, &["rev-parse", "HEAD"])?;
+    let abs_str = abs_worktree
+        .to_str()
+        .ok_or_else(|| "worktree path is not valid UTF-8".to_owned())?;
+    run_git_checked(root, &["worktree", "remove", abs_str])?;
+    run_git_checked(root, &["branch", "-d", branch])?;
+
+    Ok(MergeResult::Merged(commit_sha))
+}
+
+pub fn remove(
+    root: &Path,
+    branch: Option<&str>,
+    worktree_rel: Option<&str>,
+    force: bool,
+) -> Result<(), String> {
+    if !is_git_repo(root)? {
+        return Ok(());
+    }
+
+    if let Some(rel) = worktree_rel {
+        let abs_worktree = resolve_worktree_path(root, rel);
+        if fs::symlink_metadata(&abs_worktree).is_ok() {
+            let abs_str = abs_worktree
+                .to_str()
+                .ok_or_else(|| "worktree path is not valid UTF-8".to_owned())?;
+            if force {
+                run_git_checked(root, &["worktree", "remove", "--force", abs_str])?;
+            } else {
+                run_git_checked(root, &["worktree", "remove", abs_str])?;
+            }
+        }
+        run_git_checked(root, &["worktree", "prune"])?;
+    }
+
+    if let Some(branch_name) = branch {
+        let ref_name = format!("refs/heads/{branch_name}");
+        let exists = run_git_raw(root, &["show-ref", "--verify", "--quiet", &ref_name])?;
+        if exists.status.success() {
+            let flag = if force { "-D" } else { "-d" };
+            run_git_checked(root, &["branch", flag, branch_name])?;
+        }
+    }
+
+    Ok(())
+}
+
+fn normalize_relative_dir(dir: &str) -> String {
+    let replaced = dir.trim().replace('\\', "/");
+    let mut trimmed = replaced.as_str();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    trimmed.trim_end_matches('/').to_owned()
+}
+
+pub(crate) fn resolve_worktree_path(root: &Path, rel: &str) -> PathBuf {
+    let base = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    base.join(rel)
+}
+
+fn ensure_real_dir(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let mut current = root.to_path_buf();
+    for component in Path::new(rel).components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(entry) if !entry.is_dir() || is_link(&entry) => {
+                return Err(format!(
+                    "{}: parent path must be a real directory",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", current.display())),
+        }
+    }
+    let dir = root.join(rel);
+    fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    Ok(dir)
+}
+
+fn is_link(entry: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        entry.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    entry.file_type().is_symlink()
+}
+
+fn ensure_main_safe_to_merge(root: &Path, main_head: &str, branch: &str) -> Result<(), String> {
+    let status_out = run_git_raw(
+        root,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+    )?;
+    if !status_out.status.success() {
+        return Err(format!(
+            "git status failed: {}",
+            combine_output(&status_out)
+        ));
+    }
+    if status_out.stdout.is_empty() {
+        return Ok(());
+    }
+
+    let merge_base = run_git_checked(root, &["merge-base", main_head, branch])
+        .map_err(|_| "main repository has uncommitted changes to tracked files".to_owned())?;
+    let range = format!("{merge_base}..{branch}");
+    let branch_diff_out = run_git_raw(root, &["diff", "--name-only", "-z", &range])?;
+    if !branch_diff_out.status.success() {
+        return Err(format!(
+            "git diff --name-only {range} failed: {}",
+            combine_output(&branch_diff_out)
+        ));
+    }
+    let branch_changed: HashSet<String> = branch_diff_out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(|slice| String::from_utf8_lossy(slice).into_owned())
+        .collect();
+
+    let mut entries = status_out.stdout.split(|&b| b == 0);
+    while let Some(raw_entry) = entries.next() {
+        if raw_entry.is_empty() {
+            continue;
+        }
+        let entry = std::str::from_utf8(raw_entry)
+            .map_err(|_| "git status returned non-UTF-8 path".to_owned())?;
+        if entry.len() < 4 || entry.as_bytes()[2] != b' ' {
+            return Err("main repository has uncommitted changes to tracked files".into());
+        }
+        let xy = &entry[..2];
+        let path = &entry[3..];
+        if xy.starts_with('R') || xy.starts_with('C') {
+            let _ = entries.next();
+            return Err(format!(
+                "main repository has uncommitted changes to tracked files ({path})"
+            ));
+        }
+        let allowed_workflow_state = xy == " M"
+            && matches!(
+                path,
+                "docs/TASKS.md" | ".hypercoop/config.toml" | ".hypercoop/approval.toml"
+            )
+            && !branch_changed.contains(path);
+        if !allowed_workflow_state {
+            return Err(format!(
+                "main repository has uncommitted changes to tracked files ({path})"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_merge_tree_sha(stdout: &[u8]) -> Result<String, String> {
+    let first = stdout
+        .split(|&b| b == 0)
+        .next()
+        .and_then(|slice| std::str::from_utf8(slice).ok())
+        .map(str::trim)
+        .unwrap_or_default();
+    if first.len() >= 40 && first.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(first.to_owned())
+    } else {
+        Err(format!(
+            "unexpected git merge-tree output: {}",
+            String::from_utf8_lossy(stdout)
+        ))
+    }
+}
+
+fn parse_merge_tree_conflicts(stdout: &[u8]) -> Vec<String> {
+    stdout
+        .split(|&b| b == 0)
+        .skip(1)
+        .map(|slice| String::from_utf8_lossy(slice).into_owned())
+        .take_while(|entry| !entry.is_empty())
+        .collect()
+}
+
+fn commit_tree_with_fallback(
+    root: &Path,
+    tree_sha: &str,
+    main_head: &str,
+    branch_head: &str,
+    message: &str,
+) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root).args([
+        "commit-tree",
+        tree_sha,
+        "-p",
+        main_head,
+        "-p",
+        branch_head,
+        "-m",
+        message,
+    ]);
+    apply_identity_fallback(root, &mut cmd);
+    let output = cmd
+        .output()
+        .map_err(|err| format!("failed to run git commit-tree: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git commit-tree failed: {}",
+            combine_output(&output)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn run_git_with_identity_fallback(cwd: &Path, args: &[&str]) -> Result<Output, String> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd).args(args);
+    apply_identity_fallback(cwd, &mut cmd);
+    cmd.output()
+        .map_err(|err| format!("failed to run git {}: {err}", args.join(" ")))
+}
+
+fn apply_identity_fallback(root: &Path, cmd: &mut Command) {
+    let has_name = std::env::var_os("GIT_AUTHOR_NAME").is_some()
+        || run_git_raw(root, &["config", "--get", "user.name"]).is_ok_and(|o| {
+            o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty()
+        });
+    let has_email = std::env::var_os("GIT_AUTHOR_EMAIL").is_some()
+        || run_git_raw(root, &["config", "--get", "user.email"]).is_ok_and(|o| {
+            o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty()
+        });
+
+    if !has_name {
+        if std::env::var_os("GIT_AUTHOR_NAME").is_none() {
+            cmd.env("GIT_AUTHOR_NAME", "Hypercoop");
+        }
+        if std::env::var_os("GIT_COMMITTER_NAME").is_none() {
+            cmd.env("GIT_COMMITTER_NAME", "Hypercoop");
+        }
+    }
+    if !has_email {
+        if std::env::var_os("GIT_AUTHOR_EMAIL").is_none() {
+            cmd.env("GIT_AUTHOR_EMAIL", "hypercoop@localhost");
+        }
+        if std::env::var_os("GIT_COMMITTER_EMAIL").is_none() {
+            cmd.env("GIT_COMMITTER_EMAIL", "hypercoop@localhost");
+        }
+    }
+}
+
+fn run_shell_command(cwd: &Path, script: &str) -> Result<Output, String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", script]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
+    };
+    cmd.current_dir(cwd)
+        .output()
+        .map_err(|err| format!("failed to run integration test command `{script}`: {err}"))
+}
+
+fn resolve_git_common_dir(root: &Path) -> Result<PathBuf, String> {
+    let output = run_git_raw(root, &["rev-parse", "--git-common-dir"])?;
+    if output.status.success() {
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !raw.is_empty() {
+            let path = PathBuf::from(raw);
+            return Ok(if path.is_relative() {
+                root.join(path)
+            } else {
+                path
+            });
+        }
+    }
+    Ok(root.join(".git"))
+}
+
+fn merge_in_progress(root: &Path) -> Result<bool, String> {
+    let output = run_git_raw(root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?;
+    Ok(output.status.success())
+}
+
+fn merge_conflict_details(root: &Path, merge_output: &Output) -> String {
+    let conflicted = run_git_raw(root, &["diff", "--name-only", "--diff-filter=U"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default();
+    let msg = combine_output(merge_output);
+    if conflicted.is_empty() {
+        msg
+    } else if msg.is_empty() {
+        format!("conflicted files: {conflicted}")
+    } else {
+        format!(
+            "{msg} (conflicted files: {})",
+            conflicted.replace('\n', ", ")
+        )
+    }
+}
+
+fn run_git_raw(cwd: &Path, args: &[&str]) -> Result<Output, String> {
+    Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .map_err(|err| format!("failed to run git {}: {err}", args.join(" ")))
+}
+
+fn run_git_checked(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let output = run_git_raw(cwd, args)?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            combine_output(&output)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn combine_output(output: &Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    match (stdout.is_empty(), stderr.is_empty()) {
+        (true, true) => "unknown git error".into(),
+        (false, true) => stdout,
+        (true, false) => stderr,
+        (false, false) => format!("{stderr}; {stdout}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            combine_output(&output)
+        );
+    }
+
+    fn init_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init"]);
+        git(dir.path(), &["config", "user.name", "Test User"]);
+        git(dir.path(), &["config", "user.email", "test@example.com"]);
+        fs::write(dir.path().join("README.md"), "initial\n").unwrap();
+        git(dir.path(), &["add", "README.md"]);
+        git(dir.path(), &["commit", "-m", "initial commit"]);
+        dir
+    }
+
+    #[test]
+    fn non_git_dir_and_unborn_head_checks() {
+        let plain = tempfile::tempdir().unwrap();
+        assert!(!is_git_repo(plain.path()).unwrap());
+        assert!(!has_head_commit(plain.path()).unwrap());
+        ensure_git_exclude(plain.path()).unwrap();
+
+        let empty_repo = tempfile::tempdir().unwrap();
+        git(empty_repo.path(), &["init"]);
+        assert!(is_git_repo(empty_repo.path()).unwrap());
+        assert!(!has_head_commit(empty_repo.path()).unwrap());
+    }
+
+    #[test]
+    fn ensure_git_exclude_is_idempotent_and_ignores_gitignore() {
+        let repo = init_repo();
+        ensure_git_exclude(repo.path()).unwrap();
+        ensure_git_exclude(repo.path()).unwrap();
+
+        assert!(!repo.path().join(".gitignore").exists());
+        let exclude = fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
+        for entry in EXCLUDE_ENTRIES {
+            assert_eq!(
+                exclude.lines().filter(|line| line.trim() == entry).count(),
+                1,
+                "missing or duplicate {entry} in exclude:\n{exclude}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_merge_and_cleanup_worktree() {
+        let repo = init_repo();
+        let config = Config::default();
+
+        let info = create(repo.path(), &config, "T001").unwrap();
+        assert_eq!(info.branch, "hc/t001");
+        assert_eq!(info.path, ".hypercoop/worktrees/T001");
+        let wt_dir = repo.path().join(&info.path);
+        assert!(wt_dir.is_dir());
+        assert!(is_clean(&wt_dir).unwrap());
+
+        fs::write(wt_dir.join("feature.txt"), "done\n").unwrap();
+        assert!(!is_clean(&wt_dir).unwrap());
+        assert!(
+            merge_and_cleanup(repo.path(), &info.branch, &info.path, "T001", "Add feature")
+                .is_err()
+        );
+
+        git(&wt_dir, &["add", "feature.txt"]);
+        git(&wt_dir, &["commit", "-m", "add feature"]);
+        assert!(is_clean(&wt_dir).unwrap());
+
+        let result =
+            merge_and_cleanup(repo.path(), &info.branch, &info.path, "T001", "Add feature")
+                .unwrap();
+        let MergeResult::Merged(sha) = result else {
+            panic!("expected Merged");
+        };
+        assert_eq!(sha.len(), 40);
+        assert_eq!(
+            fs::read_to_string(repo.path().join("feature.txt")).unwrap(),
+            "done\n"
+        );
+        assert!(!wt_dir.exists());
+
+        let branch_check = Command::new("git")
+            .current_dir(repo.path())
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/hc/t001"])
+            .status()
+            .unwrap();
+        assert!(!branch_check.success());
+    }
+
+    #[test]
+    fn merge_conflict_auto_aborts_and_leaves_main_clean() {
+        let repo = init_repo();
+        let config = Config::default();
+
+        let info = create(repo.path(), &config, "T002").unwrap();
+        let wt_dir = repo.path().join(&info.path);
+
+        fs::write(repo.path().join("README.md"), "main change\n").unwrap();
+        git(repo.path(), &["add", "README.md"]);
+        git(repo.path(), &["commit", "-m", "main edit"]);
+
+        fs::write(wt_dir.join("README.md"), "branch change\n").unwrap();
+        git(&wt_dir, &["add", "README.md"]);
+        git(&wt_dir, &["commit", "-m", "branch edit"]);
+
+        let result =
+            merge_and_cleanup(repo.path(), &info.branch, &info.path, "T002", "Conflict").unwrap();
+        match result {
+            MergeResult::Conflict(details) => {
+                assert!(details.contains("README.md"), "{details}");
+            }
+            MergeResult::Merged(_) => panic!("expected Conflict"),
+        }
+
+        assert!(!merge_in_progress(repo.path()).unwrap());
+        assert!(is_clean(repo.path()).unwrap());
+        assert!(wt_dir.exists());
+
+        remove(repo.path(), Some(&info.branch), Some(&info.path), true).unwrap();
+        assert!(!wt_dir.exists());
+    }
+}

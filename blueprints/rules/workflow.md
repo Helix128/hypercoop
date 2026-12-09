@@ -1,0 +1,28 @@
+---
+schema_version: 1
+kind: rule
+id: workflow
+activation: always
+---
+# Workflow
+
+Run the adaptive contract-driven wave loop:
+
+1. **Contracts / Discovery (Phase 1):** If contracts (`docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`) are absent or incomplete, inspect existing code (brownfield-safe) and run structured conversational discovery in 3–4 focused rounds to draft lean contracts (`AC-XXX` criteria, concrete architecture boundaries, and a `TASKS.md` DAG with `depends:`, `files:`, and optional `class: impl|research`). For complex or ambiguous technical decisions, run optional blind two-order A/B evaluation (`evaluate_ab` / `hypercoop ab-eval`) before freezing `docs/ARCHITECTURE.md`. In `auto` mode proceed once `validate_specs` passes; pause only if interactive discovery was requested or `strict` mode requires approval.
+2. **Architect Review:** Delegate contract and DAG review to `architect` (read-only) to verify PRD/Architecture/Tasks consistency, confirm `AC-XXX` coverage, and organize waves with minimal `depends:` and disjoint `files:`; apply adjustments until `validate_specs` passes.
+3. **Adaptive `dispatch` & Wave Loop (Phase 2):**
+   - Call `dispatch_plan` (or `hypercoop dispatch --json`) and `get_ready_tasks` (or `hypercoop ready --json`) to classify and size ready batches:
+     - **`impl` tasks:** Route small, coupled, sequential, or empty-`files:` tasks to the `S+V` fast path (1 sequential worker + isolated `qa-auditor`). Route disjoint-module waves with real critical-path gain to **2–4 parallel workers** in producer-to-consumer order, each claiming an isolated git worktree/branch `hc/tXXX` via `claim_task`.
+     - **`research` / `read-only` tasks:** Allow configurable higher concurrency (**up to 12–16 workers**, bounded by active client limits), routed to the **cheapest viable model** in a **fresh clean context** (no heavy fork, no git worktree). Each research worker writes full findings to `.hypercoop/artifacts/<TASK_ID>.md` and returns only a compact summary + pointer. Reserve the **strong model** for synthesis, verification, and escalation on failure.
+4. **Isolated QA, Integration Gate & Usage (Phase 3):**
+   - Generate an isolated audit packet via `get_qa_packet` (or `hypercoop qa-packet <TASK_ID>`) and dispatch `qa-auditor` in a clean context seeing ONLY `AC-XXX` criteria, git diff (or research artifact), and tests — never worker traces.
+   - Record each audit via `record_qa` (or `hypercoop record-qa`, optionally attaching Layer 0 `hypercomp show` references via `evidence_refs` / `--hc-ref`) and record per-task usage/cost via `record_usage` (or `hypercoop record-usage`).
+   - On `pass`: call `complete_task` (or `hypercoop complete`) to run the `git merge-tree` + integrated test gate before updating `main`, remove the worktree/branch, mark `[x]` in `docs/TASKS.md` (or verify `.hypercoop/artifacts/<TASK_ID>.md` for `research` tasks), and immediately dispatch newly unlocked tasks.
+   - On `fail` with `escalate: false`: re-dispatch `worker` in the same worktree with the exact QA findings.
+   - On `escalate: true` or `merge_conflict`: report that task's blocker to the user while continuing independent tasks in the DAG.
+5. **Final Verification:** Once all tasks are complete (or only escalated tasks remain), run the full project test suite on the main branch and present a concise summary.
+
+Layer 0 & efficiency guidelines:
+- Keep Hypercompact (`hypercomp`) underneath as Layer 0; use `hypercomp show <REF_ID>` to recover folded command or test output instead of re-running commands.
+- Prefer fast hardlink or shared-cache tools (`pnpm`, `uv`, `sccache`) when already present in the project or environment; never require or install them if absent.
+- Whenever a task uses temporary `git worktree` directories, clean them up (`git worktree remove` + `git worktree prune`) once finished.

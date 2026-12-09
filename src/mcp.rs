@@ -1,0 +1,1403 @@
+use std::{
+    borrow::Cow,
+    fs,
+    io::{self, BufRead, Write},
+    path::Path,
+};
+
+use hypercoop::{
+    ab_eval::{self, AbEvalRequest},
+    config::{self, DispatchPriority, WorkflowMode},
+    contracts::{ApprovalState, Inspection, approval_state, inspect_project},
+    dispatch::{self, ClientKind, DispatchOptions},
+    specs::next_eligible_task,
+    state::{self, HypercompactEvidenceRef, QaResult},
+    usage::{self, UsageEntry},
+};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+const PROTOCOL_VERSION: &str = "2025-11-25";
+const VALIDATE_SPECS: &str = "validate_specs";
+const GET_NEXT_TASK: &str = "get_next_task";
+const GET_READY_TASKS: &str = "get_ready_tasks";
+const DISPATCH_PLAN: &str = "dispatch_plan";
+const EVALUATE_AB: &str = "evaluate_ab";
+const CLAIM_TASK: &str = "claim_task";
+const GET_QA_PACKET: &str = "get_qa_packet";
+const RECORD_QA: &str = "record_qa";
+const RECORD_USAGE: &str = "record_usage";
+const COMPLETE_TASK: &str = "complete_task";
+const RELEASE_TASK: &str = "release_task";
+
+pub fn run() -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    for line in io::stdin().lock().split(b'\n') {
+        let response = match serde_json::from_slice(&line?) {
+            Ok(message) => respond(&message),
+            Err(_) => Some(rpc_error(&Value::Null, -32700, "Parse error")),
+        };
+        if let Some(response) = response {
+            serde_json::to_writer(&mut output, &response)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn respond(message: &Value) -> Option<Value> {
+    let id = message.get("id");
+    let Some(method) = message["method"].as_str().filter(|_| {
+        message["jsonrpc"] == "2.0"
+            && id.is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64())
+    }) else {
+        return Some(rpc_error(&Value::Null, -32600, "Invalid Request"));
+    };
+
+    let id = id?;
+    let params = &message["params"];
+    let result = if message.get("params").is_some() && !params.is_object() {
+        Err((-32602, Cow::Borrowed("Invalid params")))
+    } else {
+        match method {
+            "initialize" => initialize(params),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(list_tools()),
+            "tools/call" => call_tool(params),
+            _ => Err((-32601, Cow::Borrowed("Method not found"))),
+        }
+    };
+
+    Some(match result {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err((code, message)) => rpc_error(id, code, &message),
+    })
+}
+
+type RpcError = (i32, Cow<'static, str>);
+type RpcResult = Result<Value, RpcError>;
+
+fn rpc_invalid(msg: impl Into<Cow<'static, str>>) -> RpcError {
+    (-32602, msg.into())
+}
+
+fn initialize(params: &Value) -> RpcResult {
+    let version = match params["protocolVersion"].as_str() {
+        Some(version @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | PROTOCOL_VERSION)) => version,
+        Some(_) => PROTOCOL_VERSION,
+        None => return Err(rpc_invalid("protocolVersion is required")),
+    };
+    Ok(json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "hypercoop", "version": env!("CARGO_PKG_VERSION")}
+    }))
+}
+
+fn root_property_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "description": "Project directory. Defaults to the server's working directory."
+    })
+}
+
+fn task_snapshot_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id", "description", "depends_on", "accepts", "files", "class"],
+        "properties": {
+            "id": {"type": "string"},
+            "description": {"type": "string"},
+            "depends_on": {"type": "array", "items": {"type": "string"}},
+            "accepts": {"type": "array", "items": {"type": "string"}},
+            "files": {"type": "array", "items": {"type": "string"}},
+            "class": {"enum": ["impl", "research"]}
+        }
+    })
+}
+
+fn hc_ref_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+            "id": {"type": "string", "minLength": 8, "maxLength": 32},
+            "session": {"type": "string", "minLength": 32, "maxLength": 32},
+            "agent": {"enum": ["claude", "codex", "agy"]},
+            "first": {"type": "integer", "minimum": 1},
+            "last": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": false
+    })
+}
+
+fn usage_entry_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "role": {"type": "string", "minLength": 1},
+            "model": {"type": "string", "minLength": 1},
+            "model_tier": {"type": "string", "minLength": 1},
+            "effort": {"type": "string", "minLength": 1},
+            "input_tokens": {"type": "integer", "minimum": 0},
+            "output_tokens": {"type": "integer", "minimum": 0},
+            "cache_read_input_tokens": {"type": "integer", "minimum": 0},
+            "cache_creation_input_tokens": {"type": "integer", "minimum": 0},
+            "usd": {"type": "number", "minimum": 0},
+            "quota": {"type": "number", "minimum": 0},
+            "timestamp_secs": {"type": "integer", "minimum": 0}
+        },
+        "additionalProperties": false
+    })
+}
+
+fn task_state_schema() -> Value {
+    json!({"enum": ["in_progress", "needs_fix", "qa_passed", "completed", "escalated", "merge_conflict"]})
+}
+
+fn task_record_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": [
+            "schema_version", "task_id", "status", "owner", "branch", "worktree",
+            "base_commit", "attempts", "claimed_at", "updated_at", "qa_reports", "escalation_reason"
+        ],
+        "properties": {
+            "schema_version": {"type": "integer", "minimum": 1},
+            "task_id": {"type": "string"},
+            "status": task_state_schema(),
+            "owner": {"type": ["string", "null"]},
+            "branch": {"type": ["string", "null"]},
+            "worktree": {"type": ["string", "null"]},
+            "base_commit": {"type": ["string", "null"]},
+            "attempts": {"type": "integer", "minimum": 0},
+            "claimed_at": {"type": "integer", "minimum": 0},
+            "updated_at": {"type": "integer", "minimum": 0},
+            "qa_reports": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["attempt", "result", "summary", "tests", "findings", "timestamp_secs"],
+                    "properties": {
+                        "attempt": {"type": "integer", "minimum": 1},
+                        "result": {"enum": ["pass", "fail"]},
+                        "summary": {"type": "string"},
+                        "tests": {"type": ["string", "null"]},
+                        "findings": {"type": ["string", "null"]},
+                        "timestamp_secs": {"type": "integer", "minimum": 0},
+                        "evidence_refs": {"type": "array", "items": hc_ref_schema()}
+                    }
+                }
+            },
+            "escalation_reason": {"type": ["string", "null"]}
+        }
+    })
+}
+
+fn list_tools() -> Value {
+    let root_only_input = json!({
+        "type": "object",
+        "properties": {
+            "root": root_property_schema()
+        },
+        "additionalProperties": false
+    });
+    json!({"tools": [
+        {
+            "name": VALIDATE_SPECS,
+            "description": "Validate contract structure, workflow mode, and approval status.",
+            "inputSchema": root_only_input,
+            "outputSchema": {
+                "type": "object",
+                "required": ["valid_structure", "approved", "approval_status", "mode", "can_proceed", "errors"],
+                "properties": {
+                    "valid_structure": {"type": "boolean"},
+                    "approved": {"type": "boolean"},
+                    "approval_status": {"enum": ["approved", "missing", "outdated", "invalid_structure"]},
+                    "mode": {"enum": ["auto", "strict"]},
+                    "can_proceed": {"type": "boolean"},
+                    "errors": {"type": "array", "items": {
+                        "type": "object",
+                        "required": ["path", "line", "message"],
+                        "properties": {
+                            "path": {"type": "string"},
+                            "line": {"type": "integer", "minimum": 1},
+                            "message": {"type": "string"}
+                        }
+                    }}
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": GET_NEXT_TASK,
+            "description": "Show progress and the first pending task with all dependencies completed.",
+            "inputSchema": root_only_input,
+            "outputSchema": {
+                "type": "object",
+                "required": ["next_task", "completed", "total"],
+                "properties": {
+                    "next_task": {
+                        "type": ["object", "null"],
+                        "required": ["id", "description", "depends_on", "accepts"],
+                        "properties": {
+                            "id": {"type": "string"},
+                            "description": {"type": "string"},
+                            "depends_on": {"type": "array", "items": {"type": "string"}},
+                            "accepts": {"type": "array", "items": {"type": "string"}}
+                        }
+                    },
+                    "completed": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
+                    "total": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
+                    "reason": {"enum": ["all_completed", "no_tasks", "specs_invalid", "dependencies_pending"]}
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": GET_READY_TASKS,
+            "description": "Return the conflict-free parallelizable batch of ready tasks, active tasks, and DAG waves.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "root": root_property_schema(),
+                    "max_parallel": {"type": "integer", "minimum": 1, "description": "Maximum number of ready tasks to return."}
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": [
+                    "mode", "can_proceed", "ready_tasks", "deferred_conflicts",
+                    "active_tasks", "escalated_tasks", "waves", "completed", "total"
+                ],
+                "properties": {
+                    "mode": {"enum": ["auto", "strict"]},
+                    "can_proceed": {"type": "boolean"},
+                    "ready_tasks": {"type": "array", "items": task_snapshot_schema()},
+                    "deferred_conflicts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["task_id", "conflicts_with"],
+                            "properties": {
+                                "task_id": {"type": "string"},
+                                "conflicts_with": {"type": "string"}
+                            }
+                        }
+                    },
+                    "active_tasks": {"type": "array", "items": task_record_schema()},
+                    "escalated_tasks": {"type": "array", "items": task_record_schema()},
+                    "waves": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "completed": {"type": "integer", "minimum": 0},
+                    "total": {"type": "integer", "minimum": 0},
+                    "reason": {"type": ["string", "null"]},
+                    "dispatch_summary": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "impl_strategy": {"enum": ["s_plus_v", "parallel_waves"]},
+                            "impl_execution_order": {"enum": ["sequential", "producer_to_consumer"]},
+                            "impl_effective_cap": {"type": "integer", "minimum": 1},
+                            "research_effective_cap": {"type": "integer", "minimum": 1},
+                            "research_model_tier": {"type": "string"},
+                            "client_concurrency_limit": {"type": ["integer", "null"], "minimum": 1}
+                        }
+                    }
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": CLAIM_TASK,
+            "description": "Claim a ready task and optionally create an isolated Git worktree and branch.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "root": root_property_schema(),
+                    "task_id": {"type": "string", "minLength": 1},
+                    "owner": {"type": "string", "minLength": 1},
+                    "worktree": {"type": "boolean", "default": true},
+                    "allow_overlap": {"type": "boolean", "default": false}
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": ["task_id", "status", "branch", "worktree", "attempts", "resumed", "task"],
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "status": task_state_schema(),
+                    "branch": {"type": ["string", "null"]},
+                    "worktree": {"type": ["string", "null"]},
+                    "attempts": {"type": "integer", "minimum": 1},
+                    "resumed": {"type": "boolean"},
+                    "task": task_snapshot_schema()
+                }
+            },
+            "annotations": {"readOnlyHint": false}
+        },
+        {
+            "name": RECORD_QA,
+            "description": "Record a QA audit result for an active task.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id", "result", "summary"],
+                "properties": {
+                    "root": root_property_schema(),
+                    "task_id": {"type": "string", "minLength": 1},
+                    "result": {"enum": ["pass", "fail"]},
+                    "summary": {"type": "string", "minLength": 1},
+                    "tests": {"type": "string"},
+                    "findings": {"type": "string"},
+                    "evidence_refs": {"type": "array", "items": hc_ref_schema()},
+                    "usage": usage_entry_schema()
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": ["task_id", "status", "attempts", "max_qa_retries", "escalate", "escalation_reason"],
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "status": task_state_schema(),
+                    "attempts": {"type": "integer", "minimum": 1},
+                    "max_qa_retries": {"type": "integer", "minimum": 1},
+                    "escalate": {"type": "boolean"},
+                    "escalation_reason": {"type": ["string", "null"]}
+                }
+            },
+            "annotations": {"readOnlyHint": false}
+        },
+        {
+            "name": COMPLETE_TASK,
+            "description": "Merge a QA-passed task worktree, mark it complete in docs/TASKS.md, and return newly unlocked tasks.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "root": root_property_schema(),
+                    "task_id": {"type": "string", "minLength": 1},
+                    "merge": {"type": "boolean", "default": true},
+                    "skip_qa": {"type": "boolean", "default": false},
+                    "test_cmd": {"type": "string", "minLength": 1}
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": [
+                    "task_id", "merged", "merge_commit", "merge_conflict",
+                    "conflict_details", "newly_ready", "completed", "total"
+                ],
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "merged": {"type": "boolean"},
+                    "merge_commit": {"type": ["string", "null"]},
+                    "merge_conflict": {"type": "boolean"},
+                    "conflict_details": {"type": ["string", "null"]},
+                    "newly_ready": {"type": "array", "items": task_snapshot_schema()},
+                    "completed": {"type": "integer", "minimum": 0},
+                    "total": {"type": "integer", "minimum": 0}
+                }
+            },
+            "annotations": {"readOnlyHint": false}
+        },
+        {
+            "name": RELEASE_TASK,
+            "description": "Release a claimed or stuck task and remove its worktree and branch.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "root": root_property_schema(),
+                    "task_id": {"type": "string", "minLength": 1},
+                    "force": {"type": "boolean", "default": false}
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": ["task_id", "released"],
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "released": {"type": "boolean"}
+                }
+            },
+            "annotations": {"readOnlyHint": false}
+        },
+        {
+            "name": DISPATCH_PLAN,
+            "description": "Analyze docs/TASKS.md DAG and return adaptive concurrency and model routing plan.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "root": root_property_schema(),
+                    "client": {"enum": ["codex", "claude", "agy"]},
+                    "client_limit": {"type": "integer", "minimum": 1},
+                    "priority": {"enum": ["balanced", "time", "quota"]},
+                    "impl_max": {"type": "integer", "minimum": 1, "maximum": 4},
+                    "research_max": {"type": "integer", "minimum": 1, "maximum": 16}
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": [
+                    "priority", "total_tasks", "pending_tasks",
+                    "critical_path_len", "waves", "impl_plan", "research_plan"
+                ],
+                "properties": {
+                    "client": {"type": ["string", "null"]},
+                    "priority": {"enum": ["balanced", "time", "quota"]},
+                    "client_concurrency_limit": {"type": ["integer", "null"], "minimum": 1},
+                    "total_tasks": {"type": "integer", "minimum": 0},
+                    "pending_tasks": {"type": "integer", "minimum": 0},
+                    "critical_path_len": {"type": "integer", "minimum": 0},
+                    "waves": {"type": "array", "items": {"type": "object"}},
+                    "impl_plan": {"type": "object"},
+                    "research_plan": {"type": "object"}
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": EVALUATE_AB,
+            "description": "Evaluate an isolated two-order blind A/B decision and optionally persist it.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["request"],
+                "properties": {
+                    "root": root_property_schema(),
+                    "save": {"type": "boolean", "default": false},
+                    "request": {
+                        "type": "object",
+                        "required": ["id", "topic", "criteria", "evidence_packet", "position_a", "position_b", "judging"],
+                        "properties": {
+                            "id": {"type": "string", "minLength": 1},
+                            "topic": {"type": "string", "minLength": 1},
+                            "criteria": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+                            "evidence_packet": {"type": "string", "minLength": 1},
+                            "position_a": {"type": "object"},
+                            "position_b": {"type": "object"},
+                            "judging": {"type": "object"}
+                        }
+                    }
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": [
+                    "schema_version", "id", "topic", "criteria", "position_a_label",
+                    "position_b_label", "order_ab", "order_ba", "final_verdict",
+                    "order_consistent", "reason", "evaluated_at"
+                ],
+                "properties": {
+                    "schema_version": {"type": "integer", "minimum": 1},
+                    "id": {"type": "string"},
+                    "topic": {"type": "string"},
+                    "criteria": {"type": "array", "items": {"type": "string"}},
+                    "position_a_label": {"type": "string"},
+                    "position_b_label": {"type": "string"},
+                    "order_ab": {"type": "object"},
+                    "order_ba": {"type": "object"},
+                    "final_verdict": {"enum": ["A", "B", "tie"]},
+                    "order_consistent": {"type": "boolean"},
+                    "averaged_scores": {"type": ["object", "null"]},
+                    "reason": {"type": "string"},
+                    "saved_path": {"type": ["string", "null"]},
+                    "evaluated_at": {"type": "integer", "minimum": 0}
+                }
+            },
+            "annotations": {"readOnlyHint": false}
+        },
+        {
+            "name": GET_QA_PACKET,
+            "description": "Build an isolated QA audit packet (AC-XXX criteria, diff/artifact, and test hints; no worker traces).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "root": root_property_schema(),
+                    "task_id": {"type": "string", "minLength": 1}
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": [
+                    "task_id", "class", "description", "accepts", "files",
+                    "worktree", "branch", "base_commit", "is_clean",
+                    "diff_stat", "diff", "artifact_path", "artifact_exists", "test_hints"
+                ],
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "class": {"enum": ["impl", "research"]},
+                    "description": {"type": "string"},
+                    "accepts": {"type": "array", "items": {"type": "object"}},
+                    "files": {"type": "array", "items": {"type": "string"}},
+                    "worktree": {"type": ["string", "null"]},
+                    "branch": {"type": ["string", "null"]},
+                    "base_commit": {"type": ["string", "null"]},
+                    "is_clean": {"type": "boolean"},
+                    "diff_stat": {"type": "string"},
+                    "diff": {"type": "string"},
+                    "artifact_path": {"type": ["string", "null"]},
+                    "artifact_exists": {"type": "boolean"},
+                    "test_hints": {"type": "array", "items": {"type": "string"}}
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": RECORD_USAGE,
+            "description": "Record per-task token, USD, or quota usage in .hypercoop/usage/.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["task_id"],
+                "properties": {
+                    "root": root_property_schema(),
+                    "task_id": {"type": "string", "minLength": 1},
+                    "role": {"type": "string", "minLength": 1},
+                    "model": {"type": "string", "minLength": 1},
+                    "model_tier": {"type": "string", "minLength": 1},
+                    "effort": {"type": "string", "minLength": 1},
+                    "input_tokens": {"type": "integer", "minimum": 0},
+                    "output_tokens": {"type": "integer", "minimum": 0},
+                    "cache_read_input_tokens": {"type": "integer", "minimum": 0},
+                    "cache_creation_input_tokens": {"type": "integer", "minimum": 0},
+                    "usd": {"type": "number", "minimum": 0},
+                    "quota": {"type": "number", "minimum": 0},
+                    "timestamp_secs": {"type": "integer", "minimum": 0}
+                },
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": ["task_id", "unknown", "entries_count"],
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "role": {"type": ["string", "null"]},
+                    "model": {"type": ["string", "null"]},
+                    "model_tier": {"type": ["string", "null"]},
+                    "effort": {"type": ["string", "null"]},
+                    "input_tokens": {"type": ["integer", "null"]},
+                    "output_tokens": {"type": ["integer", "null"]},
+                    "cache_read_input_tokens": {"type": ["integer", "null"]},
+                    "cache_creation_input_tokens": {"type": ["integer", "null"]},
+                    "total_tokens": {"type": ["integer", "null"]},
+                    "usd": {"type": ["number", "null"]},
+                    "quota": {"type": ["number", "null"]},
+                    "unknown": {"type": "array", "items": {"type": "string"}},
+                    "entries_count": {"type": "integer", "minimum": 1}
+                }
+            },
+            "annotations": {"readOnlyHint": false}
+        }
+    ]})
+}
+
+fn call_tool(params: &Value) -> RpcResult {
+    let Some(name) = params["name"].as_str() else {
+        return Err(rpc_invalid("A tool name is required"));
+    };
+    let empty_args = Map::new();
+    let args = match params.get("arguments") {
+        None => &empty_args,
+        Some(Value::Object(map)) => map,
+        Some(_) => return Err(rpc_invalid("Invalid tool arguments")),
+    };
+
+    match name {
+        VALIDATE_SPECS => {
+            reject_unknown_keys(args, &["root"])?;
+            let root = checked_root(args)?;
+            validate_specs(root)
+        }
+        GET_NEXT_TASK => {
+            reject_unknown_keys(args, &["root"])?;
+            let root = checked_root(args)?;
+            let inspection = inspect_and_log(root);
+            Ok(tool_success(get_next_task(&inspection)))
+        }
+        GET_READY_TASKS => {
+            reject_unknown_keys(args, &["root", "max_parallel"])?;
+            let root = checked_root(args)?;
+            let max_parallel = optional_positive_usize(args, "max_parallel")?;
+            to_tool_result(state::ready_overview(root, max_parallel))
+        }
+        CLAIM_TASK => {
+            reject_unknown_keys(
+                args,
+                &["root", "task_id", "owner", "worktree", "allow_overlap"],
+            )?;
+            let root = checked_root(args)?;
+            let task_id = required_non_empty_str(args, "task_id", "task_id is required")?;
+            let owner = optional_non_empty_str(args, "owner", "owner must be a non-empty string")?;
+            let worktree = optional_bool(args, "worktree", true, "worktree must be a boolean")?;
+            let allow_overlap = optional_bool(
+                args,
+                "allow_overlap",
+                false,
+                "allow_overlap must be a boolean",
+            )?;
+            to_tool_result(state::claim_task(
+                root,
+                task_id,
+                owner,
+                worktree,
+                allow_overlap,
+            ))
+        }
+        RECORD_QA => {
+            reject_unknown_keys(
+                args,
+                &[
+                    "root",
+                    "task_id",
+                    "result",
+                    "summary",
+                    "tests",
+                    "findings",
+                    "evidence_refs",
+                    "usage",
+                ],
+            )?;
+            let root = checked_root(args)?;
+            let task_id = required_non_empty_str(args, "task_id", "task_id is required")?;
+            let result_str = required_non_empty_str(args, "result", "result is required")?;
+            let result = QaResult::parse(result_str)
+                .ok_or_else(|| rpc_invalid("result must be 'pass' or 'fail'"))?;
+            let summary = required_non_empty_str(args, "summary", "summary is required")?;
+            let tests = optional_str(args, "tests", "tests must be a string")?;
+            let findings = optional_str(args, "findings", "findings must be a string")?;
+            let evidence_refs = parse_optional_hc_refs(args)?;
+            let usage_entry = parse_optional_usage_entry(args.get("usage"))?;
+
+            match state::record_qa_with_evidence(
+                root,
+                task_id,
+                result,
+                summary,
+                tests,
+                findings,
+                &evidence_refs,
+            ) {
+                Ok(outcome) => {
+                    if let Some(entry) = usage_entry
+                        && let Err(err) = usage::record_usage(root, task_id, entry)
+                    {
+                        return Ok(tool_error(&err));
+                    }
+                    to_tool_result(Ok(outcome))
+                }
+                Err(err) => Ok(tool_error(&err)),
+            }
+        }
+        COMPLETE_TASK => {
+            reject_unknown_keys(args, &["root", "task_id", "merge", "skip_qa", "test_cmd"])?;
+            let root = checked_root(args)?;
+            let task_id = required_non_empty_str(args, "task_id", "task_id is required")?;
+            let merge = optional_bool(args, "merge", true, "merge must be a boolean")?;
+            let skip_qa = optional_bool(args, "skip_qa", false, "skip_qa must be a boolean")?;
+            let test_cmd =
+                optional_non_empty_str(args, "test_cmd", "test_cmd must be a non-empty string")?;
+            to_tool_result(state::complete_task_with_gate(
+                root, task_id, merge, skip_qa, test_cmd,
+            ))
+        }
+        RELEASE_TASK => {
+            reject_unknown_keys(args, &["root", "task_id", "force"])?;
+            let root = checked_root(args)?;
+            let task_id = required_non_empty_str(args, "task_id", "task_id is required")?;
+            let force = optional_bool(args, "force", false, "force must be a boolean")?;
+            to_tool_result(state::release_task(root, task_id, force))
+        }
+        DISPATCH_PLAN => {
+            reject_unknown_keys(
+                args,
+                &[
+                    "root",
+                    "client",
+                    "client_limit",
+                    "priority",
+                    "impl_max",
+                    "research_max",
+                ],
+            )?;
+            let root = checked_root(args)?;
+            let client = match optional_str(args, "client", "client must be a string")? {
+                Some(raw) => Some(
+                    ClientKind::parse(raw)
+                        .ok_or_else(|| rpc_invalid("client must be 'codex', 'claude', or 'agy'"))?,
+                ),
+                None => None,
+            };
+            let priority = match optional_str(args, "priority", "priority must be a string")? {
+                Some(raw) => Some(DispatchPriority::parse(raw).ok_or_else(|| {
+                    rpc_invalid("priority must be 'balanced', 'time', or 'quota'")
+                })?),
+                None => None,
+            };
+            let client_limit = optional_positive_usize(args, "client_limit")?;
+            let impl_max = optional_bounded_usize(args, "impl_max", 1, 4)?;
+            let research_max = optional_bounded_usize(args, "research_max", 1, 16)?;
+            to_tool_result(dispatch::dispatch_plan(
+                root,
+                &DispatchOptions {
+                    client,
+                    client_limit,
+                    priority,
+                    impl_max,
+                    research_max,
+                },
+            ))
+        }
+        EVALUATE_AB => {
+            reject_unknown_keys(args, &["root", "save", "request"])?;
+            let root = checked_root(args)?;
+            let save = optional_bool(args, "save", false, "save must be a boolean")?;
+            let req_val = args
+                .get("request")
+                .ok_or_else(|| rpc_invalid("request is required"))?;
+            let req: AbEvalRequest = serde_json::from_value(req_val.clone())
+                .map_err(|err| rpc_invalid(format!("invalid ab_eval request: {err}")))?;
+            to_tool_result(ab_eval::evaluate(root, &req, save))
+        }
+        GET_QA_PACKET => {
+            reject_unknown_keys(args, &["root", "task_id"])?;
+            let root = checked_root(args)?;
+            let task_id = required_non_empty_str(args, "task_id", "task_id is required")?;
+            to_tool_result(state::qa_packet(root, task_id))
+        }
+        RECORD_USAGE => {
+            reject_unknown_keys(
+                args,
+                &[
+                    "root",
+                    "task_id",
+                    "role",
+                    "model",
+                    "model_tier",
+                    "effort",
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                    "usd",
+                    "quota",
+                    "timestamp_secs",
+                ],
+            )?;
+            let root = checked_root(args)?;
+            let task_id = required_non_empty_str(args, "task_id", "task_id is required")?;
+            let mut entry_map = args.clone();
+            entry_map.remove("root");
+            entry_map.remove("task_id");
+            let entry: UsageEntry = serde_json::from_value(Value::Object(entry_map))
+                .map_err(|err| rpc_invalid(format!("invalid usage fields: {err}")))?;
+            usage::validate_entry(&entry).map_err(rpc_invalid)?;
+            to_tool_result(usage::record_usage(root, task_id, entry))
+        }
+        _ => Err(rpc_invalid("Unknown tool")),
+    }
+}
+
+fn parse_optional_hc_refs(
+    args: &Map<String, Value>,
+) -> Result<Vec<HypercompactEvidenceRef>, RpcError> {
+    let Some(val) = args.get("evidence_refs") else {
+        return Ok(Vec::new());
+    };
+    let arr = val
+        .as_array()
+        .ok_or_else(|| rpc_invalid("evidence_refs must be an array"))?;
+    let mut refs = Vec::with_capacity(arr.len());
+    for item in arr {
+        let parsed: HypercompactEvidenceRef = serde_json::from_value(item.clone())
+            .map_err(|err| rpc_invalid(format!("invalid evidence_refs entry: {err}")))?;
+        state::validate_hc_ref(&parsed).map_err(rpc_invalid)?;
+        refs.push(parsed);
+    }
+    Ok(refs)
+}
+
+fn parse_optional_usage_entry(val: Option<&Value>) -> Result<Option<UsageEntry>, RpcError> {
+    let Some(val) = val else {
+        return Ok(None);
+    };
+    if !val.is_object() {
+        return Err(rpc_invalid("usage must be an object"));
+    }
+    let entry: UsageEntry = serde_json::from_value(val.clone())
+        .map_err(|err| rpc_invalid(format!("invalid usage entry: {err}")))?;
+    usage::validate_entry(&entry).map_err(rpc_invalid)?;
+    Ok(Some(entry))
+}
+
+fn reject_unknown_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), RpcError> {
+    if args.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(rpc_invalid("Invalid tool arguments"));
+    }
+    Ok(())
+}
+
+fn checked_root(args: &Map<String, Value>) -> Result<&Path, RpcError> {
+    let root = match args.get("root") {
+        None => ".",
+        Some(value) => value
+            .as_str()
+            .filter(|root| !root.trim().is_empty())
+            .ok_or_else(|| rpc_invalid("root must be a directory path"))?,
+    };
+    let root = Path::new(root);
+    match fs::metadata(root) {
+        Ok(entry) if entry.is_dir() => Ok(root),
+        Ok(_) => Err(rpc_invalid("root must be a directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(rpc_invalid("The root directory does not exist"))
+        }
+        Err(error) => Err(internal_error(error)),
+    }
+}
+
+fn required_non_empty_str<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+    err_msg: &'static str,
+) -> Result<&'a str, RpcError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| rpc_invalid(err_msg))
+}
+
+fn optional_non_empty_str<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+    err_msg: &'static str,
+) -> Result<Option<&'a str>, RpcError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(Some)
+            .ok_or_else(|| rpc_invalid(err_msg)),
+    }
+}
+
+fn optional_str<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+    err_msg: &'static str,
+) -> Result<Option<&'a str>, RpcError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_str().map(Some).ok_or_else(|| rpc_invalid(err_msg)),
+    }
+}
+
+fn optional_bool(
+    args: &Map<String, Value>,
+    key: &str,
+    default: bool,
+    err_msg: &'static str,
+) -> Result<bool, RpcError> {
+    match args.get(key) {
+        None => Ok(default),
+        Some(value) => value.as_bool().ok_or_else(|| rpc_invalid(err_msg)),
+    }
+}
+
+fn optional_positive_usize(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<usize>, RpcError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(value) => {
+            let n = value
+                .as_u64()
+                .filter(|&n| n >= 1)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| rpc_invalid(format!("{key} must be a positive integer")))?;
+            Ok(Some(n))
+        }
+    }
+}
+
+fn optional_bounded_usize(
+    args: &Map<String, Value>,
+    key: &str,
+    min: usize,
+    max: usize,
+) -> Result<Option<usize>, RpcError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(value) => {
+            let n = value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| (min..=max).contains(&n))
+                .ok_or_else(|| {
+                    rpc_invalid(format!("{key} must be an integer between {min} and {max}"))
+                })?;
+            Ok(Some(n))
+        }
+    }
+}
+
+fn inspect_and_log(root: &Path) -> Inspection {
+    let inspection = inspect_project(root);
+    if inspection.io_error {
+        for error in &inspection.errors {
+            eprintln!("hypercoop mcp: {error}");
+        }
+    }
+    inspection
+}
+
+fn tool_success(data: Value) -> Value {
+    json!({
+        "content": [{"type": "text", "text": data.to_string()}],
+        "structuredContent": data
+    })
+}
+
+fn tool_error(message: &str) -> Value {
+    json!({
+        "content": [{"type": "text", "text": message}],
+        "isError": true
+    })
+}
+
+fn to_tool_result<T: Serialize>(result: Result<T, String>) -> RpcResult {
+    match result {
+        Ok(value) => {
+            let data = serde_json::to_value(value)
+                .map_err(|_| (-32603, Cow::Borrowed("Failed to serialize tool output")))?;
+            Ok(tool_success(data))
+        }
+        Err(message) => Ok(tool_error(&message)),
+    }
+}
+
+fn validate_specs(root: &Path) -> RpcResult {
+    let cfg = match config::load(root) {
+        Ok(cfg) => cfg,
+        Err(message) => return Ok(tool_error(&message)),
+    };
+    let inspection = inspect_and_log(root);
+    let status = match &inspection.hashes {
+        None => "invalid_structure",
+        Some(hashes) => match approval_state(root, hashes).map_err(internal_error)? {
+            ApprovalState::Approved => "approved",
+            ApprovalState::Missing => "missing",
+            ApprovalState::Stale | ApprovalState::Invalid => "outdated",
+        },
+    };
+    let errors: Vec<_> = inspection
+        .errors
+        .iter()
+        .map(|error| {
+            json!({
+                "path": error.file, "line": error.line, "message": error.message
+            })
+        })
+        .collect();
+    let valid_structure = inspection.hashes.is_some();
+    let approved = status == "approved";
+    let can_proceed = match cfg.mode {
+        WorkflowMode::Auto => valid_structure,
+        WorkflowMode::Strict => valid_structure && approved,
+    };
+    Ok(tool_success(json!({
+        "valid_structure": valid_structure,
+        "approved": approved,
+        "approval_status": status,
+        "mode": cfg.mode.as_str(),
+        "can_proceed": can_proceed,
+        "errors": errors
+    })))
+}
+
+fn get_next_task(inspection: &Inspection) -> Value {
+    let tasks = &inspection.tasks;
+    let total = tasks.len() as u32;
+    let completed = tasks.iter().filter(|task| task.completed).count() as u32;
+    let reason = if inspection.hashes.is_none() {
+        "specs_invalid"
+    } else if let Some(task) = next_eligible_task(tasks) {
+        return json!({
+            "next_task": {
+                "id": task.id, "description": task.description,
+                "depends_on": task.dependencies, "accepts": task.acceptance
+            },
+            "completed": completed,
+            "total": total
+        });
+    } else if total == 0 {
+        "no_tasks"
+    } else if completed == total {
+        "all_completed"
+    } else {
+        "dependencies_pending"
+    };
+    json!({"next_task": null, "completed": completed, "total": total, "reason": reason})
+}
+
+fn internal_error(error: io::Error) -> RpcError {
+    eprintln!("hypercoop mcp: {error}");
+    (
+        -32603,
+        Cow::Borrowed("I/O error while inspecting the project"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hypercoop::config::{Config, save as save_config};
+
+    fn setup_valid_project(root: &Path) {
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(
+            root.join("docs/PRD.md"),
+            "## Objective\nDeliver.\n## Scope\nCLI.\n## Out of Scope\nWeb.\n## User Stories\nAs a user.\n## Edge Cases\nNot applicable: fixed.\n## Acceptance Criteria\n- AC-001: First.\n- AC-002: Second.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/ARCHITECTURE.md"),
+            "## Stack\nRust.\n## Directory Structure\nsrc/\n## Data Model\nNot applicable: stateless.\n## API/CLI Contracts\ncli\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/TASKS.md"),
+            "## Tasks\n- [ ] T001: First | depends: - | accepts: AC-001 | files: src/a.rs\n- [ ] T002: Second | depends: - | accepts: AC-002 | files: src/b.rs\n",
+        )
+        .unwrap();
+    }
+
+    fn call(name: &str, arguments: Value) -> Value {
+        respond(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn tools_list_exposes_eleven_tools_with_schemas_and_hints() {
+        let resp = respond(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list"
+        }))
+        .unwrap();
+        let tools = resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 11);
+
+        let expected = [
+            (VALIDATE_SPECS, true),
+            (GET_NEXT_TASK, true),
+            (GET_READY_TASKS, true),
+            (CLAIM_TASK, false),
+            (RECORD_QA, false),
+            (COMPLETE_TASK, false),
+            (RELEASE_TASK, false),
+            (DISPATCH_PLAN, true),
+            (EVALUATE_AB, false),
+            (GET_QA_PACKET, true),
+            (RECORD_USAGE, false),
+        ];
+        for (name, read_only) in expected {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            assert!(tool["outputSchema"].is_object());
+            assert_eq!(tool["annotations"]["readOnlyHint"], read_only);
+        }
+    }
+
+    #[test]
+    fn validate_specs_respects_auto_and_strict_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_valid_project(dir.path());
+        let root = dir.path().to_str().unwrap();
+
+        let auto_resp = call(VALIDATE_SPECS, json!({"root": root}));
+        let auto_sc = &auto_resp["result"]["structuredContent"];
+        assert_eq!(auto_sc["valid_structure"], true);
+        assert_eq!(auto_sc["approved"], false);
+        assert_eq!(auto_sc["approval_status"], "missing");
+        assert_eq!(auto_sc["mode"], "auto");
+        assert_eq!(auto_sc["can_proceed"], true);
+
+        save_config(
+            dir.path(),
+            &Config {
+                mode: WorkflowMode::Strict,
+                ..Config::default()
+            },
+        )
+        .unwrap();
+
+        let strict_resp = call(VALIDATE_SPECS, json!({"root": root}));
+        let strict_sc = &strict_resp["result"]["structuredContent"];
+        assert_eq!(strict_sc["valid_structure"], true);
+        assert_eq!(strict_sc["approved"], false);
+        assert_eq!(strict_sc["approval_status"], "missing");
+        assert_eq!(strict_sc["mode"], "strict");
+        assert_eq!(strict_sc["can_proceed"], false);
+    }
+
+    #[test]
+    fn get_ready_tasks_returns_parallel_batch_and_waves() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_valid_project(dir.path());
+        let root = dir.path().to_str().unwrap();
+
+        let resp = call(GET_READY_TASKS, json!({"root": root}));
+        let sc = &resp["result"]["structuredContent"];
+        assert_eq!(sc["mode"], "auto");
+        assert_eq!(sc["can_proceed"], true);
+        assert_eq!(sc["completed"], 0);
+        assert_eq!(sc["total"], 2);
+        assert_eq!(sc["ready_tasks"].as_array().unwrap().len(), 2);
+        assert_eq!(sc["waves"], json!([["T001", "T002"]]));
+
+        let limited = call(GET_READY_TASKS, json!({"root": root, "max_parallel": 1}));
+        assert_eq!(
+            limited["result"]["structuredContent"]["ready_tasks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let invalid_max = call(GET_READY_TASKS, json!({"root": root, "max_parallel": 0}));
+        assert_eq!(invalid_max["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn domain_errors_return_tool_is_error_and_invalid_args_return_rpc_32602() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_valid_project(dir.path());
+        let root = dir.path().to_str().unwrap();
+
+        // Unknown extra property -> -32602
+        let extra = call(VALIDATE_SPECS, json!({"root": root, "extra": true}));
+        assert_eq!(extra["error"]["code"], -32602);
+
+        // Invalid QA result enum -> -32602
+        let bad_enum = call(
+            RECORD_QA,
+            json!({"root": root, "task_id": "T001", "result": "maybe", "summary": "ok"}),
+        );
+        assert_eq!(bad_enum["error"]["code"], -32602);
+
+        // Domain error: completing unclaimed task -> tool-level isError: true
+        let domain_err = call(COMPLETE_TASK, json!({"root": root, "task_id": "T001"}));
+        assert!(domain_err.get("error").is_none());
+        assert_eq!(domain_err["result"]["isError"], true);
+        let msg = domain_err["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains("no claim record"));
+
+        // Domain error: claiming unknown task -> tool-level isError: true
+        let unknown_task = call(CLAIM_TASK, json!({"root": root, "task_id": "T999"}));
+        assert_eq!(unknown_task["result"]["isError"], true);
+        assert!(
+            unknown_task["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("not found")
+        );
+    }
+
+    #[test]
+    fn lifecycle_claim_record_qa_complete_and_release() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_valid_project(dir.path());
+        let root = dir.path().to_str().unwrap();
+
+        let claim = call(
+            CLAIM_TASK,
+            json!({"root": root, "task_id": "T001", "owner": "worker-1", "worktree": false}),
+        );
+        assert_eq!(claim["result"]["structuredContent"]["task_id"], "T001");
+        assert_eq!(
+            claim["result"]["structuredContent"]["status"],
+            "in_progress"
+        );
+
+        let qa = call(
+            RECORD_QA,
+            json!({
+                "root": root,
+                "task_id": "T001",
+                "result": "pass",
+                "summary": "AC-001 verified",
+                "tests": "cargo test"
+            }),
+        );
+        assert_eq!(qa["result"]["structuredContent"]["status"], "qa_passed");
+        assert_eq!(qa["result"]["structuredContent"]["escalate"], false);
+
+        let complete = call(
+            COMPLETE_TASK,
+            json!({"root": root, "task_id": "T001", "merge": false}),
+        );
+        assert_eq!(complete["result"]["structuredContent"]["completed"], 1);
+        assert_eq!(complete["result"]["structuredContent"]["total"], 2);
+
+        let claim_t2 = call(
+            CLAIM_TASK,
+            json!({"root": root, "task_id": "T002", "worktree": false}),
+        );
+        assert_eq!(
+            claim_t2["result"]["structuredContent"]["status"],
+            "in_progress"
+        );
+        let release_t2 = call(RELEASE_TASK, json!({"root": root, "task_id": "T002"}));
+        assert_eq!(release_t2["result"]["structuredContent"]["released"], true);
+    }
+
+    #[test]
+    fn new_tools_and_record_qa_evidence_usage_and_validation_work() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_valid_project(dir.path());
+        let root = dir.path().to_str().unwrap();
+
+        // dispatch_plan
+        let plan = call(
+            DISPATCH_PLAN,
+            json!({"root": root, "client": "claude", "priority": "balanced"}),
+        );
+        let plan_sc = &plan["result"]["structuredContent"];
+        assert_eq!(plan_sc["impl_plan"]["strategy"], "parallel_waves");
+        assert_eq!(plan_sc["impl_plan"]["effective_cap"], 4);
+        assert_eq!(plan_sc["impl_plan"]["task_count"], 2);
+        assert_eq!(plan_sc["research_plan"]["effective_cap"], 12);
+
+        let bad_dispatch = call(DISPATCH_PLAN, json!({"root": root, "impl_max": 9}));
+        assert_eq!(bad_dispatch["error"]["code"], -32602);
+
+        // evaluate_ab
+        let ab = call(
+            EVALUATE_AB,
+            json!({
+                "root": root,
+                "save": true,
+                "request": {
+                    "id": "DEC-MCP-1",
+                    "topic": "Pick parser",
+                    "criteria": ["Speed", "Safety"],
+                    "evidence_packet": "Neutral comparison",
+                    "position_a": {"label": "A", "summary": "Parser A", "isolated": true},
+                    "position_b": {"label": "B", "summary": "Parser B", "isolated": true},
+                    "judging": {
+                        "order_ab": {"winner": "A", "rationale": "A wins"},
+                        "order_ba": {"winner": "A", "rationale": "A still wins"}
+                    }
+                }
+            }),
+        );
+        assert_eq!(ab["result"]["structuredContent"]["final_verdict"], "A");
+        assert_eq!(
+            ab["result"]["structuredContent"]["saved_path"],
+            ".hypercoop/decisions/DEC-MCP-1.json"
+        );
+
+        // claim + get_qa_packet + record_qa with evidence_refs & usage + record_usage
+        call(
+            CLAIM_TASK,
+            json!({"root": root, "task_id": "T001", "owner": "secret-worker", "worktree": false}),
+        );
+        let pkt = call(GET_QA_PACKET, json!({"root": root, "task_id": "T001"}));
+        let pkt_sc = &pkt["result"]["structuredContent"];
+        assert_eq!(pkt_sc["task_id"], "T001");
+        assert_eq!(pkt_sc["accepts"][0]["id"], "AC-001");
+        assert!(pkt_sc.get("owner").is_none());
+
+        // Invalid evidence_refs / usage -> -32602
+        let bad_ref = call(
+            RECORD_QA,
+            json!({
+                "root": root,
+                "task_id": "T001",
+                "result": "pass",
+                "summary": "ok",
+                "evidence_refs": [{"id": "NOT_HEX"}]
+            }),
+        );
+        assert_eq!(bad_ref["error"]["code"], -32602);
+
+        let bad_usage = call(
+            RECORD_QA,
+            json!({
+                "root": root,
+                "task_id": "T001",
+                "result": "pass",
+                "summary": "ok",
+                "usage": {"usd": -1.0}
+            }),
+        );
+        assert_eq!(bad_usage["error"]["code"], -32602);
+
+        let qa = call(
+            RECORD_QA,
+            json!({
+                "root": root,
+                "task_id": "T001",
+                "result": "pass",
+                "summary": "verified",
+                "evidence_refs": [{"id": "deadbeef1234", "agent": "claude", "first": 1, "last": 10}],
+                "usage": {"role": "qa-auditor", "model": "claude-opus", "model_tier": "strong", "input_tokens": 200, "output_tokens": 50, "usd": 0.01}
+            }),
+        );
+        assert_eq!(qa["result"]["structuredContent"]["status"], "qa_passed");
+
+        let extra_usage = call(
+            RECORD_USAGE,
+            json!({
+                "root": root,
+                "task_id": "T001",
+                "role": "worker",
+                "input_tokens": 300,
+                "output_tokens": 100
+            }),
+        );
+        assert_eq!(
+            extra_usage["result"]["structuredContent"]["total_tokens"],
+            650
+        );
+        assert_eq!(
+            extra_usage["result"]["structuredContent"]["entries_count"],
+            2
+        );
+
+        let bad_test_cmd = call(
+            COMPLETE_TASK,
+            json!({"root": root, "task_id": "T001", "test_cmd": "   "}),
+        );
+        assert_eq!(bad_test_cmd["error"]["code"], -32602);
+    }
+}

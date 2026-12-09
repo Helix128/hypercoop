@@ -1,0 +1,543 @@
+//! Per-task and run-level usage and cost tracking.
+
+use std::{
+    collections::BTreeMap,
+    fs::{self, Metadata, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::specs::numbered_id;
+
+pub const USAGE_DIR: &str = ".hypercoop/usage";
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<f64>,
+    #[serde(default)]
+    pub timestamp_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct TaskUsageRecord {
+    pub schema_version: u32,
+    pub task_id: String,
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub model_tier: Option<String>,
+    pub effort: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub usd: Option<f64>,
+    pub quota: Option<f64>,
+    pub unknown: Vec<String>,
+    pub entries_count: usize,
+    pub entries: Vec<UsageEntry>,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct TaskUsageSummary {
+    pub task_id: String,
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub model_tier: Option<String>,
+    pub effort: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub usd: Option<f64>,
+    pub quota: Option<f64>,
+    pub unknown: Vec<String>,
+    pub entries_count: usize,
+}
+
+impl From<&TaskUsageRecord> for TaskUsageSummary {
+    fn from(rec: &TaskUsageRecord) -> Self {
+        Self {
+            task_id: rec.task_id.clone(),
+            role: rec.role.clone(),
+            model: rec.model.clone(),
+            model_tier: rec.model_tier.clone(),
+            effort: rec.effort.clone(),
+            input_tokens: rec.input_tokens,
+            output_tokens: rec.output_tokens,
+            cache_read_input_tokens: rec.cache_read_input_tokens,
+            cache_creation_input_tokens: rec.cache_creation_input_tokens,
+            total_tokens: rec.total_tokens,
+            usd: rec.usd,
+            quota: rec.quota,
+            unknown: rec.unknown.clone(),
+            entries_count: rec.entries_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct UsageSummary {
+    pub tasks: BTreeMap<String, TaskUsageSummary>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub usd: Option<f64>,
+    pub quota: Option<f64>,
+    pub unknown: Vec<String>,
+    pub entries_count: usize,
+}
+
+struct UsageLock {
+    path: PathBuf,
+}
+
+impl UsageLock {
+    fn acquire(root: &Path, task_id: &str) -> Result<Self, String> {
+        let dir = ensure_usage_dir(root)?;
+        let path = dir.join(format!("{task_id}.lock"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                let _ = writeln!(file, "pid={}", std::process::id());
+                Ok(Self { path })
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                "usage ledger for {task_id} is currently locked by another concurrent update"
+            )),
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        }
+    }
+}
+
+impl Drop for UsageLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub fn validate_entry(entry: &UsageEntry) -> Result<(), String> {
+    for (name, val) in [
+        ("role", entry.role.as_deref()),
+        ("model", entry.model.as_deref()),
+        ("model_tier", entry.model_tier.as_deref()),
+        ("effort", entry.effort.as_deref()),
+    ] {
+        if let Some(s) = val
+            && s.trim().is_empty()
+        {
+            return Err(format!("usage {name} must not be empty when provided"));
+        }
+    }
+    if let Some(usd) = entry.usd
+        && (!usd.is_finite() || usd < 0.0)
+    {
+        return Err("usage usd must be a finite non-negative number".into());
+    }
+    if let Some(quota) = entry.quota
+        && (!quota.is_finite() || quota < 0.0)
+    {
+        return Err("usage quota must be a finite non-negative number".into());
+    }
+    Ok(())
+}
+
+pub fn record_usage(
+    root: &Path,
+    task_id: &str,
+    entry: UsageEntry,
+) -> Result<TaskUsageSummary, String> {
+    validate_task_id(task_id)?;
+    validate_entry(&entry)?;
+
+    let _lock = UsageLock::acquire(root, task_id)?;
+    let mut record = load_task_usage_inner(root, task_id)?.unwrap_or_else(|| TaskUsageRecord {
+        schema_version: 1,
+        task_id: task_id.to_owned(),
+        role: None,
+        model: None,
+        model_tier: None,
+        effort: None,
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+        total_tokens: None,
+        usd: None,
+        quota: None,
+        unknown: Vec::new(),
+        entries_count: 0,
+        entries: Vec::new(),
+        updated_at: 0,
+    });
+
+    let mut normalized = entry;
+    if normalized.timestamp_secs == 0 {
+        normalized.timestamp_secs = now_secs();
+    }
+    normalized.role = normalized.role.map(|s| s.trim().to_owned());
+    normalized.model = normalized.model.map(|s| s.trim().to_owned());
+    normalized.model_tier = normalized.model_tier.map(|s| s.trim().to_owned());
+    normalized.effort = normalized.effort.map(|s| s.trim().to_owned());
+
+    record.entries.push(normalized);
+    recompute_task_record(&mut record);
+    record.updated_at = now_secs();
+
+    let path = root.join(USAGE_DIR).join(format!("{task_id}.json"));
+    let json = serde_json::to_string_pretty(&record)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    atomic_write_file(&path, json.as_bytes())?;
+
+    Ok(TaskUsageSummary::from(&record))
+}
+
+pub fn load_task_usage(root: &Path, task_id: &str) -> Result<Option<TaskUsageRecord>, String> {
+    validate_task_id(task_id)?;
+    check_usage_dir_for_read(root)?;
+    load_task_usage_inner(root, task_id)
+}
+
+pub fn summarize_usage(root: &Path) -> Result<UsageSummary, String> {
+    check_usage_dir_for_read(root)?;
+    let dir = root.join(USAGE_DIR);
+    let mut tasks = BTreeMap::new();
+
+    match fs::symlink_metadata(&dir) {
+        Ok(entry) => {
+            if !entry.is_dir() || is_link(&entry) {
+                return Err(format!("{USAGE_DIR}: usage path must be a directory"));
+            }
+            let entries = fs::read_dir(&dir).map_err(|err| format!("{USAGE_DIR}: {err}"))?;
+            for entry in entries {
+                let entry = entry.map_err(|err| format!("{USAGE_DIR}: {err}"))?;
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                let meta = fs::symlink_metadata(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                if !meta.is_file() || is_link(&meta) {
+                    return Err(format!(
+                        "{}: usage record must be a regular file",
+                        path.display()
+                    ));
+                }
+                let raw = fs::read_to_string(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                let rec: TaskUsageRecord = serde_json::from_str(&raw)
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                tasks.insert(rec.task_id.clone(), TaskUsageSummary::from(&rec));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("{USAGE_DIR}: {err}")),
+    }
+
+    let mut input_tokens: Option<u64> = None;
+    let mut output_tokens: Option<u64> = None;
+    let mut cache_read: Option<u64> = None;
+    let mut cache_creation: Option<u64> = None;
+    let mut usd: Option<f64> = None;
+    let mut quota: Option<f64> = None;
+    let mut entries_count = 0usize;
+
+    for task in tasks.values() {
+        entries_count += task.entries_count;
+        add_opt_u64(&mut input_tokens, task.input_tokens);
+        add_opt_u64(&mut output_tokens, task.output_tokens);
+        add_opt_u64(&mut cache_read, task.cache_read_input_tokens);
+        add_opt_u64(&mut cache_creation, task.cache_creation_input_tokens);
+        add_opt_f64(&mut usd, task.usd);
+        add_opt_f64(&mut quota, task.quota);
+    }
+
+    let total_tokens =
+        compute_total_tokens(input_tokens, output_tokens, cache_read, cache_creation);
+    let mut unknown = Vec::new();
+    if input_tokens.is_none() {
+        unknown.push("input_tokens".into());
+    }
+    if output_tokens.is_none() {
+        unknown.push("output_tokens".into());
+    }
+    if cache_read.is_none() {
+        unknown.push("cache_read_input_tokens".into());
+    }
+    if cache_creation.is_none() {
+        unknown.push("cache_creation_input_tokens".into());
+    }
+    if total_tokens.is_none() {
+        unknown.push("total_tokens".into());
+    }
+    if usd.is_none() {
+        unknown.push("usd".into());
+    }
+    if quota.is_none() {
+        unknown.push("quota".into());
+    }
+
+    Ok(UsageSummary {
+        tasks,
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens: cache_read,
+        cache_creation_input_tokens: cache_creation,
+        total_tokens,
+        usd,
+        quota,
+        unknown,
+        entries_count,
+    })
+}
+
+fn recompute_task_record(record: &mut TaskUsageRecord) {
+    let mut role = None;
+    let mut model = None;
+    let mut model_tier = None;
+    let mut effort = None;
+    let mut input_tokens = None;
+    let mut output_tokens = None;
+    let mut cache_read = None;
+    let mut cache_creation = None;
+    let mut usd = None;
+    let mut quota = None;
+
+    for entry in &record.entries {
+        if entry.role.is_some() {
+            role = entry.role.clone();
+        }
+        if entry.model.is_some() {
+            model = entry.model.clone();
+        }
+        if entry.model_tier.is_some() {
+            model_tier = entry.model_tier.clone();
+        }
+        if entry.effort.is_some() {
+            effort = entry.effort.clone();
+        }
+        add_opt_u64(&mut input_tokens, entry.input_tokens);
+        add_opt_u64(&mut output_tokens, entry.output_tokens);
+        add_opt_u64(&mut cache_read, entry.cache_read_input_tokens);
+        add_opt_u64(&mut cache_creation, entry.cache_creation_input_tokens);
+        add_opt_f64(&mut usd, entry.usd);
+        add_opt_f64(&mut quota, entry.quota);
+    }
+
+    let total_tokens =
+        compute_total_tokens(input_tokens, output_tokens, cache_read, cache_creation);
+    let mut unknown = Vec::new();
+    if role.is_none() {
+        unknown.push("role".into());
+    }
+    if model.is_none() {
+        unknown.push("model".into());
+    }
+    if model_tier.is_none() {
+        unknown.push("model_tier".into());
+    }
+    if effort.is_none() {
+        unknown.push("effort".into());
+    }
+    if input_tokens.is_none() {
+        unknown.push("input_tokens".into());
+    }
+    if output_tokens.is_none() {
+        unknown.push("output_tokens".into());
+    }
+    if cache_read.is_none() {
+        unknown.push("cache_read_input_tokens".into());
+    }
+    if cache_creation.is_none() {
+        unknown.push("cache_creation_input_tokens".into());
+    }
+    if total_tokens.is_none() {
+        unknown.push("total_tokens".into());
+    }
+    if usd.is_none() {
+        unknown.push("usd".into());
+    }
+    if quota.is_none() {
+        unknown.push("quota".into());
+    }
+
+    record.role = role;
+    record.model = model;
+    record.model_tier = model_tier;
+    record.effort = effort;
+    record.input_tokens = input_tokens;
+    record.output_tokens = output_tokens;
+    record.cache_read_input_tokens = cache_read;
+    record.cache_creation_input_tokens = cache_creation;
+    record.total_tokens = total_tokens;
+    record.usd = usd;
+    record.quota = quota;
+    record.unknown = unknown;
+    record.entries_count = record.entries.len();
+}
+
+fn add_opt_u64(acc: &mut Option<u64>, add: Option<u64>) {
+    if let Some(v) = add {
+        *acc = Some(acc.unwrap_or(0).saturating_add(v));
+    }
+}
+
+fn add_opt_f64(acc: &mut Option<f64>, add: Option<f64>) {
+    if let Some(v) = add {
+        *acc = Some(acc.unwrap_or(0.0) + v);
+    }
+}
+
+fn compute_total_tokens(
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_creation: Option<u64>,
+) -> Option<u64> {
+    if input.is_none() && output.is_none() && cache_read.is_none() && cache_creation.is_none() {
+        None
+    } else {
+        Some(
+            input
+                .unwrap_or(0)
+                .saturating_add(output.unwrap_or(0))
+                .saturating_add(cache_read.unwrap_or(0))
+                .saturating_add(cache_creation.unwrap_or(0)),
+        )
+    }
+}
+
+fn load_task_usage_inner(root: &Path, task_id: &str) -> Result<Option<TaskUsageRecord>, String> {
+    let path = root.join(USAGE_DIR).join(format!("{task_id}.json"));
+    match fs::symlink_metadata(&path) {
+        Ok(entry) => {
+            if !entry.is_file() || is_link(&entry) {
+                return Err(format!(
+                    "{}: usage record must be a regular file",
+                    path.display()
+                ));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    }
+    let raw = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let record: TaskUsageRecord =
+        serde_json::from_str(&raw).map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(Some(record))
+}
+
+fn validate_task_id(task_id: &str) -> Result<(), String> {
+    if !numbered_id(task_id, "T") {
+        return Err(format!("invalid task ID '{task_id}'; expected T001"));
+    }
+    Ok(())
+}
+
+fn check_usage_dir_for_read(root: &Path) -> Result<(), String> {
+    let rel = Path::new(USAGE_DIR);
+    let mut current = root.to_path_buf();
+    for component in rel.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(entry) if !entry.is_dir() || is_link(&entry) => {
+                return Err(format!(
+                    "{}: parent path must be a real directory",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(format!("{}: {err}", current.display())),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_usage_dir(root: &Path) -> Result<PathBuf, String> {
+    let rel = Path::new(USAGE_DIR);
+    let mut current = root.to_path_buf();
+    for component in rel.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(entry) if !entry.is_dir() || is_link(&entry) => {
+                return Err(format!(
+                    "{}: parent path must be a real directory",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", current.display())),
+        }
+    }
+    let dir = root.join(rel);
+    fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    Ok(dir)
+}
+
+fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(entry) if !entry.is_file() || is_link(&entry) => {
+            return Err(format!(
+                "{}: destination must be a regular file",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    }
+    let parent = path.parent().expect("destination path has parent");
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    temp.write_all(bytes)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    temp.persist(path)
+        .map_err(|err| format!("{}: {}", path.display(), err.error))?;
+    Ok(())
+}
+
+fn is_link(entry: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        entry.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    entry.file_type().is_symlink()
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}

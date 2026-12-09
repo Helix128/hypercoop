@@ -1,59 +1,38 @@
 # Contributing
 
-Hypercoop includes the agent skill, the CLI and the release installer. Run the checks for the path you changed and describe the user-visible behavior in your pull request. [Architecture](ARCHITECTURE.md)
-
-If you work with a coding agent, see the repository instructions in [AGENTS.md](AGENTS.md).
+Hypercoop is implemented in Rust (2024 edition) with an embedded `blueprints/` catalog and minimal offline dependencies (`Cargo.lock`). Read [ARCHITECTURE.md](ARCHITECTURE.md) and [AGENTS.md](AGENTS.md) before making changes.
 
 ---
 
-## Build and verify
+## Build & Verify (Non-Headless)
 
-From the repository root:
+Run all checks from the repository root (`hypercoop/`):
 
 ```sh
-python3 tests/cli.py
-python3 tests/worktree.py
-python3 tests/paired-stats.py
-python3 tests/corpus-eval.py
-sh tests/install-policy.sh
-sh tests/install.sh
-python3 tests/install-release.py
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
+./scripts/verify.sh
 ```
 
-The skill token check uses a development-only dependency:
-
-```sh
-python3 -m venv /tmp/hypercoop-dev
-/tmp/hypercoop-dev/bin/python -m pip install 'tiktoken==0.12.0'
-/tmp/hypercoop-dev/bin/python tests/skill-tokens.py
-```
-
-The filesystem checks use temporary directories.
+All automated tests run strictly offline using temporary directories, `$HYPERCOOP_HOME`, and local `PATH` stubs/shims. Never execute real AI clients (`claude`, `codex`, `agy`) headlessly inside automated tests or verification scripts.
 
 ---
 
-## Releases
+## Project Structure
 
-Build both release assets from the repository root into a temporary directory:
-
-```sh
-release_dir=$(mktemp -d)
-sh scripts/package-release.sh "$release_dir"
-```
-
-Publish both assets together under the tag `v$(cat VERSION)` on the official GitHub repository. The bootstrap pins that tag and the package script checks that the version agrees. Test the packaged installer and the README command in a temporary project before announcing the release.
-
-The bootstrap downloads the archive and checksum from the official GitHub repository over HTTPS. The SHA-256 manifest detects corrupt or inconsistent downloads. Release authenticity relies on the repository's release permissions and the HTTPS connection. The installer does not use independent signature verification.
+- `src/` — Library modules (`ab_eval`, `blueprints`, `config`, `contracts`, `dispatch`, `specs`, `state`, `usage`, `worktree`) and CLI/MCP binary (`main`, `mcp`, `init`, `setup`, `doctor`, `emitters/`, `approval`, `status`, `optimize`).
+- `blueprints/` — Embedded templates for rules (`global.md`, `workflow.md`), `discovery` skill, agent profiles (`architect`, `worker`, `qa-auditor`), and starter contracts (`PRD.md`, `ARCHITECTURE.md`, `TASKS.md`).
+- `tests/` — Integration suites (`cli.rs`, `ab_eval_and_dispatch.rs`, `worktree_gate.rs`).
+- `scripts/` — End-to-end smoke verification (`verify.sh`, `verify.ps1`) and install helpers (`install.sh`, `install.ps1`).
 
 ---
 
-## Pull request checklist
+## Pull Request Checklist
 
-- [ ] Describe the behavior change and how you verified it.
-- [ ] Update the relevant skill, client profile, or installer documentation.
-- [ ] Leave out credentials, private session state, and generated benchmark output.
-- [ ] Confirm that new bundled dependencies and assets are compatible with GPL-3.0.
-
----
-
-See [Architecture](ARCHITECTURE.md) for the boundaries and [GPL 3.0](LICENSE) for the license.
+- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, and `./scripts/verify.sh` pass.
+- [ ] All user-facing identifiers (CLI, MCP, docs, blueprints) use `hypercoop` / `.hypercoop/` / `hc/`.
+- [ ] New or modified `blueprints/` or emitters preserve user content in `AGENTS.md` / `CLAUDE.md` and coexist with `hypercompact` (`hypercomp`).
+- [ ] No AI clients (`claude`, `codex`, `agy`) are executed headlessly in tests or scripts.
+- [ ] New dependencies or assets remain compatible with [GPL-3.0](LICENSE).
