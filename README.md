@@ -51,26 +51,44 @@ hypercoop doctor --target all
 
 <h3 id="how-it-works"><img alt="How it works" src="docs/assets/headings/h3-how-it-works.svg" height="32"></h3>
 
-Say you ask the agent for a new feature. The work goes through three phases. This is the short version; [ARCHITECTURE.md](ARCHITECTURE.md) has the module-level detail.
+Say you ask the agent to add rate limiting to an API.
 
-**Phase 1: discovery and optional blind A/B evaluation.** The `discovery` skill interviews you in 3-4 focused rounds about ambiguities, constraints, and edge cases. It writes three short documents: `docs/PRD.md` with numbered acceptance criteria (`AC-XXX`), `docs/ARCHITECTURE.md` with concrete interfaces and boundaries, and `docs/TASKS.md`, a task graph where each task lists `depends:`, `files:`, and optionally `class: impl|research`.
+Before any code, the agent runs the `discovery` skill. It interviews you for a few rounds about edge cases and constraints, then writes three short files: `docs/PRD.md` with numbered acceptance criteria, `docs/ARCHITECTURE.md` with the interfaces, and `docs/TASKS.md` with the work as a graph. `hypercoop validate` checks that every task points at a real criterion and that the graph has no cycles.
 
-If a decision is hard or contested, `hypercoop ab-eval --save` (MCP: `evaluate_ab`) judges two isolated positions in both presentation orders, `(A, B)` and `(B, A)`. If the verdict changes with the order, or a material error shows up, the result is forced to `tie`. The record is saved to `.hypercoop/decisions/<ID>.json`.
+```text
+- [ ] T001: Add token-bucket limiter | depends: - | accepts: AC-001 | files: src/limiter.rs
+- [ ] T002: Wire limiter into middleware | depends: T001 | accepts: AC-002 | files: src/middleware.rs
+- [ ] T003: Document limits in the API guide | depends: - | accepts: AC-003 | files: docs/api.md
+- [ ] T004: Survey existing limiter crates | depends: - | accepts: AC-001 | class: research
+```
 
-The read-only `architect` agent then reviews the contracts and the decomposition of the graph into waves, and `hypercoop validate` (MCP: `validate_specs`) checks structure and approval. In `auto` mode a valid set of contracts goes ahead; in `strict` mode a human has to run `hypercoop approve` first.
+Then `hypercoop dispatch` reads that graph and decides how much parallelism is safe:
 
-**Phase 2: the adaptive `dispatch` gate.** `hypercoop dispatch` (MCP: `dispatch_plan`) and `hypercoop ready` (MCP: `get_ready_tasks`) read the graph in `docs/TASKS.md` and sort tasks by class.
+```text
+priority: balanced | tasks: 4/4 | critical_path: 2 | waves: 2
+impl: strategy=parallel_waves, order=producer_to_consumer, cap=4, tasks=3, max_width=2, gain=1
+impl_reason: disjoint explicit-files impl waves (width=2, gain=1); producer-to-consumer cap=4
+research: cap=12, tasks=1, model_tier=cheapest_viable, context=fresh_clean, no_heavy_fork=true
+```
 
-- Implementation tasks (`impl`) take the `S+V` fast path when the graph is small, tightly coupled, sequential, has empty `files:`, or uses `quota` priority: one sequential worker, then an isolated `qa-auditor`. When disjoint modules give a real critical-path gain, they run as 2-4 parallel workers in producer-to-consumer order, each in its own Git worktree (`hc/tXXX`).
-- Research and read-only tasks (`research` / `read-only`) can run with much higher concurrency, up to 12-16 workers and never above what the client allows. They use the `cheapest_viable` model in a `fresh_clean` context (`no_heavy_fork: true`) and skip Git worktrees. Each writes its full findings to `.hypercoop/artifacts/<TASK_ID>.md` and returns only a short summary and a pointer. Strong models stay reserved for synthesis, verification, and failure escalation.
+T001 and T003 touch different files, so they run side by side, each in its own Git worktree. T002 waits for T001. T004 only reads, so it skips the worktree, runs on a cheaper model with a clean context, and writes its findings to `.hypercoop/artifacts/T004.md`. If the graph were small or tightly coupled, Hypercoop would fall back to one worker plus a reviewer.
 
-**Phase 3: isolated QA, the `git merge-tree` gate, and usage tracking.** When a worker finishes, `hypercoop qa-packet <TASK_ID>` (MCP: `get_qa_packet`) builds a packet for a reviewer with clean context. It has the `AC-XXX` criteria, the Git diff (or the research artifact status), and `test_hints`. It never includes the worker's ID, prompts, or traces.
+```mermaid
+flowchart LR
+    Spec["PRD + TASKS\n(validated)"] --> Disp["dispatch"]
+    Disp --> Work["workers\n(one worktree each)"]
+    Work --> QA["QA packet:\ncriteria + diff only"]
+    QA -- "fail, up to max_qa_retries" --> Work
+    QA -- "pass" --> Gate{"git merge-tree\n+ optional test cmd"}
+    Gate -- "clean" --> Main["merge to main,\ncheck off task"]
+    Gate -- "conflict or red" --> Work
+```
 
-`hypercoop record-qa` (MCP: `record_qa`) stores the pass/fail verdict, optional Hypercompact `hypercomp show` pointers as evidence (`--hc-ref` / `evidence_refs`), and optional usage entries. After `max_qa_retries` failures the task escalates.
+When a worker finishes, a reviewer gets `hypercoop qa-packet T001`: the acceptance criteria, the diff, and some test hints. It never sees the worker's prompts or traces. The verdict goes in with `hypercoop record-qa`, and after `max_qa_retries` failures the task escalates. `hypercoop complete T001` then checks in memory that the branch merges cleanly, runs your test command in a throwaway worktree if you passed one, and only then touches `main`.
 
-`hypercoop complete` (MCP: `complete_task`) takes `.hypercoop/integration.lock` and checks in memory with `git merge-tree --write-tree` that the branch merges cleanly. If you pass a test command (`--test-cmd`, `test_cmd`, or `integration_test_cmd`), it runs in a temporary detached `_gate_<TASK_ID>` worktree before `main` is touched. On success it merges, removes the worktree and branch, and ticks `[x]` in `docs/TASKS.md`. For `research` tasks it checks instead that `.hypercoop/artifacts/<TASK_ID>.md` exists, is a regular file, and is not empty.
+If a technical decision is contested, `hypercoop ab-eval --save` can judge two isolated positions in both presentation orders and records a `tie` when the verdict flips. Token and cost usage per task is tracked with `hypercoop record-usage` and shown by `hypercoop usage` and `hypercoop status`.
 
-`hypercoop record-usage`, `hypercoop usage`, and `hypercoop status` track tokens, USD, and quota per task and for the whole run. Recording again never erases a field that was already set.
+[ARCHITECTURE.md](ARCHITECTURE.md) maps every command to its MCP tool and describes each module.
 
 <h2 id="client-setup">Client Alignment & Layer 0 Coexistence</h2>
 
