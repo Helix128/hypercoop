@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fs, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 use hypercoop::{
     config::{self, Config, DispatchPriority},
@@ -691,7 +691,7 @@ fn hc_evidence_ref_parsing_validation_persistence_and_stub_verification() {
         fs::set_permissions(&stub_path, perms).unwrap();
 
         let existing_path = std::env::var_os("PATH").unwrap_or_default();
-        let mut combined = OsString::from(stub_bin.path());
+        let mut combined = std::ffi::OsString::from(stub_bin.path());
         combined.push(":");
         combined.push(existing_path);
 

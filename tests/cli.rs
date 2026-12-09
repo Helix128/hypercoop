@@ -1486,7 +1486,11 @@ fn parallel_git_worktree_lifecycle_with_qa_remediation() {
     assert_eq!(complete1["merged"], true);
     assert_eq!(complete1["merge_conflict"], false);
     assert!(!wt1.exists());
-    assert_eq!(read(root, "src/a.rs"), "pub fn a() -> i32 { 1 }\n");
+    // git may check out CRLF on Windows (core.autocrlf)
+    assert_eq!(
+        read(root, "src/a.rs").replace("\r\n", "\n"),
+        "pub fn a() -> i32 { 1 }\n"
+    );
     let tasks_after_1 = read(root, DOCS[2]);
     assert!(tasks_after_1.contains("- [x] T001: Module A"));
     assert!(tasks_after_1.contains("\r\n"));

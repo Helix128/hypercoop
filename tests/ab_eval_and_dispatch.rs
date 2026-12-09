@@ -2,8 +2,8 @@ use std::{fs, path::Path};
 
 use hypercoop::{
     ab_eval::{
-        AbEvalRequest, AbJudging, AbPosition, AbScores, AbWinner, DECISIONS_DIR, OrderJudgment,
-        evaluate, load_decision,
+        AbEvalRequest, AbJudging, AbPosition, AbScores, AbWinner, OrderJudgment, evaluate,
+        load_decision,
     },
     config::{self, CONFIG_PATH, Config, DispatchPriority, WorkflowMode},
     contracts::{self, CriterionSpec},
@@ -318,6 +318,7 @@ fn ab_eval_two_order_verdicts_validation_and_persistence() {
     // Reject symlinks under .hypercoop/decisions.
     #[cfg(unix)]
     {
+        use hypercoop::ab_eval::DECISIONS_DIR;
         use std::os::unix::fs::symlink;
         let sym_dir = tempfile::tempdir().unwrap();
         let target = sym_dir.path().join("outside.json");

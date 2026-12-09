@@ -447,6 +447,12 @@ fn normalize_relative_dir(dir: &str) -> String {
 
 pub(crate) fn resolve_worktree_path(root: &Path, rel: &str) -> PathBuf {
     let base = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    // Windows canonicalize returns \\?\ verbatim paths, which `git worktree add` rejects.
+    #[cfg(windows)]
+    let base = match base.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC\\") => PathBuf::from(plain),
+        _ => base,
+    };
     base.join(rel)
 }
 
@@ -819,8 +825,11 @@ mod tests {
             panic!("expected Merged");
         };
         assert_eq!(sha.len(), 40);
+        // git may check out CRLF on Windows (core.autocrlf)
         assert_eq!(
-            fs::read_to_string(repo.path().join("feature.txt")).unwrap(),
+            fs::read_to_string(repo.path().join("feature.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "done\n"
         );
         assert!(!wt_dir.exists());
