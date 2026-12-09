@@ -79,7 +79,13 @@ install -m 755 -- "$tmp/extract/hypercoop" "$install_dir/hypercoop.tmp.$$"
 mv -f -- "$install_dir/hypercoop.tmp.$$" "$install_dir/hypercoop"
 
 printf 'Installed hypercoop in %s\n' "$install_dir"
+if [ -z "${HYPERCOOP_SKIP_SETUP:-}" ]; then
+    # Register the MCP server and install rules/skills/agents for every project.
+    "$install_dir/hypercoop" setup --global --target all &&
+        "$install_dir/hypercoop" init --global --target all ||
+        printf '%s\n' 'Global setup failed; run: hypercoop setup --global --target all && hypercoop init --global --target all' >&2
+fi
 case ":${PATH:-}:" in
-    *":$install_dir:"*) printf '%s\n' 'Next: cd your-project && hypercoop init --target all && hypercoop setup --target all' ;;
-    *) printf 'Add %s to PATH, then run: hypercoop init --target all\n' "$install_dir" ;;
+    *":$install_dir:"*) printf '%s\n' 'Ready: hypercoop is set up globally. Start your agent in any project.' ;;
+    *) printf 'Add %s to PATH; hypercoop is already set up globally.\n' "$install_dir" ;;
 esac

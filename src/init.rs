@@ -68,9 +68,33 @@ pub(crate) fn run_in(
         );
     }
 
+    apply(root, outputs, mode, force, true)
+}
+
+/// Writes rules, skills and agent profiles under `home` instead of a project.
+pub(crate) fn run_global_in(home: &Path, target: Target, force: bool) -> Result<Summary, String> {
+    apply(home, emitters::render_global(target)?, None, force, false)
+}
+
+pub fn run_global(target: Target, force: bool) -> Result<(), String> {
+    let summary = run_global_in(&crate::setup::home()?, target, force)?;
+    println!(
+        "created: {} | unchanged: {} | updated: {} | preserved: {}",
+        summary.created, summary.unchanged, summary.updated, summary.preserved
+    );
+    Ok(())
+}
+
+fn apply(
+    root: &Path,
+    outputs: emitters::Outputs,
+    mode: Option<WorkflowMode>,
+    force: bool,
+    project: bool,
+) -> Result<Summary, String> {
     let approval = root.join(".hypercoop/approval.toml");
     let mut summary = Summary {
-        preserved: usize::from(fs::symlink_metadata(approval).is_ok()),
+        preserved: usize::from(project && fs::symlink_metadata(approval).is_ok()),
         ..Summary::default()
     };
     let mut writes = Vec::new();
@@ -161,7 +185,9 @@ pub(crate) fn run_in(
         }
     }
 
-    worktree::ensure_git_exclude(root)?;
+    if project {
+        worktree::ensure_git_exclude(root)?;
+    }
 
     Ok(summary)
 }
@@ -209,7 +235,14 @@ fn preflight_config(
 }
 
 pub(crate) fn is_managed_block_path(path: &Path) -> bool {
-    path == Path::new("AGENTS.md") || path == Path::new("CLAUDE.md")
+    [
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".codex/AGENTS.md",
+        ".claude/CLAUDE.md",
+    ]
+    .iter()
+    .any(|managed| path == Path::new(managed))
 }
 
 pub(crate) fn parse_managed_block(content: &str) -> Result<Option<(usize, usize)>, &'static str> {
@@ -532,5 +565,29 @@ mod tests {
             assert!(!root.join(".agents").exists());
             assert!(!root.join("docs").exists());
         }
+    }
+
+    #[test]
+    fn global_init_writes_rules_skills_and_agents_only() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let first = run_global_in(home, Target::All, false).unwrap();
+        assert!(first.created > 0);
+        for path in [
+            ".claude/CLAUDE.md",
+            ".claude/rules/workflow.md",
+            ".claude/skills/discovery/SKILL.md",
+            ".claude/agents/worker.md",
+            ".codex/AGENTS.md",
+            ".codex/agents/worker.toml",
+            ".agents/skills/discovery/SKILL.md",
+        ] {
+            assert!(home.join(path).is_file(), "{path}");
+        }
+        assert!(!home.join("docs").exists());
+        assert!(!home.join(".hypercoop").exists());
+        assert!(!home.join("CLAUDE.md").exists());
+        let second = run_global_in(home, Target::All, false).unwrap();
+        assert_eq!((second.created, second.updated), (0, 0));
     }
 }

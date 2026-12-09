@@ -12,7 +12,7 @@ use crate::{
     emitters::Target,
     setup::{
         self, AGY_MCP, AGY_SETTINGS, CLAUDE_DEPTH, CLAUDE_ENABLED, CLAUDE_MCP, CLAUDE_SETTINGS,
-        CODEX,
+        CLAUDE_USER_MCP, CODEX,
     },
     status,
 };
@@ -211,7 +211,8 @@ fn claude(root: &Path, home: &Path) -> Result<(bool, Option<bool>), String> {
         .and_then(|value| value.parse::<u32>().ok())
         .is_some_and(|depth| depth > 0);
     Ok((
-        json_mcp(&servers["mcpServers"]["hypercoop"]) && enabled,
+        (json_mcp(&servers["mcpServers"]["hypercoop"]) && enabled)
+            || json_mcp(&read_json(&home.join(CLAUDE_USER_MCP))?["mcpServers"]["hypercoop"]),
         Some(depth),
     ))
 }

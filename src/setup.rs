@@ -11,6 +11,7 @@ use crate::{emitters::Target, init};
 
 pub const CODEX: &str = ".codex/config.toml";
 pub const CLAUDE_MCP: &str = ".mcp.json";
+pub const CLAUDE_USER_MCP: &str = ".claude.json";
 pub const CLAUDE_SETTINGS: &str = ".claude/settings.json";
 pub const AGY_MCP: &str = ".gemini/config/mcp_config.json";
 pub const AGY_SETTINGS: &str = ".gemini/settings.json";
@@ -103,7 +104,7 @@ pub(crate) fn run_in(
         }
         if all || matches!(target, Target::Claude) {
             if options.global {
-                notices.push("Claude: register the MCP server per project in .mcp.json with hypercoop setup --target claude.");
+                plans.push(plan_mcp(root.join(CLAUDE_USER_MCP), options.force)?);
             } else {
                 plans.push(plan_mcp(root.join(CLAUDE_MCP), options.force)?);
             }
@@ -679,5 +680,28 @@ args = [\"skills\", \"mcp\"]
                 .join(".gemini/config/plugins/hypercompact")
                 .is_dir()
         );
+    }
+
+    #[test]
+    fn claude_global_registers_user_scope_mcp() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        run_in(
+            root.path(),
+            Some(home.path()),
+            Options {
+                target: Some(Target::Claude),
+                global: true,
+                dry_run: false,
+                force: false,
+                optimize: false,
+            },
+        )
+        .unwrap();
+        let mcp: Value =
+            serde_json::from_str(&fs::read_to_string(home.path().join(CLAUDE_USER_MCP)).unwrap())
+                .unwrap();
+        assert_eq!(mcp["mcpServers"]["hypercoop"]["command"], "hypercoop");
+        assert!(!root.path().join(CLAUDE_MCP).exists());
     }
 }

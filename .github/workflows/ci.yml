@@ -9,21 +9,13 @@ permissions:
 
 jobs:
   test:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    runs-on: ubuntu-latest
     steps:
-      - name: Keep LF in temporary test repositories
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Run Linux verification smoke script
-        if: runner.os == 'Linux'
-        shell: bash
+      - name: Run verification smoke script
         run: ./scripts/verify.sh

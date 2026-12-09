@@ -25,6 +25,7 @@ use hypercoop::{
 
 const USAGE: &str = "\
 Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--force] [--with-git-hook]
+     hypercoop init --global [--target <codex|claude|all>] [--force]
      hypercoop validate [--strict]
      hypercoop status [--json]
      hypercoop approve [--by <name>]
@@ -152,10 +153,15 @@ fn main() -> ExitCode {
         "complete" => run_complete(rest),
         "release" => run_release(rest),
         "init" => {
-            let Some((target, mode, force, with_git_hook)) = parse_init(rest) else {
+            let Some((target, mode, force, with_git_hook, global)) = parse_init(rest) else {
                 return usage_error();
             };
-            match init::run(target, mode, force, with_git_hook) {
+            let result = if global {
+                init::run_global(target, force)
+            } else {
+                init::run(target, mode, force, with_git_hook)
+            };
+            match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
@@ -1111,14 +1117,16 @@ fn usage_error() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn parse_init(mut args: &[OsString]) -> Option<(Target, Option<WorkflowMode>, bool, bool)> {
+fn parse_init(mut args: &[OsString]) -> Option<(Target, Option<WorkflowMode>, bool, bool, bool)> {
     let mut target = None;
     let mut mode = None;
     let mut force = false;
     let mut with_git_hook = false;
+    let mut global = false;
     while let Some((flag, rest)) = args.split_first() {
         args = rest;
         match flag.to_str()? {
+            "--global" if !global => global = true,
             "--target" if target.is_none() => {
                 let (value, rest) = args.split_first()?;
                 target = Some(Target::parse(value.to_str()?)?);
@@ -1134,7 +1142,10 @@ fn parse_init(mut args: &[OsString]) -> Option<(Target, Option<WorkflowMode>, bo
             _ => return None,
         }
     }
-    Some((target?, mode, force, with_git_hook))
+    if global && (mode.is_some() || with_git_hook) {
+        return None;
+    }
+    Some((target?, mode, force, with_git_hook, global))
 }
 
 fn checked(result: Result<bool, String>) -> ExitCode {

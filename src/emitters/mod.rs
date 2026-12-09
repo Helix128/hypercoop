@@ -39,7 +39,7 @@ pub struct Output {
     pub protected: bool,
 }
 
-type Outputs = BTreeMap<String, Output>;
+pub(crate) type Outputs = BTreeMap<String, Output>;
 
 fn insert(outputs: &mut Outputs, path: String, output: Output) -> Result<(), String> {
     match outputs.entry(path) {
@@ -114,7 +114,7 @@ pub fn render_with_mode(target: Target, mode: WorkflowMode) -> Result<Outputs, S
             &mut outputs,
             root.into(),
             Output {
-                content: progressive_disclosure_block(rules_path, skill_path),
+                content: progressive_disclosure_block(rules_path, skill_path, false),
                 protected: false,
             },
         )?;
@@ -168,14 +168,69 @@ pub fn render_with_mode(target: Target, mode: WorkflowMode) -> Result<Outputs, S
     Ok(outputs)
 }
 
-fn progressive_disclosure_block(rules_path: &str, skill_path: &str) -> String {
+/// Rules, skills and agent profiles for the user's home directory (no contracts, no project config).
+/// Antigravity is skipped: it has no known user-level path for them.
+pub fn render_global(target: Target) -> Result<Outputs, String> {
+    let targets: &[_] = match target {
+        Target::All => &[Target::Codex, Target::Claude],
+        Target::Agy => {
+            return Err("agy has no global rules path; use `hypercoop setup --global --target agy` for the MCP server".into());
+        }
+        _ => std::slice::from_ref(&target),
+    };
+    let mut outputs = Outputs::new();
+    for &target in targets {
+        let (managed, global_managed, rules, skill) = if matches!(target, Target::Claude) {
+            (
+                "CLAUDE.md",
+                ".claude/CLAUDE.md",
+                ".claude/rules/workflow.md",
+                ".claude/skills/discovery/SKILL.md",
+            )
+        } else {
+            (
+                "AGENTS.md",
+                ".codex/AGENTS.md",
+                ".agents/rules/workflow.md",
+                ".agents/skills/discovery/SKILL.md",
+            )
+        };
+        for (path, mut output) in render(target)? {
+            if path.starts_with("docs/") || path == config::CONFIG_PATH {
+                continue;
+            }
+            let path = if path == managed {
+                output.content = progressive_disclosure_block(rules, skill, true);
+                global_managed.to_owned()
+            } else {
+                path
+            };
+            insert(&mut outputs, path, output)?;
+        }
+    }
+    Ok(outputs)
+}
+
+fn progressive_disclosure_block(rules_path: &str, skill_path: &str, global: bool) -> String {
+    let (intro, contracts) = if global {
+        (
+            "Hypercoop is installed for every project: contract-driven workflow, adaptive DAG dispatch, and isolated QA.",
+            "Contracts, written per project by the discovery skill",
+        )
+    } else {
+        (
+            "This repository uses Hypercoop for contract-driven workflow, adaptive DAG dispatch, and isolated QA.",
+            "Project contracts",
+        )
+    };
+    let home = if global { "~/" } else { "" };
     format!(
         "{BEGIN_MARKER}\n\
          # Hypercoop\n\n\
-         This repository uses Hypercoop for contract-driven workflow, adaptive DAG dispatch, and isolated QA.\n\n\
-         - Rules & workflow: `{rules_path}`\n\
-         - Discovery skill: `{skill_path}`\n\
-         - Project contracts: `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`\n\
+         {intro}\n\n\
+         - Rules & workflow: `{home}{rules_path}`\n\
+         - Discovery skill: `{home}{skill_path}`\n\
+         - {contracts}: `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`\n\
          {END_MARKER}\n"
     )
 }

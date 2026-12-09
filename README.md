@@ -10,7 +10,7 @@ Hypercoop never launches an AI client itself. The client keeps the conversation,
 
 <h2 id="install-and-launch"><img alt="Install and launch" src="docs/assets/headings/h2-install-and-launch.svg" height="44"></h2>
 
-Install the latest release (Linux, checksum-verified; installs to `~/.local/bin`):
+Install the latest release (Linux, checksum-verified; installs to `~/.local/bin` and configures your agents):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/install.sh | sh
@@ -24,20 +24,17 @@ curl -fsSL https://raw.githubusercontent.com/Helix128/hypercompact/main/scripts/
 
 Or build from source (Rust 2024 edition): `cargo install --path . --locked`.
 
-Initialize a project and register the `hypercoop` MCP server for your coding agent:
+The installer also sets Hypercoop up for your user, so it works in every project without per-repo setup: it registers the MCP server (`~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/config/mcp_config.json`) and writes the rules, the `discovery` skill and the agent profiles under `~/.claude` and `~/.codex`/`~/.agents`. Set `HYPERCOOP_SKIP_SETUP=1` to skip that step. To redo it by hand:
 
 ```sh
-# Emit rules, skills, agent profiles, and starter contracts
-hypercoop init --target all
-
-# Register MCP servers and subagent limits (preserving existing Hypercompact configs/hooks)
-hypercoop setup --target codex --local
-hypercoop setup --target claude --local
-hypercoop setup --target agy --global
+hypercoop setup --global --target all
+hypercoop init --global --target all   # Antigravity has no user-level rules path, so it only gets the MCP server
 
 # Verify installation, MCP registration, contracts, and advisory Layer 0 status
 hypercoop doctor --target all
 ```
+
+The `discovery` skill writes `docs/PRD.md`, `docs/ARCHITECTURE.md` and `docs/TASKS.md` in whichever project you start from, and `.hypercoop/config.toml` is optional (defaults apply). If you would rather keep everything inside one repository, `hypercoop init --target all` plus `hypercoop setup --target <client> --local` still does that.
 
 `hypercoop init` only adds a short block to `AGENTS.md` and `CLAUDE.md`, between `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->` markers. Anything you already wrote there is left as it was, and the full workflow rules go in `.agents/rules/workflow.md` (`codex`, `agy`) and `.claude/rules/workflow.md` (`claude`).
 

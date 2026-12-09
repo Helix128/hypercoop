@@ -1109,7 +1109,7 @@ fn setup_uses_the_project_or_explicit_global_home_only() {
         r#"{"mcpServers":{"another":{"command":"other"}}}"#,
     );
     let global = environment_command(root, home, &["setup", "--target", "all", "--global"], 0);
-    assert!(global.contains("Claude:") && global.contains(".mcp.json"));
+    assert!(global.contains(".claude.json"));
     let values: serde_json::Value = serde_json::from_str(&read(home, agy)).unwrap();
     assert_eq!(
         values["mcpServers"]["hypercoop"],
@@ -1118,6 +1118,7 @@ fn setup_uses_the_project_or_explicit_global_home_only() {
     assert_eq!(values["mcpServers"]["another"]["command"], "other");
     assert!(home.join(".codex/config.toml").is_file());
     assert!(home.join(".claude/settings.json").is_file());
+    assert!(home.join(".claude.json").is_file());
     assert!(!home.join(".mcp.json").exists());
     assert!(!root.join(agy).exists());
 }
