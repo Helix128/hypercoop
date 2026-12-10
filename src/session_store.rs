@@ -11,6 +11,7 @@ use crate::contracts::Hashes;
 use crate::specs::{self, Task, TaskClass};
 
 const INVITATION_TTL: u64 = 24 * 60 * 60;
+const MAX_SESSION_MEMBERS: usize = 64;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -238,6 +239,9 @@ struct Session {
 
 impl Session {
     fn issue_member(&mut self, owner: &str, role: SessionRole) -> Result<Credentials, StoreError> {
+        if self.members.len() >= MAX_SESSION_MEMBERS {
+            return Err(StoreError::Conflict("session member limit reached".into()));
+        }
         let credentials = Credentials {
             member_id: random_hex::<16>()?,
             token: random_hex::<32>()?,
