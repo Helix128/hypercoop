@@ -1435,16 +1435,20 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-/// Server text is trusted but still shown without control characters.
+/// Server text is shown without control or invisible formatting characters (escape sequences,
+/// bidi overrides, zero-width marks, line separators, BOM).
 fn plain(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            let format = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+            if c.is_control() || format { '?' } else { c }
+        })
         .collect()
 }
 
 fn print_overview(overview: &hypercoop::session_client::AdminOverview) {
     println!(
-        "{:<24} {:<32} {:>7} {:>9} {:>4} {:>10} {:>12} STATUS",
+        "{:<24} {:<32} {:>7} {:>9} {:>4} {:>10} {:>15} STATUS",
         "NAME", "REPOSITORY", "MEMBERS", "TASKS", "REV", "SIZE", "LAST ACTIVITY"
     );
     for s in &overview.sessions {
@@ -1452,7 +1456,7 @@ fn print_overview(overview: &hypercoop::session_client::AdminOverview) {
             .last_activity_at
             .map_or("unknown".to_owned(), |t| format!("unix {t}"));
         println!(
-            "{:<24} {:<32} {:>7} {:>9} {:>4} {:>10} {:>12} {}",
+            "{:<24} {:<32} {:>7} {:>9} {:>4} {:>10} {:>15} {}",
             plain(&s.name),
             plain(&s.repository),
             s.members,
@@ -1571,7 +1575,7 @@ fn run_admin(args: &[OsString]) -> ExitCode {
     })();
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => shared_error(error),
+        Err(error) => shared_error(plain(&error.to_string())),
     }
 }
 

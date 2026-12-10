@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use hypercoop::session_server;
@@ -144,6 +145,10 @@ impl World {
 
     /// Runs `hypercoop admin delete <name>` on a pseudo-terminal that types `typed`.
     fn delete_on_tty(&self, name: &str, typed: &str) -> (i32, String) {
+        self.delete_on_tty_at(&self.server, name, typed)
+    }
+
+    fn delete_on_tty_at(&self, server: &str, name: &str, typed: &str) -> (i32, String) {
         let script = r#"
 import errno, os, pty, select, sys
 typed = sys.argv[1].encode()
@@ -188,7 +193,7 @@ sys.stdout.write('\nEXIT:%d\n' % os.waitstatus_to_exitcode(status))
                 "delete",
                 name,
                 "--server",
-                &self.server,
+                server,
             ])
             .current_dir(self.dir.path())
             .env("XDG_CONFIG_HOME", &self.config)
@@ -409,4 +414,218 @@ fn dashboard_opens_only_a_fragment_ticket() {
     let shown = text(&out);
     assert_eq!(shown.matches("/admin#ticket=").count(), 1, "{shown}");
     assert!(!shown.contains(&w.admin));
+}
+
+/// Control or invisible formatting characters that must never reach the terminal (CR and LF
+/// are allowed here; the callers count lines separately).
+fn has_bad_char(text: &str) -> bool {
+    text.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\r')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    })
+}
+
+const HOSTILE: &str =
+    "evil\u{1b}[2J\u{1b}]0;title\u{7}\n\0\u{85}\u{202e}\u{2066}\u{200b}\u{feff}\u{2028}end";
+
+/// A stub admin server that records every request line. `missing` is a route suffix that
+/// answers 404; the delete route answers `delete_status` with `delete_body`.
+struct Stub {
+    server: String,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+fn stub(overview: serde_json::Value, missing: &'static str, delete: (u16, String)) -> Stub {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut buffer = [0; 8192];
+            let n = stream.read(&mut buffer).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let line = head.lines().next().unwrap_or("").to_owned();
+            seen.lock().unwrap().push(line.clone());
+            let route = line.split(' ').nth(1).unwrap_or("");
+            let (status, extra, body) = if !missing.is_empty() && route.ends_with(missing) {
+                (404, "", r#"{"error":"unknown endpoint"}"#.to_owned())
+            } else if route.ends_with("/ticket") {
+                (200, "", format!(r#"{{"ticket":"{}"}}"#, "1".repeat(64)))
+            } else if route.ends_with("/login") {
+                (
+                    200,
+                    "Set-Cookie: hc_admin=abc123; HttpOnly\r\n",
+                    format!(r#"{{"csrf":"{}"}}"#, "2".repeat(64)),
+                )
+            } else if route.ends_with("/sessions") {
+                (200, "", overview.to_string())
+            } else if route.ends_with("/delete") {
+                (delete.0, "", delete.1.clone())
+            } else {
+                (204, "", String::new())
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    Stub { server, log }
+}
+
+fn row(name: &str, repository: &str, status: &str) -> serde_json::Value {
+    serde_json::json!({"name": name, "repository": repository, "members": 2, "tasks_total": 3,
+        "tasks_integrated": 1, "plan_revision": 1, "version": 1, "last_activity_at": 1_700_000_000u64,
+        "status": status, "state_bytes": 2048})
+}
+
+fn overview(rows: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({"session_count": rows.len(), "database_bytes": 4096, "sessions": rows})
+}
+
+#[test]
+fn hostile_server_text_never_reaches_the_terminal() {
+    let w = world();
+    let s = stub(
+        overview(vec![
+            row(HOSTILE, HOSTILE, HOSTILE),
+            row("victim", HOSTILE, "active"),
+        ]),
+        "",
+        (
+            400,
+            serde_json::json!({"error": "bad\u{202e}\u{200b}\u{2066} text"}).to_string(),
+        ),
+    );
+    let out = w
+        .command(&["admin", "list", "--server", &s.server])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(out.status.success() && !has_bad_char(&shown), "{shown:?}");
+    assert_eq!(shown.lines().count(), 4, "one line per row: {shown:?}");
+    // Delete summary and error message, typed on a terminal.
+    let (code, shown) = w.delete_on_tty_at(&s.server, "victim", "victim");
+    assert_ne!(code, 0);
+    assert!(
+        shown.contains("permanently deletes session victim"),
+        "{shown:?}"
+    );
+    assert!(shown.contains("bad") && !has_bad_char(&shown), "{shown:?}");
+}
+
+#[test]
+fn table_columns_align_with_normal_text() {
+    let w = world();
+    w.create("alpha-team");
+    let shown = w.listed();
+    let mut lines = shown.lines();
+    let (header, row) = (lines.next().unwrap(), lines.next().unwrap());
+    assert_eq!(header.find("STATUS"), row.find("active"), "{shown}");
+    assert_eq!(header.len() - "STATUS".len(), row.len() - "active".len());
+}
+
+#[test]
+fn no_terminal_means_no_request_at_all() {
+    let w = world();
+    let s = stub(
+        overview(vec![row("victim", "r", "active")]),
+        "",
+        (204, String::new()),
+    );
+    let mut child = w
+        .command(&["admin", "delete", "victim", "--server", &s.server])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"victim\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("no terminal available"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        s.log.lock().unwrap().is_empty(),
+        "{:?}",
+        s.log.lock().unwrap()
+    );
+}
+
+#[test]
+fn not_found_gives_clear_hints_on_every_admin_route() {
+    let w = world();
+    for missing in ["/ticket", "/login", "/sessions"] {
+        let s = stub(overview(vec![]), missing, (204, String::new()));
+        for action in ["list", "dashboard"] {
+            if action == "dashboard" && missing != "/ticket" {
+                continue;
+            }
+            let out = w
+                .command(&["admin", action, "--server", &s.server])
+                .output()
+                .unwrap();
+            let shown = text(&out);
+            assert!(!out.status.success());
+            assert!(
+                shown.contains("server does not support admin; upgrade it"),
+                "{missing} {shown}"
+            );
+        }
+    }
+    // The session vanished between the list and the delete.
+    let s = stub(
+        overview(vec![row("victim", "r", "active")]),
+        "",
+        (404, r#"{"error":"not found"}"#.into()),
+    );
+    let (code, shown) = w.delete_on_tty_at(&s.server, "victim", "victim");
+    assert_ne!(code, 0);
+    assert!(shown.contains("no session with that name"), "{shown}");
+    assert!(!shown.contains("upgrade"));
+}
+
+#[test]
+fn linked_session_server_is_used_only_when_trusted() {
+    let w = world();
+    w.create("linked");
+    let root = w.dir.path().join("repo-linked");
+    let run = |root: &Path| {
+        w.command(&["admin", "list"])
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    let out = run(&root);
+    assert!(
+        out.status.success() && text(&out).contains("linked"),
+        "{out:?}"
+    );
+    // Point the binding at an untrusted https origin: refused, secret not sent.
+    let dir = w.config.join("hypercoop/sessions");
+    let binding = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+    let saved = fs::read_to_string(&binding).unwrap();
+    fs::write(
+        &binding,
+        saved.replace(&w.server, "https://sessions.example"),
+    )
+    .unwrap();
+    let out = run(&root);
+    let shown = text(&out);
+    assert!(!out.status.success());
+    assert!(
+        shown.contains("hypercoop session trust https://sessions.example"),
+        "{shown}"
+    );
+    assert!(!shown.contains(&w.admin));
+    // Outside any linked repository there is no fallback.
+    let out = run(w.dir.path());
+    assert!(!out.status.success() && text(&out).contains("--server"));
 }
