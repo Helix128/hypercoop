@@ -1596,6 +1596,18 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checkbox_normalization_ignores_state_under_crlf_and_lf() {
+        for eol in ["\n", "\r\n"] {
+            let done = format!("- [x] T1: a{eol}- [X] T2: b{eol}text{eol}");
+            let open = format!("- [ ] T1: a{eol}- [ ] T2: b{eol}text{eol}");
+            assert_eq!(
+                super::normalize_checkboxes(done.as_bytes()),
+                open.as_bytes()
+            );
+        }
+    }
+
     use std::process::Command;
 
     use crate::config::Config;

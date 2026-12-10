@@ -938,4 +938,42 @@ mod tests {
             ApprovalState::Approved
         );
     }
+
+    #[test]
+    fn crlf_checkout_gives_same_hashes_tasks_and_plan_payload_as_lf() {
+        let tasks = "## Tasks\n- [ ] T001: One thing | depends: - | accepts: AC-001 | files: src/a.rs, src/b.rs | subtasks: first; second\n- [x] T002: Two | depends: T001 | accepts: AC-002 | class: research\n";
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        let inspect = |convert: &dyn Fn(&str) -> String| {
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir_all(dir.path().join("docs")).unwrap();
+            fs::write(dir.path().join(PATHS[0]), convert(MINIMAL_PRD)).unwrap();
+            fs::write(dir.path().join(PATHS[1]), convert(MINIMAL_ARCH)).unwrap();
+            fs::write(dir.path().join(PATHS[2]), convert(tasks)).unwrap();
+            inspect_project(dir.path())
+        };
+        let lf = inspect(&|text| text.to_owned());
+        let cr = inspect(&crlf);
+        assert!(cr.errors.is_empty(), "{:?}", cr.errors);
+        assert_eq!(lf.hashes, cr.hashes);
+        assert_eq!(lf.tasks, cr.tasks);
+        for task in &cr.tasks {
+            let fields = std::iter::once(&task.description)
+                .chain(&task.files)
+                .chain(&task.dependencies)
+                .chain(&task.acceptance)
+                .chain(&task.subtasks);
+            assert!(fields.into_iter().all(|f| !f.contains('\r')), "{task:?}");
+        }
+        assert_eq!(cr.tasks[0].subtasks, ["first", "second"]);
+        let payload = |inspection: Inspection| {
+            let tasks: Vec<crate::session_store::SessionTask> =
+                inspection.tasks.into_iter().map(Into::into).collect();
+            serde_json::to_string(&(inspection.hashes, tasks)).unwrap()
+        };
+        assert_eq!(payload(lf), payload(cr));
+        assert_eq!(
+            hash_contract(tasks, &[2]),
+            hash_contract(&crlf(tasks), &[2])
+        );
+    }
 }
