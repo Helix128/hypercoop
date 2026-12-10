@@ -111,7 +111,7 @@ Install the unit as `hypercoop.service`, then `sudo systemctl daemon-reload` and
 These are deployment checks to perform, not results of automated tests:
 
 - Confirm the host is ARM64, the binary and service start, and the public HTTPS hostname reaches the intended loopback origin. Check health locally and from outside.
-- From two independent networks and clones, create and join a session, compare ready tasks, race to claim one task, verify one winner and the reported owner, then release it.
+- From two clones, create and join a session, compare ready tasks, race to claim one task, verify one winner and the reported owner, then release it.
 - Restart the service while a reservation exists and confirm the reservation persists. Stop the service while a participant has committed local work; verify a claim fails closed and the branch and commit remain intact. Restart and inspect state.
 - Review, test and integrate the participant's commit, record completion with `--qa-passed`, and verify the dependent task becomes ready on both clients.
 - Rotate the invitation, verify the old invitation fails, revoke a participant by member ID, and confirm their credential no longer works and their reservation is freed.
