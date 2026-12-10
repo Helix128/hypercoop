@@ -1345,6 +1345,10 @@ fn shared_ready(session: &SharedSession, max: Option<usize>, json: bool) -> Exit
 }
 
 fn run_serve(mut args: &[OsString]) -> ExitCode {
+    if let Err(message) = mcp::operator_gate(mcp::current_platform(), &["serve"]) {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     let mut listen = None;
     let mut db = None;
     let mut token_file = None;
@@ -1475,6 +1479,10 @@ fn print_overview(overview: &hypercoop::session_client::AdminOverview) {
 }
 
 fn run_admin(args: &[OsString]) -> ExitCode {
+    if let Err(message) = mcp::operator_gate(mcp::current_platform(), &["admin"]) {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     use hypercoop::session_client::{AdminSession, admin_dashboard_url, validate_name};
     let Some((action, mut rest)) = args.split_first() else {
         return usage_error();
@@ -1580,6 +1588,12 @@ fn run_admin(args: &[OsString]) -> ExitCode {
 }
 
 fn run_session(args: &[OsString]) -> ExitCode {
+    if args.first().is_some_and(|a| a == "create")
+        && let Err(message) = mcp::operator_gate(mcp::current_platform(), &["session", "create"])
+    {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     let Some((action, args)) = args.split_first() else {
         return usage_error();
     };
