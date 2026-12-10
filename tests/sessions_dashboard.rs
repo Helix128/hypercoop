@@ -338,12 +338,19 @@ fn event_stream_reports_versions_respects_caps_and_closes_on_revocation() {
     read_until(&mut stream, &mut seen, "event: version\ndata: ", 2);
     assert!(!seen.contains(member) && !seen.contains("T001"));
 
-    // Two streams per credential; the third is refused.
-    let mut second = open(address, "GET", events, &[&cookie(member)], "");
-    read_until(&mut second, &mut String::new(), "event: version", 1);
-    assert_eq!(raw(address, "GET", events, &[&cookie(member)], "").0, 503);
+    // Four streams per credential; a fifth closes the oldest instead of being refused,
+    // so reloading a tab never waits for its dead stream to time out.
+    let mut others: Vec<_> = (0..4)
+        .map(|_| open(address, "GET", events, &[&cookie(member)], ""))
+        .collect();
+    for other in &mut others {
+        read_until(other, &mut String::new(), "event: version", 1);
+    }
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest).unwrap();
+    let mut stream = others.remove(0);
 
-    // Open streams hand back their connection permits: with 4 streams and 30 idle sockets,
+    // Open streams hand back their connection permits: with 6 streams and 30 idle sockets,
     // a CLI request is still accepted before the idle sockets time out.
     let mut host_streams: Vec<_> = (0..2)
         .map(|_| open(address, "GET", events, &[&cookie(host)], ""))
@@ -371,8 +378,10 @@ fn event_stream_reports_versions_respects_caps_and_closes_on_revocation() {
         &json!({"member_id": setup.member["member_id"]}),
     );
     assert_eq!(revoke.0, 204);
-    let mut rest = Vec::new();
     stream.read_to_end(&mut rest).unwrap();
+    for mut other in others {
+        other.read_to_end(&mut rest).unwrap();
+    }
     // The host stream stays open and sees the revocation as a new version.
     read_until(
         &mut host_streams[0],

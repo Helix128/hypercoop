@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io;
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::AbortHandle;
 
 use crate::contracts::Hashes;
 use crate::session_store::{SessionPlan, SessionStore, StoreError};
@@ -37,13 +39,17 @@ const CONNECTION_DEADLINE: Duration = Duration::from_secs(20);
 const SSE_LIFETIME: Duration = Duration::from_secs(600);
 const SSE_HEARTBEAT: Duration = Duration::from_secs(15);
 const SSE_GLOBAL: usize = 16;
-const SSE_PER_CREDENTIAL: usize = 2;
+// A new stream past this count closes the credential's oldest one, so a reload never waits
+// for the dead tab's slot to time out.
+// ponytail: more open tabs than this per credential take turns reconnecting; raise it if that shows up.
+const SSE_PER_CREDENTIAL: usize = 4;
 const COOKIE_NAME: &str = "hc_dash";
 const COOKIE_ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/api/v1/dashboard";
 const CSP: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 type HttpResponse = Response<BoxBody<Bytes, Infallible>>;
 type ConnectionPermit = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
+type SseTask = (u64, AbortHandle);
 
 pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> io::Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
@@ -66,6 +72,7 @@ pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> i
         requests: Mutex::new(RequestWindow::new()),
         sse: Arc::new(Semaphore::new(SSE_GLOBAL)),
         sse_credentials: Mutex::new(HashMap::new()),
+        sse_ids: AtomicU64::new(0),
         events: broadcast::channel(64).0,
     });
     tokio::runtime::Builder::new_multi_thread()
@@ -128,7 +135,8 @@ struct ServerState {
     joins: Mutex<(Instant, u32)>,
     requests: Mutex<RequestWindow>,
     sse: Arc<Semaphore>,
-    sse_credentials: Mutex<HashMap<[u8; 32], usize>>,
+    sse_credentials: Mutex<HashMap<[u8; 32], VecDeque<SseTask>>>,
+    sse_ids: AtomicU64,
     events: broadcast::Sender<(String, u64)>,
 }
 
@@ -196,20 +204,30 @@ impl ServerState {
     }
 
     fn sse_slot(self: &Arc<Self>, token: &str) -> Result<SseSlot, HttpError> {
-        let busy = || HttpError::new(StatusCode::SERVICE_UNAVAILABLE, "too many event streams");
-        let global = self.sse.clone().try_acquire_owned().map_err(|_| busy())?;
-        let key: [u8; 32] = Sha256::digest(token).into();
-        let mut counts = self.sse_credentials.lock().map_err(|_| internal())?;
-        let count = counts.entry(key).or_default();
-        if *count >= SSE_PER_CREDENTIAL {
-            return Err(busy());
-        }
-        *count += 1;
+        let global = self.sse.clone().try_acquire_owned().map_err(|_| {
+            HttpError::new(StatusCode::SERVICE_UNAVAILABLE, "too many event streams")
+        })?;
         Ok(SseSlot {
             _global: global,
             state: self.clone(),
-            key,
+            key: Sha256::digest(token).into(),
+            id: self.sse_ids.fetch_add(1, Ordering::Relaxed),
         })
+    }
+
+    /// Tracks a running stream and closes the credential's oldest streams past the cap.
+    fn sse_track(&self, key: [u8; 32], id: u64, task: AbortHandle) {
+        let Ok(mut streams) = self.sse_credentials.lock() else {
+            return task.abort();
+        };
+        let streams = streams.entry(key).or_default();
+        streams.retain(|(_, task)| !task.is_finished());
+        streams.push_back((id, task));
+        while streams.len() > SSE_PER_CREDENTIAL {
+            if let Some((_, oldest)) = streams.pop_front() {
+                oldest.abort();
+            }
+        }
     }
 }
 
@@ -217,16 +235,17 @@ struct SseSlot {
     _global: OwnedSemaphorePermit,
     state: Arc<ServerState>,
     key: [u8; 32],
+    id: u64,
 }
 
 impl Drop for SseSlot {
     fn drop(&mut self) {
-        if let Ok(mut counts) = self.state.sse_credentials.lock()
-            && let Some(count) = counts.get_mut(&self.key)
+        if let Ok(mut streams) = self.state.sse_credentials.lock()
+            && let Some(list) = streams.get_mut(&self.key)
         {
-            *count -= 1;
-            if *count == 0 {
-                counts.remove(&self.key);
+            list.retain(|(id, _)| *id != self.id);
+            if list.is_empty() {
+                streams.remove(&self.key);
             }
         }
     }
@@ -573,8 +592,9 @@ async fn events(
     let slot = state.sse_slot(&token)?;
     permit.lock().map_err(|_| internal())?.take();
     extend.send_replace(true);
+    let (key, id, tracker) = (slot.key, slot.id, state.clone());
     let (mut sender, body) = Channel::<Bytes, Infallible>::new(4);
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let _slot = slot;
         let end = tokio::time::Instant::now() + SSE_LIFETIME;
         let mut beat = tokio::time::Instant::now() + SSE_HEARTBEAT;
@@ -610,6 +630,7 @@ async fn events(
             }
         }
     });
+    tracker.sse_track(key, id, task.abort_handle());
     let mut response = respond(
         StatusCode::OK,
         Some("text/event-stream"),
