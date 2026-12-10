@@ -1235,6 +1235,18 @@ fn select_ready_batch_adaptive(
     (ready, deferred)
 }
 
+/// Strips a `\\?\` prefix that is followed by a drive letter (`\\?\C:\...`).
+/// Other paths, including `\\?\UNC\...`, are returned unchanged.
+fn strip_verbatim_drive(path: &Path) -> PathBuf {
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Snapshot of paths reported by `git status` outside `.hypercoop/`.
 /// Returns `Ok(None)` when git is unavailable or `root` is not in a git repo.
 /// Ignored paths and commits are not covered.
@@ -1254,9 +1266,13 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
     if !status.status.success() {
         return Ok(None);
     }
-    let canon = root
+    let mut canon = root
         .canonicalize()
         .map_err(|err| format!("{}: {err}", root.display()))?;
+    if cfg!(windows) {
+        // Git reports `C:/...`, while canonicalize returns `\\?\C:\...`.
+        canon = strip_verbatim_drive(&canon);
+    }
     let own = canon.join(".hypercoop");
     let tasks_md = canon.join("docs/TASKS.md");
     let mut parts = status.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
@@ -1596,6 +1612,18 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn verbatim_drive_prefix_is_stripped_only_for_drive_paths() {
+        use std::path::Path;
+        let strip = |s: &str| super::strip_verbatim_drive(Path::new(s));
+        assert_eq!(strip(r"\\?\C:\Users\x"), Path::new(r"C:\Users\x"));
+        assert_eq!(strip(r"\\?\d:"), Path::new("d:"));
+        assert_eq!(strip(r"\\?\UNC\srv\share"), Path::new(r"\\?\UNC\srv\share"));
+        assert_eq!(strip(r"C:\Users\x"), Path::new(r"C:\Users\x"));
+        assert_eq!(strip("/home/x"), Path::new("/home/x"));
+        assert_eq!(strip(r"\\?\"), Path::new(r"\\?\"));
+    }
+
     #[test]
     fn checkbox_normalization_ignores_state_under_crlf_and_lf() {
         for eol in ["\n", "\r\n"] {
