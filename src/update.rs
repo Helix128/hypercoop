@@ -48,7 +48,13 @@ pub fn run(version: Option<&str>) -> Result<(), String> {
         .map_err(|e| format!("hypercoop update: {e}"))?;
     let windows = cfg!(windows);
     let mut command = if windows {
-        let mut c = Command::new("powershell.exe");
+        // Absolute path under SystemRoot: a bare name would search the exe's own
+        // (user-writable) directory first.
+        let root =
+            std::env::var_os("SystemRoot").ok_or("hypercoop update: SystemRoot is not set")?;
+        let mut c = Command::new(
+            std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
         c.args(["-NoProfile", "-NonInteractive", "-Command", "-"]);
         c
     } else {
