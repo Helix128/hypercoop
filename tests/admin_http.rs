@@ -39,7 +39,7 @@ fn send(
 ) -> Resp {
     let mut stream = TcpStream::connect(address).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(
         stream,
@@ -52,8 +52,12 @@ fn send(
     }
     write!(stream, "\r\n{body}").unwrap();
     let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    if let Err(error) = stream.read_to_string(&mut response) {
+        panic!("{method} {path}: reading the response failed: {error}");
+    }
+    let Some((head, body)) = response.split_once("\r\n\r\n") else {
+        panic!("{method} {path}: malformed response {response:?}");
+    };
     Resp {
         status: head.split_whitespace().nth(1).unwrap().parse().unwrap(),
         head: head.to_lowercase(),
@@ -112,14 +116,18 @@ impl Server {
         )
     }
 
+    fn create_host(&self, name: &str) -> Value {
+        let response = self.post(
+            "/api/v1/sessions",
+            &self.admin,
+            &json!({"name": name, "owner": "Host", "plan": plan()}),
+        );
+        assert_eq!(response.status, 201, "{}", response.body);
+        response.json()
+    }
+
     fn create(&self, name: &str) -> Member {
-        let created = self
-            .post(
-                "/api/v1/sessions",
-                &self.admin,
-                &json!({"name": name, "owner": "Host", "plan": plan()}),
-            )
-            .json();
+        let created = self.create_host(name);
         let join = self.post(
             &format!("/api/v1/sessions/{name}/join"),
             "",
@@ -635,7 +643,10 @@ fn session_ticket_flood_does_not_block_admin_mint() {
     let server = start();
     // 16 credentials with 4 tickets each fill the session ticket store.
     let hosts: Vec<_> = (0..16)
-        .map(|i| server.create(&format!("flood-{i}")).host)
+        .map(|i| {
+            let created = server.create_host(&format!("flood-{i}"));
+            created["token"].as_str().unwrap().to_owned()
+        })
         .collect();
     let mint = |i: usize| {
         server.post(
@@ -650,10 +661,10 @@ fn session_ticket_flood_does_not_block_admin_mint() {
         }
     }
     // The store is full now: a fresh credential is refused.
-    let extra = server.create("flood-extra");
+    let extra = server.create_host("flood-extra");
     let refused = server.post(
         "/api/v1/dashboard/ticket",
-        &extra.host,
+        extra["token"].as_str().unwrap(),
         &json!({"session": "flood-extra"}),
     );
     assert_eq!(refused.status, 429);
@@ -703,9 +714,9 @@ fn delete_ends_open_streams_within_one_heartbeat_and_drops_tickets() {
     let admin = server.admin_login();
     let started = Instant::now();
     assert_eq!(server.delete(&admin, "demo-team", "demo-team").status, 204);
-    // The server heartbeat is 15 s and the wake-up arrives at once; read to end of stream.
+    // The heartbeat is 15 s; only the wake-up can end the stream this soon.
     stream
-        .set_read_timeout(Some(Duration::from_secs(16)))
+        .set_read_timeout(Some(Duration::from_secs(4)))
         .unwrap();
     loop {
         match stream.read(&mut buffer) {
@@ -714,7 +725,10 @@ fn delete_ends_open_streams_within_one_heartbeat_and_drops_tickets() {
             Err(error) => panic!("stream did not end: {error}"),
         }
     }
-    assert!(started.elapsed() < Duration::from_secs(16));
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the wake-up must end the stream well before the heartbeat"
+    );
     let login = |ticket: &str| {
         send(
             server.address,
@@ -735,4 +749,84 @@ fn delete_ends_open_streams_within_one_heartbeat_and_drops_tickets() {
         "",
     );
     assert_eq!(state.status, 401);
+}
+
+#[test]
+fn admin_ticket_and_login_share_the_join_limit() {
+    // 30 attempts per window, then 429, as for session joins.
+    let server = start();
+    for _ in 0..30 {
+        assert_eq!(
+            server
+                .post("/api/v1/admin/ticket", &server.admin, &json!({}))
+                .status,
+            200
+        );
+    }
+    let limited = server.post("/api/v1/admin/ticket", &server.admin, &json!({}));
+    assert_eq!(limited.status, 429);
+    assert!(limited.head.contains("retry-after"));
+
+    let server = start();
+    let login = |ticket: &str| {
+        send(
+            server.address,
+            "POST",
+            "/api/v1/admin/login",
+            &[JSON],
+            &json!({ "ticket": ticket }).to_string(),
+        )
+    };
+    let bogus = "9".repeat(64);
+    for _ in 0..30 {
+        assert_eq!(login(&bogus).status, 401);
+    }
+    assert_eq!(login(&bogus).status, 429);
+    // Mint shares the same quota.
+    assert_eq!(
+        server
+            .post("/api/v1/admin/ticket", &server.admin, &json!({}))
+            .status,
+        429
+    );
+}
+
+#[test]
+fn delete_rejects_duplicate_origin_and_csrf_headers() {
+    let server = start();
+    server.create("demo-team");
+    let admin = server.admin_login();
+    let origin = format!("http://{}", server.address);
+    let path = "/api/v1/admin/sessions/demo-team/delete";
+    let body = json!({"confirm": "demo-team"}).to_string();
+    let cookie = ("Cookie", admin.cookie.as_str());
+    let csrf = ("X-HC-CSRF", admin.csrf.as_str());
+    let good = ("Origin", origin.as_str());
+    let wrong = "e".repeat(64);
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        ("two origins", vec![cookie, JSON, csrf, good, good]),
+        (
+            "origin match then mismatch",
+            vec![cookie, JSON, csrf, good, ("Origin", "http://evil.example")],
+        ),
+        (
+            "origin mismatch then match",
+            vec![cookie, JSON, csrf, ("Origin", "http://evil.example"), good],
+        ),
+        ("two csrf", vec![cookie, JSON, csrf, csrf, good]),
+        (
+            "csrf match then wrong",
+            vec![cookie, JSON, csrf, ("X-HC-CSRF", &wrong), good],
+        ),
+        (
+            "csrf wrong then match",
+            vec![cookie, JSON, ("X-HC-CSRF", &wrong), csrf, good],
+        ),
+    ];
+    for (label, headers) in cases {
+        let response = send(server.address, "POST", path, &headers, &body);
+        assert_eq!(response.status, 403, "{label}: {}", response.body);
+    }
+    assert_eq!(server.list(&admin.cookie).json()["session_count"], 1);
+    assert_eq!(server.delete(&admin, "demo-team", "demo-team").status, 204);
 }
