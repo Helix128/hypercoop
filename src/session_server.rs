@@ -353,6 +353,31 @@ struct Complete {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PlanCheck {
+    plan: SessionPlan,
+    release_claims: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanPush {
+    plan: SessionPlan,
+    release_claims: bool,
+    base_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    task: String,
+    claim: String,
+    subtasks_done: Option<Vec<u32>>,
+    percent: Option<u8>,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Revoke {
     member_id: String,
 }
@@ -396,6 +421,9 @@ enum Operation {
     Complete(String),
     Rotate(String),
     Revoke(String),
+    PlanCheck(String),
+    PlanPush(String),
+    Progress(String),
 }
 
 impl Operation {
@@ -415,6 +443,9 @@ impl Operation {
                 "complete" => Self::Complete((*name).into()),
                 "rotate-invitation" => Self::Rotate((*name).into()),
                 "revoke" => Self::Revoke((*name).into()),
+                "plan-check" => Self::PlanCheck((*name).into()),
+                "plan" => Self::PlanPush((*name).into()),
+                "progress" => Self::Progress((*name).into()),
                 _ => return Err(HttpError::new(StatusCode::NOT_FOUND, "unknown endpoint")),
             },
             _ => return Err(HttpError::new(StatusCode::NOT_FOUND, "unknown endpoint")),
@@ -471,6 +502,54 @@ impl Operation {
                     json(StatusCode::OK, &store.rotate_invitation(&name, token)?)?,
                     name,
                 )
+            }
+            Self::PlanCheck(name) => {
+                let request: PlanCheck = parse(body)?;
+                let diff = store.check_plan(&name, token, &request.plan, request.release_claims)?;
+                // Previews write nothing, so no event.
+                return Ok((json(StatusCode::OK, &diff)?, None));
+            }
+            Self::PlanPush(name) => {
+                let request: PlanPush = parse(body)?;
+                let diff = store.revise_plan(
+                    &name,
+                    token,
+                    &request.plan,
+                    request.release_claims,
+                    request.base_revision,
+                )?;
+                // The store accepts only base_revision == live, so the new revision is the next one.
+                let mut value = serde_json::to_value(&diff).map_err(|_| internal())?;
+                value["plan_revision"] = (request.base_revision + 1).into();
+                (json(StatusCode::OK, &value)?, name)
+            }
+            Self::Progress(name) => {
+                let request: Progress = parse(body)?;
+                store.report_progress(
+                    &name,
+                    token,
+                    &request.task,
+                    &request.claim,
+                    request.subtasks_done,
+                    request.percent,
+                    request.note,
+                )?;
+                let view = store.dashboard(&name, token)?;
+                let task = view
+                    .tasks
+                    .into_iter()
+                    .find(|task| task.id == request.task)
+                    .ok_or(StoreError::NotFound)?;
+                let value = serde_json::json!({
+                    "task": task.id,
+                    "subtasks": task.subtasks,
+                    "subtasks_done": task.subtasks_done,
+                    "progress_percent": task.progress_percent,
+                    "progress_kind": task.progress_kind,
+                    "progress_note": task.progress_note,
+                    "progress_updated_at": task.progress_updated_at,
+                });
+                (json(StatusCode::OK, &value)?, name)
             }
             Self::Revoke(name) => {
                 let request: Revoke = parse(body)?;
