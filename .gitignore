@@ -1,1 +1,5 @@
 /target/
+.impeccable/build/
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/questions/
