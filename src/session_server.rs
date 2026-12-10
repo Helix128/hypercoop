@@ -176,6 +176,8 @@ struct Join {
 #[serde(deny_unknown_fields)]
 struct Claim {
     task_id: String,
+    #[serde(default)]
+    client: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -265,7 +267,7 @@ impl Operation {
                 let request: Claim = parse(body)?;
                 json(
                     StatusCode::OK,
-                    &store.claim(&name, token, &request.task_id)?,
+                    &store.claim(&name, token, &request.task_id, request.client.as_deref())?,
                 )
             }
             Self::Release(name) => {
