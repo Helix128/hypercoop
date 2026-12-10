@@ -3,7 +3,12 @@ use std::{
     fs,
     io::{self, BufRead, Write},
     path::Path,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 use hypercoop::{
@@ -11,7 +16,7 @@ use hypercoop::{
     config::{self, DispatchPriority, WorkflowMode},
     contracts::{ApprovalState, Inspection, approval_state, inspect_project},
     dispatch::{self, ClientKind, DispatchOptions},
-    session_client::{self, SharedSession, normalize_client},
+    session_client::{self, SecretFile, SharedSession, normalize_client},
     specs::next_eligible_task,
     state::{self, HypercompactEvidenceRef, QaResult},
     usage::{self, UsageEntry},
@@ -35,27 +40,88 @@ const RECORD_USAGE: &str = "record_usage";
 const COMPLETE_TASK: &str = "complete_task";
 const RELEASE_TASK: &str = "release_task";
 
+/// How long a trust prompt may stay open before the tool call fails.
+const ELICIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Per-connection state passed to request handlers: the stdin line channel and stdout, so a
+/// tool call can ask the client a question and wait for the answer.
+struct Context {
+    input: Receiver<io::Result<Vec<u8>>>,
+    output: Box<dyn Write>,
+    /// The client negotiated a protocol and capability that allow form elicitation.
+    elicitation: bool,
+    deadline: Duration,
+    next_elicit: u64,
+}
+
+impl Context {
+    fn send(&mut self, message: &Value) -> io::Result<()> {
+        serde_json::to_writer(&mut self.output, message)?;
+        self.output.write_all(b"\n")?;
+        self.output.flush()
+    }
+}
+
 pub fn run() -> io::Result<()> {
-    let mut output = io::stdout().lock();
-    for line in io::stdin().lock().split(b'\n') {
+    let (sender, input) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::stdin().lock().split(b'\n') {
+            let failed = line.is_err();
+            if sender.send(line).is_err() || failed {
+                break;
+            }
+        }
+    });
+    let mut context = Context {
+        input,
+        output: Box::new(io::stdout()),
+        elicitation: false,
+        deadline: ELICIT_TIMEOUT,
+        next_elicit: 0,
+    };
+    while let Ok(line) = context.input.recv() {
         let response = match serde_json::from_slice(&line?) {
-            Ok(message) => respond(&message),
+            Ok(message) => respond_in(&mut context, &message),
             Err(_) => Some(rpc_error(&Value::Null, -32700, "Parse error")),
         };
         if let Some(response) = response {
-            serde_json::to_writer(&mut output, &response)?;
-            output.write_all(b"\n")?;
-            output.flush()?;
+            context.send(&response)?;
         }
     }
     Ok(())
+}
+
+/// A JSON-RPC response (to a request this server sent): `result` or `error`, no `method`.
+fn is_response(message: &Value) -> bool {
+    message.get("method").is_none()
+        && (message.get("result").is_some() || message.get("error").is_some())
 }
 
 fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+/// Handles one message with no client to ask; elicitation is unavailable.
+#[cfg(test)]
 fn respond(message: &Value) -> Option<Value> {
+    let (_, input) = mpsc::channel();
+    respond_in(
+        &mut Context {
+            input,
+            output: Box::new(io::sink()),
+            elicitation: false,
+            deadline: ELICIT_TIMEOUT,
+            next_elicit: 0,
+        },
+        message,
+    )
+}
+
+fn respond_in(context: &mut Context, message: &Value) -> Option<Value> {
+    // Stray responses are dropped silently, never answered.
+    if is_response(message) {
+        return None;
+    }
     let id = message.get("id");
     let Some(method) = message["method"].as_str().filter(|_| {
         message["jsonrpc"] == "2.0"
@@ -70,10 +136,12 @@ fn respond(message: &Value) -> Option<Value> {
         Err((-32602, Cow::Borrowed("Invalid params")))
     } else {
         match method {
-            "initialize" => initialize(params),
+            "initialize" => initialize(params).inspect(|result| {
+                context.elicitation = supports_elicitation(result, params);
+            }),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(list_tools()),
-            "tools/call" => call_tool(params),
+            "tools/call" => call_tool(context, params),
             _ => Err((-32601, Cow::Borrowed("Method not found"))),
         }
     };
@@ -82,6 +150,81 @@ fn respond(message: &Value) -> Option<Value> {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, message)) => rpc_error(id, code, &message),
     })
+}
+
+/// Form elicitation needs protocol 2025-06-18 or later and `capabilities.elicitation` that is
+/// empty (form by default) or declares `form`.
+fn supports_elicitation(result: &Value, params: &Value) -> bool {
+    let version = result["protocolVersion"].as_str().unwrap_or_default();
+    version >= "2025-06-18"
+        && params["capabilities"]["elicitation"]
+            .as_object()
+            .is_some_and(|modes| modes.is_empty() || modes.contains_key("form"))
+}
+
+/// Asks the human, through the client, to approve `origin`. Only an explicit accept returns
+/// true; decline, cancel, timeout, EOF, malformed or failed I/O, or no capability return false.
+/// While waiting, `ping` is answered and other requests get a busy error.
+fn elicit_trust(context: &mut Context, origin: &str) -> bool {
+    if !context.elicitation {
+        return false;
+    }
+    context.next_elicit += 1;
+    let id = format!("hc-elicit-{}", context.next_elicit);
+    let message = format!(
+        "Hypercoop asks to trust the server {origin}. Approving releases your secret file to that server and adds it to your trusted servers. Decline unless you started this and recognize the server."
+    );
+    let request = json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": {
+        "message": message,
+        "requestedSchema": {"type": "object", "properties": {}}
+    }});
+    if context.send(&request).is_err() {
+        return false;
+    }
+    let end = Instant::now() + context.deadline;
+    loop {
+        let line = match context
+            .input
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            Ok(Ok(line)) => line,
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = context.send(
+                    &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                    "params": {"requestId": id, "reason": "timed out"}}),
+                );
+                return false;
+            }
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return false,
+        };
+        let reply = match serde_json::from_slice::<Value>(&line) {
+            Err(_) => Some(rpc_error(&Value::Null, -32700, "Parse error")),
+            Ok(message) if is_response(&message) => {
+                if message["id"] == id.as_str() {
+                    return message["result"]["action"] == "accept";
+                }
+                None
+            }
+            Ok(message) => match (message["method"].as_str(), message.get("id")) {
+                (Some("ping"), Some(rid)) => {
+                    Some(json!({"jsonrpc": "2.0", "id": rid, "result": {}}))
+                }
+                (Some(_), Some(rid)) => Some(rpc_error(rid, -32600, "server busy")),
+                _ => None,
+            },
+        };
+        if let Some(reply) = reply
+            && context.send(&reply).is_err()
+        {
+            return false;
+        }
+    }
+}
+
+fn not_approved(origin: &str) -> Value {
+    tool_error(&format!(
+        "{origin} was not approved as a trusted server, so the secret file was not used; ask the human to run `hypercoop session trust {origin}`"
+    ))
 }
 
 type RpcError = (i32, Cow<'static, str>);
@@ -638,7 +781,7 @@ fn list_tools() -> Value {
         };
         result["tools"].as_array_mut().unwrap().push(json!({
             "name": name,
-            "description": format!("Create or join is done here only when a private secret file exists (secret_file, or the default {default} file in the hypercoop config directory); the secret is never returned. Otherwise return the interactive terminal command to {action} a shared session. Enter secrets only in the terminal or in a private file, never in chat."),
+            "description": format!("Create or join is done here only when a private secret file exists (secret_file, or the default {default} file in the hypercoop config directory); the secret is never returned. If the server is an HTTPS origin the human has not trusted yet, the human is asked to approve it through the client's own prompt; no argument can approve it. Otherwise return the interactive terminal command to {action} a shared session. Enter secrets only in the terminal or in a private file, never in chat."),
             "inputSchema": {"type": "object", "required": ["server", "name", "owner"],
                 "properties": {"server": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}, "secret_file": {"type": "string", "minLength": 1}}, "additionalProperties": false},
             "outputSchema": {"type": "object", "oneOf": [
@@ -652,7 +795,7 @@ fn list_tools() -> Value {
     result
 }
 
-fn call_tool(params: &Value) -> RpcResult {
+fn call_tool(context: &mut Context, params: &Value) -> RpcResult {
     let Some(name) = params["name"].as_str() else {
         return Err(rpc_invalid("A tool name is required"));
     };
@@ -704,8 +847,20 @@ fn call_tool(params: &Value) -> RpcResult {
                 }),
             };
             if let Some(path) = path {
-                match session_client::load_secret_file(server, &path) {
-                    Ok(Some(secret)) => {
+                let mut loaded = session_client::check_secret_file(server, &path);
+                if let Ok(SecretFile::NeedsTrust(origin)) = &loaded {
+                    let origin = origin.clone();
+                    if !elicit_trust(context, &origin) {
+                        return Ok(not_approved(&origin));
+                    }
+                    if session_client::trust_server(&origin).is_err() {
+                        return Ok(not_approved(&origin));
+                    }
+                    loaded = session_client::check_secret_file(server, &path);
+                }
+                match loaded {
+                    Ok(SecretFile::NeedsTrust(origin)) => return Ok(not_approved(&origin)),
+                    Ok(SecretFile::Ready(secret)) => {
                         return Ok(
                             match session_in_process(action, server, session_name, owner, &secret) {
                                 Ok(data) => tool_success(data),
@@ -713,10 +868,10 @@ fn call_tool(params: &Value) -> RpcResult {
                             },
                         );
                     }
-                    Ok(None) if explicit => {
+                    Ok(SecretFile::Missing) if explicit => {
                         return Ok(tool_error("the secret file does not exist"));
                     }
-                    Ok(None) => {}
+                    Ok(SecretFile::Missing) => {}
                     Err(error) => return Ok(tool_error(&error.to_string())),
                 }
             }
@@ -1589,5 +1744,151 @@ mod tests {
             json!({"root": root, "task_id": "T001", "test_cmd": "   "}),
         );
         assert_eq!(bad_test_cmd["error"]["code"], -32602);
+    }
+
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Sink {
+        fn lines(&self) -> Vec<Value> {
+            self.0
+                .lock()
+                .unwrap()
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+                .map(|l| serde_json::from_slice(l).unwrap())
+                .collect()
+        }
+    }
+
+    /// Runs one trust prompt with `replies` queued on stdin (EOF after them unless `open`).
+    fn prompt(replies: &[Value], raw: &[&str], open: bool) -> (bool, Vec<Value>, Context) {
+        let (sender, input) = mpsc::channel();
+        for reply in replies {
+            sender.send(Ok(reply.to_string().into_bytes())).unwrap();
+        }
+        for line in raw {
+            sender.send(Ok(line.as_bytes().to_vec())).unwrap();
+        }
+        let sink = Sink::default();
+        let mut context = Context {
+            input,
+            output: Box::new(sink.clone()),
+            elicitation: true,
+            deadline: Duration::from_millis(100),
+            next_elicit: 0,
+        };
+        let keep = open.then_some(sender);
+        let approved = elicit_trust(&mut context, "https://sessions.example");
+        drop(keep);
+        (approved, sink.lines(), context)
+    }
+
+    fn answer(action: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": "hc-elicit-1", "result": {"action": action, "content": {"approve": false}}})
+    }
+
+    #[test]
+    fn trust_prompt_is_fixed_and_only_accept_approves() {
+        let (approved, out, _) = prompt(&[answer("accept")], &[], false);
+        assert!(approved, "accept with extra content approves");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], "hc-elicit-1");
+        assert_eq!(out[0]["method"], "elicitation/create");
+        assert_eq!(
+            out[0]["params"]["requestedSchema"],
+            json!({"type": "object", "properties": {}})
+        );
+        let message = out[0]["params"]["message"].as_str().unwrap();
+        assert!(message.contains("https://sessions.example") && message.is_ascii());
+        for action in ["decline", "cancel", "other"] {
+            assert!(!prompt(&[answer(action)], &[], false).0, "{action}");
+        }
+        let error =
+            json!({"jsonrpc": "2.0", "id": "hc-elicit-1", "error": {"code": -1, "message": "no"}});
+        assert!(!prompt(&[error], &[], false).0);
+        // EOF while waiting.
+        assert!(!prompt(&[], &[], false).0);
+        // No capability: nothing is sent.
+        let (_, input) = mpsc::channel();
+        let sink = Sink::default();
+        let mut context = Context {
+            input,
+            output: Box::new(sink.clone()),
+            elicitation: false,
+            deadline: Duration::from_millis(100),
+            next_elicit: 0,
+        };
+        assert!(!elicit_trust(&mut context, "https://sessions.example"));
+        assert!(sink.lines().is_empty());
+    }
+
+    #[test]
+    fn trust_prompt_times_out_and_drops_the_late_response() {
+        let (approved, out, mut context) = prompt(&[], &[], true);
+        assert!(!approved);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1]["method"], "notifications/cancelled");
+        assert_eq!(out[1]["params"]["requestId"], "hc-elicit-1");
+        assert!(out[1].get("id").is_none());
+        // The late answer reaches the main loop and is dropped without a reply.
+        assert_eq!(respond_in(&mut context, &answer("accept")), None);
+    }
+
+    #[test]
+    fn trust_prompt_answers_ping_and_refuses_other_requests() {
+        let replies = [
+            json!({"jsonrpc": "2.0", "id": "hc-elicit-9", "result": {"action": "accept"}}),
+            json!({"jsonrpc": "2.0", "id": 7, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "method": "notifications/progress"}),
+        ];
+        let (sender, input) = mpsc::channel();
+        for reply in &replies {
+            sender.send(Ok(reply.to_string().into_bytes())).unwrap();
+        }
+        sender.send(Ok(b"{not json".to_vec())).unwrap();
+        sender
+            .send(Ok(answer("decline").to_string().into_bytes()))
+            .unwrap();
+        let sink = Sink::default();
+        let mut context = Context {
+            input,
+            output: Box::new(sink.clone()),
+            elicitation: true,
+            deadline: Duration::from_secs(5),
+            next_elicit: 0,
+        };
+        assert!(!elicit_trust(&mut context, "https://sessions.example"));
+        let out = sink.lines();
+        assert_eq!(out.len(), 4, "{out:?}");
+        assert_eq!(out[1], json!({"jsonrpc": "2.0", "id": 7, "result": {}}));
+        assert_eq!(out[2]["id"], 8);
+        assert_eq!(out[2]["error"]["code"], -32600);
+        assert_eq!(out[3]["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn elicitation_needs_a_recent_protocol_and_form_capability() {
+        let check = |version: &str, caps: Value| {
+            let params = json!({"protocolVersion": version, "capabilities": caps});
+            supports_elicitation(&initialize(&params).unwrap(), &params)
+        };
+        assert!(check("2025-06-18", json!({"elicitation": {}})));
+        assert!(check(
+            "2025-11-25",
+            json!({"elicitation": {"form": {}, "url": {}}})
+        ));
+        assert!(!check("2025-03-26", json!({"elicitation": {}})));
+        assert!(!check("2025-11-25", json!({"elicitation": {"url": {}}})));
+        assert!(!check("2025-11-25", json!({})));
     }
 }
