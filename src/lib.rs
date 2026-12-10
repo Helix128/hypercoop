@@ -3,6 +3,7 @@ pub mod blueprints;
 pub mod config;
 pub mod contracts;
 pub mod dispatch;
+pub mod session_server;
 pub mod session_store;
 pub mod specs;
 pub mod state;
