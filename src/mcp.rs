@@ -11,7 +11,7 @@ use hypercoop::{
     config::{self, DispatchPriority, WorkflowMode},
     contracts::{ApprovalState, Inspection, approval_state, inspect_project},
     dispatch::{self, ClientKind, DispatchOptions},
-    session_client::{SharedSession, normalize_client},
+    session_client::{self, SharedSession, normalize_client},
     specs::next_eligible_task,
     state::{self, HypercompactEvidenceRef, QaResult},
     usage::{self, UsageEntry},
@@ -631,13 +631,22 @@ fn list_tools() -> Value {
         }
     }
     for (name, action) in [("session_create", "create"), ("session_join", "join")] {
+        let default = if action == "create" {
+            "admin-token"
+        } else {
+            "invitation"
+        };
         result["tools"].as_array_mut().unwrap().push(json!({
             "name": name,
-            "description": format!("Return the interactive terminal command to {action} a shared session. Enter secrets only in the terminal."),
+            "description": format!("Create or join is done here only when a private secret file exists (secret_file, or the default {default} file in the hypercoop config directory); the secret is never returned. Otherwise return the interactive terminal command to {action} a shared session. Enter secrets only in the terminal or in a private file, never in chat."),
             "inputSchema": {"type": "object", "required": ["server", "name", "owner"],
-                "properties": {"server": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}}, "additionalProperties": false},
-            "outputSchema": {"type": "object", "required": ["argv"], "properties": {"argv": {"type": "array", "items": {"type": "string"}}}},
-            "annotations": {"readOnlyHint": true}
+                "properties": {"server": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}, "secret_file": {"type": "string", "minLength": 1}}, "additionalProperties": false},
+            "outputSchema": {"type": "object", "oneOf": [
+                {"type": "object", "required": ["argv"], "properties": {"argv": {"type": "array", "items": {"type": "string"}}}},
+                {"type": "object", "required": ["session", "dashboard_opened"], "properties": {
+                    "session": {"type": "string"}, "dashboard_opened": {"type": "boolean"}, "invitation_file": {"type": "string"}}}
+            ]},
+            "annotations": {"readOnlyHint": false}
         }));
     }
     result
@@ -656,7 +665,12 @@ fn call_tool(params: &Value) -> RpcResult {
 
     match name {
         "session_create" | "session_join" => {
-            reject_unknown_keys(args, &["server", "name", "owner"])?;
+            reject_unknown_keys(args, &["server", "name", "owner", "secret_file"])?;
+            let secret_file = optional_non_empty_str(
+                args,
+                "secret_file",
+                "secret_file must be a non-empty path",
+            )?;
             let server = required_non_empty_str(args, "server", "server is required")?;
             let session_name = required_non_empty_str(args, "name", "name is required")?;
             let owner = required_non_empty_str(args, "owner", "owner is required")?;
@@ -680,6 +694,32 @@ fn call_tool(params: &Value) -> RpcResult {
             } else {
                 "join"
             };
+            let explicit = secret_file.is_some();
+            let path = match secret_file {
+                Some(path) => Some(std::path::PathBuf::from(path)),
+                None => session_client::default_secret_path(if action == "create" {
+                    "admin-token"
+                } else {
+                    "invitation"
+                }),
+            };
+            if let Some(path) = path {
+                match session_client::load_secret_file(server, &path) {
+                    Ok(Some(secret)) => {
+                        return Ok(
+                            match session_in_process(action, server, session_name, owner, &secret) {
+                                Ok(data) => tool_success(data),
+                                Err(error) => tool_error(&error.to_string()),
+                            },
+                        );
+                    }
+                    Ok(None) if explicit => {
+                        return Ok(tool_error("the secret file does not exist"));
+                    }
+                    Ok(None) => {}
+                    Err(error) => return Ok(tool_error(&error.to_string())),
+                }
+            }
             Ok(tool_success(
                 json!({"argv": ["hypercoop", "session", action, "--server", server, "--name", session_name, "--owner", owner]}),
             ))
@@ -1092,6 +1132,30 @@ fn inspect_and_log(root: &Path) -> Inspection {
     inspection
 }
 
+/// Creates or joins in-process, then opens the dashboard. The result holds no secret, key, or
+/// ticket; an invitation is only referenced by the path of its private file.
+fn session_in_process(
+    action: &str,
+    server: &str,
+    name: &str,
+    owner: &str,
+    secret: &str,
+) -> Result<Value, session_client::ClientError> {
+    let root = std::path::Path::new(".");
+    let mut data = json!({"session": name});
+    if action == "create" {
+        let invitation = SharedSession::create(root, server, name, owner, secret)?;
+        let file = session_client::write_invitation(server, name, &invitation)?;
+        data["invitation_file"] = json!(file.display().to_string());
+    } else {
+        SharedSession::join(root, server, name, owner, secret)?;
+    }
+    data["dashboard_opened"] = json!(
+        SharedSession::dashboard_url(root).is_ok_and(|url| session_client::open_browser(&url))
+    );
+    Ok(data)
+}
+
 fn tool_success(data: Value) -> Value {
     json!({
         "content": [{"type": "text", "text": data.to_string()}],
@@ -1249,8 +1313,8 @@ mod tests {
             (EVALUATE_AB, false),
             (GET_QA_PACKET, true),
             (RECORD_USAGE, false),
-            ("session_create", true),
-            ("session_join", true),
+            ("session_create", false),
+            ("session_join", false),
         ];
         for (name, read_only) in expected {
             let tool = tools

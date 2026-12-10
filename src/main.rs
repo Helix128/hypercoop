@@ -20,7 +20,7 @@ use hypercoop::{
     ab_eval::{self, AbEvalRequest},
     config::{self, DispatchPriority, WorkflowMode},
     dispatch::{self, ClientKind, DispatchOptions},
-    session_client::{SharedSession, open_browser},
+    session_client::{SharedSession, open_or_print},
     state::{self, QaResult},
     usage::{self, UsageEntry},
 };
@@ -44,7 +44,8 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop complete <TASK_ID> [--no-merge] [--skip-qa] [--test-cmd <CMD>] [--json]
      hypercoop release <TASK_ID> [--force] [--json]
      hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <path>
-     hypercoop session create|join --server <origin> --name <name> --owner <owner> [--no-browser]
+     hypercoop session create|join --server <origin> --name <name> --owner <owner> [--secret-file <path>] [--no-browser]
+     hypercoop session trust <origin>
      hypercoop session leave|rotate|dashboard
      hypercoop session revoke <MEMBER_ID>
      hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref> --qa-passed
@@ -1377,9 +1378,13 @@ fn dashboard_text(server: &str, name: &str, token: &str) -> String {
     )
 }
 
-/// Parses `--server`, `--name`, `--owner`, and the boolean `--no-browser`, each at most once.
-fn parse_join_args(mut args: &[OsString]) -> Option<(&str, &str, &str, bool)> {
-    let (mut server, mut name, mut owner, mut no_browser) = (None, None, None, false);
+type JoinArgs<'a> = (&'a str, &'a str, &'a str, bool, Option<&'a str>);
+
+/// Parses `--server`, `--name`, `--owner`, `--secret-file`, and the boolean `--no-browser`,
+/// each at most once.
+fn parse_join_args(mut args: &[OsString]) -> Option<JoinArgs<'_>> {
+    let (mut server, mut name, mut owner, mut no_browser, mut file) =
+        (None, None, None, false, None);
     while let Some((flag, rest)) = args.split_first() {
         if flag.to_str() == Some("--no-browser") && !no_browser {
             no_browser = true;
@@ -1392,11 +1397,12 @@ fn parse_join_args(mut args: &[OsString]) -> Option<(&str, &str, &str, bool)> {
             Some("--server") if server.is_none() => server = Some(value),
             Some("--name") if name.is_none() => name = Some(value),
             Some("--owner") if owner.is_none() => owner = Some(value),
+            Some("--secret-file") if file.is_none() => file = Some(value),
             _ => return None,
         }
         args = tail;
     }
-    Some((server?, name?, owner?, no_browser))
+    Some((server?, name?, owner?, no_browser, file))
 }
 
 fn run_session(args: &[OsString]) -> ExitCode {
@@ -1432,41 +1438,69 @@ fn run_session(args: &[OsString]) -> ExitCode {
             Err(error) => shared_error(error),
         };
     }
+    if action == "trust" {
+        let [origin] = args else {
+            return usage_error();
+        };
+        let Some(origin) = origin.to_str() else {
+            return usage_error();
+        };
+        return match hypercoop::session_client::trust_server(origin) {
+            Ok(origin) => {
+                println!("trusted {origin}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => shared_error(error),
+        };
+    }
     if matches!(action, "create" | "join") {
-        let Some((server, name, owner, no_browser)) = parse_join_args(args) else {
+        let Some((server, name, owner, no_browser, secret_file)) = parse_join_args(args) else {
             return usage_error();
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut tty = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
-                .open("/dev/tty")?;
-            let secret = read_secret(
-                &mut tty,
-                if action == "create" {
-                    "Admin token: "
-                } else {
-                    "Invitation key: "
-                },
-            )?;
+                .open("/dev/tty")
+                .ok();
+            let secret = match secret_file {
+                Some(path) => hypercoop::session_client::load_secret_file(server, Path::new(path))?
+                    .ok_or("the secret file does not exist")?,
+                None => read_secret(
+                    tty.as_mut()
+                        .ok_or("no terminal available; use --secret-file")?,
+                    if action == "create" {
+                        "Admin token: "
+                    } else {
+                        "Invitation key: "
+                    },
+                )?,
+            };
             if action == "create" {
                 let invitation =
                     SharedSession::create(Path::new("."), server, name, owner, &secret)?;
-                writeln!(
-                    tty,
-                    "Invitation (expires {}):\nserver: {}\nname: {}\nkey: {}",
-                    invitation.expires_at, server, name, invitation.key
-                )?;
+                if let Some(tty) = tty.as_mut() {
+                    writeln!(
+                        tty,
+                        "Invitation (expires {}):\nserver: {}\nname: {}\nkey: {}",
+                        invitation.expires_at, server, name, invitation.key
+                    )?;
+                } else {
+                    let path =
+                        hypercoop::session_client::write_invitation(server, name, &invitation)?;
+                    println!("Invitation saved to {}", path.display());
+                }
             } else {
                 SharedSession::join(Path::new("."), server, name, owner, &secret)?;
-                writeln!(tty, "Joined session {name}")?;
+                match tty.as_mut() {
+                    Some(tty) => writeln!(tty, "Joined session {name}")?,
+                    None => println!("Joined session {name}"),
+                }
             }
             if !no_browser {
                 // A failed sign-in step never fails a command that already succeeded.
-                if let Ok(url) = SharedSession::dashboard_url(Path::new("."))
-                    && !open_browser(&url)
-                {
-                    let _ = writeln!(tty, "Open the dashboard: {url}");
+                if let Ok(url) = SharedSession::dashboard_url(Path::new(".")) {
+                    open_or_print(&url);
                 }
             }
             Ok(())
@@ -1618,13 +1652,21 @@ mod tests {
     fn join_args_accept_no_browser_once_in_any_position() {
         let base = ["--server", "http://x", "--name", "n", "--owner", "o"];
         let plain = args(&base);
-        assert_eq!(parse_join_args(&plain), Some(("http://x", "n", "o", false)));
+        assert_eq!(
+            parse_join_args(&plain),
+            Some(("http://x", "n", "o", false, None))
+        );
         let mut front = vec!["--no-browser"];
         front.extend(base);
         assert_eq!(
             parse_join_args(&args(&front)),
-            Some(("http://x", "n", "o", true))
+            Some(("http://x", "n", "o", true, None))
         );
+        let mut file = base.to_vec();
+        file.extend(["--secret-file", "/p"]);
+        assert_eq!(parse_join_args(&args(&file)).unwrap().4, Some("/p"));
+        file.extend(["--secret-file", "/q"]);
+        assert_eq!(parse_join_args(&args(&file)), None);
         let mut back = base.to_vec();
         back.push("--no-browser");
         assert_eq!(parse_join_args(&args(&back)).map(|a| a.3), Some(true));

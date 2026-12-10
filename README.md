@@ -103,13 +103,15 @@ Each client gets its own files. `hypercoop setup` leaves existing Hypercompact c
 
 `hypercoop serve` runs an HTTP server with a live, read-only dashboard. Run it locally to follow your own work in the browser: the task graph and its critical path, what needs you, and what is ready next. Or host it for a team so independent clones share task reservations over HTTPS, while Git integration stays local:
 
+Ask your agent to create or join a session. The `session_create` and `session_join` tools do it for you and never see a secret, as long as you have done the one-time setup: put the admin token in `<config>/hypercoop/admin-token` (mode 600), run `hypercoop session trust <your-server>` once, or, to join, save the invitation key you received to `<config>/hypercoop/invitation` (mode 600). Loopback servers are always trusted. Without a secret file the agent hands you a command to run, and you type the secret at its hidden prompt. The trusted-servers list protects against prompt injection through tool calls, not against an agent that can write files: such an agent can edit `trusted-servers`, so only give file-write access to an agent you trust. The CLI accepts `--secret-file <path>` too.
+
+From the CLI:
+
 ```sh
 hypercoop serve --admin-token-file /path/to/admin-token      # listens on 127.0.0.1:8787
 hypercoop session create --server http://127.0.0.1:8787 --name my-project --owner Me
 hypercoop session dashboard                                  # prints the address and your sign-in
 ```
-
-You can drive serving, joining, and the task loop from your agent chat. The agent starts the server and fetches the create or join command; you run that command in a terminal and enter secrets at its hidden prompt.
 
 After `session create` or `session join`, the CLI opens the dashboard in your browser already signed in through a single-use, 60-second ticket; pass `--no-browser` to skip it.
 

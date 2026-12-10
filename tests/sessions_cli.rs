@@ -196,12 +196,12 @@ fn secret_commands_reject_arguments_and_require_terminal() {
             "--owner",
             "me",
             "--key",
-            "secret",
+            "s3cretvalue",
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("secret"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("s3cretvalue"));
     #[cfg(unix)]
     {
         let output = Command::new("setsid")
@@ -268,4 +268,380 @@ for _ in range(10):
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(unix)]
+mod secret_files {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
+
+    const ORIGIN: &str = "git@github.com:team/project.git";
+
+    struct World {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        config: PathBuf,
+        server: String,
+        admin: String,
+    }
+
+    fn private_file(path: &Path, content: &str) {
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        repo(&root, ORIGIN);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let store = SessionStore::open(&dir.path().join("db.sqlite")).unwrap();
+        let admin = "d".repeat(64);
+        let admin_server = admin.clone();
+        thread::spawn(move || session_server::serve(listener, store, &admin_server).unwrap());
+        World {
+            config: dir.path().join("config"),
+            root,
+            server,
+            admin,
+            _dir: dir,
+        }
+    }
+
+    impl World {
+        fn hypercoop(&self, root: &Path, args: &[&str]) -> std::process::Output {
+            // setsid drops the controlling terminal so the no-terminal paths are exercised.
+            Command::new("setsid")
+                .arg(env!("CARGO_BIN_EXE_hypercoop"))
+                .current_dir(root)
+                .env("XDG_CONFIG_HOME", &self.config)
+                .env("HYPERCOOP_BROWSER", "/bin/false")
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+        }
+
+        fn join_with(&self, server: &str, file: &Path) -> std::process::Output {
+            self.hypercoop(
+                &self.root,
+                &[
+                    "session",
+                    "join",
+                    "--server",
+                    server,
+                    "--name",
+                    "demo-team",
+                    "--owner",
+                    "Peer",
+                    "--secret-file",
+                    file.to_str().unwrap(),
+                ],
+            )
+        }
+    }
+
+    fn refused(output: &std::process::Output, secret: &str) -> String {
+        assert!(!output.status.success());
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!text.contains(secret), "secret echoed: {text}");
+        text
+    }
+
+    #[test]
+    fn secret_file_checks_refuse_unsafe_files_without_echoing_content() {
+        let w = world();
+        let key = "a".repeat(64);
+        let file = w.config.join("secret");
+        let bad = |content: &str| {
+            private_file(&file, content);
+            w.join_with(&w.server, &file)
+        };
+        // Wrong mode.
+        private_file(&file, &key);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        refused(&w.join_with(&w.server, &file), &key);
+        // Oversize, even if it starts with a valid key.
+        refused(&bad(&format!("{key}{}", " ".repeat(5000))), &key);
+        // Bad format: wrong length, uppercase, extra line.
+        refused(&bad("not-a-key-but-secretish"), "secretish");
+        refused(&bad(&key.to_uppercase()), &key.to_uppercase());
+        refused(&bad(&format!("{key}\nsecond")), "second");
+        // Symlink to a perfectly valid file.
+        let target = w.config.join("target");
+        private_file(&target, &key);
+        let link = w.config.join("link");
+        symlink(&target, &link).unwrap();
+        refused(&w.join_with(&w.server, &link), &key);
+        // Directory and missing file.
+        refused(&w.join_with(&w.server, &w.config), &key);
+        let missing = refused(&w.join_with(&w.server, &w.config.join("absent")), &key);
+        assert!(missing.contains("does not exist"));
+        // Nothing was linked by any refusal.
+        assert!(!w.config.join("hypercoop/sessions").exists());
+    }
+
+    #[test]
+    fn secret_file_is_never_sent_to_untrusted_or_insecure_origins() {
+        let w = world();
+        let key = "b".repeat(64);
+        let file = w.config.join("secret");
+        private_file(&file, &key);
+        let untrusted = refused(&w.join_with("https://sessions.example", &file), &key);
+        assert!(untrusted.contains("hypercoop session trust https://sessions.example"));
+        refused(&w.join_with("http://sessions.example", &file), &key);
+        refused(&w.join_with("http://127.0.0.2:1", &file), &key);
+        // A trusted file with a bad line rejects the whole file; so does a loose mode.
+        let trusted = w.config.join("hypercoop/trusted-servers");
+        private_file(
+            &trusted,
+            "# note\n\nhttps://sessions.example\nhttp://nope.example\n",
+        );
+        let text = refused(&w.join_with("https://sessions.example", &file), &key);
+        assert!(text.contains("malformed"));
+        private_file(&trusted, "https://sessions.example\n");
+        fs::set_permissions(&trusted, fs::Permissions::from_mode(0o644)).unwrap();
+        refused(&w.join_with("https://sessions.example", &file), &key);
+        // Trusting is normalized and idempotent; the origin then passes the allowlist and
+        // fails only on the network.
+        fs::remove_file(&trusted).unwrap();
+        for _ in 0..2 {
+            let out = w.hypercoop(
+                &w.root,
+                &["session", "trust", "HTTPS://Sessions.Example:443/"],
+            );
+            assert!(out.status.success());
+        }
+        assert_eq!(
+            fs::read_to_string(&trusted).unwrap(),
+            "https://sessions.example\n"
+        );
+        assert_eq!(
+            fs::metadata(&trusted).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let reach = refused(&w.join_with("https://sessions.example", &file), &key);
+        assert!(!reach.contains("not a trusted server"), "{reach}");
+        // Only https origins can be trusted.
+        assert!(
+            !w.hypercoop(&w.root, &["session", "trust", "http://sessions.example"])
+                .status
+                .success()
+        );
+    }
+
+    #[test]
+    fn requests_carrying_a_file_secret_do_not_follow_redirects() {
+        let w = world();
+        let key = "c".repeat(64);
+        let file = w.config.join("secret");
+        private_file(&file, &key);
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let location = format!("http://{}/stolen", target.local_addr().unwrap());
+        let redirector = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", redirector.local_addr().unwrap());
+        thread::spawn(move || {
+            while let Ok((mut stream, _)) = redirector.accept() {
+                let mut buffer = [0; 4096];
+                let _ = stream.read(&mut buffer);
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                );
+            }
+        });
+        let text = refused(&w.join_with(&origin, &file), &key);
+        assert!(text.contains("redirected"), "{text}");
+        assert!(target.accept().is_err(), "redirect target was contacted");
+    }
+
+    #[test]
+    fn create_with_secret_file_writes_private_invitation_and_never_prints_it() {
+        let w = world();
+        let file = w.config.join("hypercoop/admin-token");
+        private_file(&file, &format!("{}\n", w.admin));
+        let hypercoop = w.config.join("hypercoop");
+        fs::set_permissions(&hypercoop, fs::Permissions::from_mode(0o700)).unwrap();
+        // A planted symlink must be replaced, not followed.
+        let victim = w.config.join("victim");
+        fs::write(&victim, "keep").unwrap();
+        symlink(&victim, hypercoop.join("last-invitation")).unwrap();
+        let log = w.config.join("browser.log");
+        let launcher = w.config.join("launcher.sh");
+        private_file(
+            &launcher,
+            &format!("#!/bin/sh\necho \"$1\" >> {}\nexit 0\n", log.display()),
+        );
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new("setsid")
+            .arg(env!("CARGO_BIN_EXE_hypercoop"))
+            .current_dir(&w.root)
+            .env("XDG_CONFIG_HOME", &w.config)
+            .env("HYPERCOOP_BROWSER", &launcher)
+            .args([
+                "session",
+                "create",
+                "--server",
+                &w.server,
+                "--name",
+                PROJECT,
+                "--owner",
+                "Host",
+                "--secret-file",
+                file.to_str().unwrap(),
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let path = hypercoop.join("last-invitation");
+        assert!(stdout.contains(path.to_str().unwrap()));
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let invitation = fs::read_to_string(&path).unwrap();
+        let key = invitation
+            .lines()
+            .find_map(|l| l.strip_prefix("key: "))
+            .unwrap()
+            .to_owned();
+        for line in ["server: ", "name: ", "expires: "] {
+            assert!(invitation.contains(line));
+        }
+        assert!(!stdout.contains(&key) && !stdout.contains(&w.admin));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&key));
+        assert!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .contains(&format!("{}/#ticket=", w.server))
+        );
+        // The peer joins with the key saved as a private file.
+        let peer = w.config.join("peer");
+        repo(&peer, ORIGIN);
+        let key_file = w.config.join("invitation");
+        private_file(&key_file, &key);
+        let out = w.hypercoop(
+            &peer,
+            &[
+                "session",
+                "join",
+                "--server",
+                &w.server,
+                "--name",
+                PROJECT,
+                "--owner",
+                "Peer",
+                "--secret-file",
+                key_file.to_str().unwrap(),
+            ],
+        );
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn fake(dir: &Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn create_with(w: &World, env: &[(&str, &std::ffi::OsStr)]) -> std::process::Output {
+        let file = w.config.join("admin");
+        private_file(&file, &w.admin);
+        let mut command = Command::new("setsid");
+        command
+            .arg(env!("CARGO_BIN_EXE_hypercoop"))
+            .current_dir(&w.root)
+            .env("XDG_CONFIG_HOME", &w.config)
+            .args([
+                "session", "create", "--server", &w.server, "--name", PROJECT,
+            ])
+            .args(["--owner", "Host", "--secret-file", file.to_str().unwrap()])
+            .stdin(std::process::Stdio::null());
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        command.output().unwrap()
+    }
+
+    #[test]
+    fn browser_launchers_fall_through_in_order_and_the_link_is_the_last_resort() {
+        let w = world();
+        let bin = w.config.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = w.config.join("order.log");
+        for name in ["wslview", "explorer.exe"] {
+            fake(
+                &bin,
+                name,
+                &format!("echo {name} >> {}\nexit 3", log.display()),
+            );
+        }
+        fake(
+            &bin,
+            "xdg-open",
+            &format!("echo xdg-open >> {}\nexit 0", log.display()),
+        );
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = create_with(&w, &[("PATH", path.as_ref())]);
+        assert!(out.status.success(), "{out:?}");
+        let order = fs::read_to_string(&log).unwrap();
+        let lines: Vec<_> = order.lines().collect();
+        assert_eq!(lines.first(), Some(&"wslview"));
+        assert_eq!(lines.last(), Some(&"xdg-open"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("#ticket="));
+
+        // Every launcher failing (HYPERCOOP_BROWSER alone) still succeeds and prints the link
+        // to standard error because setsid left no terminal.
+        let w = world();
+        let out = create_with(&w, &[("HYPERCOOP_BROWSER", "/bin/false".as_ref())]);
+        assert!(out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!("{}/#ticket=", w.server)),
+            "{stderr}"
+        );
+
+        // A missing launcher program falls back the same way.
+        let w = world();
+        let out = create_with(
+            &w,
+            &[("HYPERCOOP_BROWSER", "/nonexistent/launcher".as_ref())],
+        );
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("#ticket="));
+    }
+
+    #[test]
+    fn launcher_that_keeps_running_or_exits_one_as_explorer_counts_as_success() {
+        let w = world();
+        let bin = w.config.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fake(&bin, "explorer.exe", "exit 1");
+        fake(&bin, "slow", "exec sleep 6");
+        let out = create_with(
+            &w,
+            &[("HYPERCOOP_BROWSER", bin.join("explorer.exe").as_os_str())],
+        );
+        assert!(out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("#ticket="));
+        let w = world();
+        let start = std::time::Instant::now();
+        let out = create_with(&w, &[("HYPERCOOP_BROWSER", bin.join("slow").as_os_str())]);
+        assert!(out.status.success());
+        assert!(start.elapsed() < std::time::Duration::from_secs(6));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("#ticket="));
+    }
 }
