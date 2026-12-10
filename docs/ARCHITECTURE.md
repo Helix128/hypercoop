@@ -2,7 +2,7 @@
 
 ## Stack
 
-Rust and JSON over HTTP, with a single-instance server and local SQLite, running on ARM64 or the local machine. The client keeps the existing CLI and MCP. On a deployed host, systemd runs the server under a dedicated user and Cloudflare Tunnel publishes HTTPS to loopback.
+Rust and JSON over HTTP, with a single-instance server and local SQLite, running on ARM64 or the local machine. The client keeps the existing CLI and MCP. On a deployed host, systemd runs the server under a dedicated user and an HTTPS tunnel such as Cloudflare Tunnel publishes HTTPS to loopback.
 
 ## Directory Structure
 

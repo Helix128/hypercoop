@@ -2,17 +2,17 @@
 
 ## Objective
 
-Let a team coordinate tasks from several computers, through the CLI or their agent, using a Hypercoop server on a host the team can reach or on a local machine.
+Let a team coordinate tasks from several computers, through the CLI or their agent, using a Hypercoop server on a host the team can reach (for example a small ARM64 board) or on a local machine.
 
 ## Scope
 
-A host creates a session with a readable name, such as `demo-team`, and generates an invitation. Teammates join from other machines and share task state. Each participant uses their own clone, credentials, and local tools. A deployment uses its own hostname, such as `https://<your-server>`, with Cloudflare Tunnel forwarding to `127.0.0.1:8787` on a Raspberry Pi. Docs, tests, and commits use example hostnames only.
+A host creates a session with a readable name and generates an invitation. Teammates join from other machines and share task state. Each participant uses their own clone, credentials, and local tools. A deployment uses its own hostname, such as `https://<your-server>`, with Cloudflare Tunnel forwarding to `127.0.0.1:8787` on the server host. Docs, tests, and commits use example hostnames only.
 
 The server root serves a read-only, live dashboard of the session: task board, dependency graph, and members.
 
 ## Out of Scope
 
-Write actions from the dashboard, token and cost analytics, an activity timeline, agent-declared models, LAN discovery, managed hosting, multiple replicas, running agents or commands on the host, file sync, and remote merges.
+Write actions from the dashboard, token and cost analytics, an activity timeline, agent-declared models, LAN discovery, managed hosting, multiple replicas, running agents or commands on the server host, file sync, and remote merges.
 
 ## User Stories
 
@@ -34,7 +34,7 @@ Two users claim the same task. The server restarts mid-operation. An invitation 
 - AC-003: The client confirms repo and plan version when using a session. Local mode keeps working. On connection loss it warns, without creating a fallback local claim or losing the branch.
 - AC-004: CLI and MCP can create, join, list, claim, and release. Secrets are entered or shown to the human outside the chat and are excluded from MCP results and logs. The host can rotate invitations and revoke a member.
 - AC-005: The host records the integrated result per task, referencing a commit verified through the repo's QA and integration flow. Only then do its dependents unlock. The coordination API has no remote execution.
-- AC-006: The deployed server serves a health check without internal details and an authenticated API behind Cloudflare. Two clients run the join, collision, release, and integration walkthrough. Persistence is verified after a restart, and local work continues through an outage.
+- AC-006: The deployed server serves a health check without internal details and an authenticated API behind an HTTPS tunnel such as Cloudflare Tunnel. Two clients run the join, collision, release, and integration walkthrough. Persistence is verified after a restart, and local work continues through an outage.
 
 - AC-007: In a second phase, a project can configure model and effort per subagent role for Codex and Claude independently. Hypercoop shows the selection in dispatch and applies it through native profiles where the client supports it. Without configuration it keeps current values. Antigravity keeps its Orchestrator and current flow.
 
@@ -46,6 +46,6 @@ Two users claim the same task. The server restarts mid-operation. An invitation 
 
 - AC-011: The root `/` serves a read-only dashboard, embedded in the binary, following the approved design brief. It shows the task board by status (blocked, ready, claimed, integrated) with holder, client, and commit; an SVG dependency graph colored by status; and members with role, active claims, integrated tasks (those they held when integrated), and revoked members. Selecting a task reveals its dependencies, the tasks it unlocks, whether it lies on the critical path (longest remaining chain), its description, class, acceptance criteria IDs, files, holder, client, commit, and time in its current state. The dashboard makes ready-but-unclaimed tasks, critical-path blockers, member load, and stalled claims impossible to miss. Labels use plain language rather than internal jargon. It exposes only the signed-in member's session. User-supplied text renders as text, served under a strict CSP with no inline scripts. It meets WCAG 2.2 AA for contrast, keyboard use, and reduced motion.
 
-- AC-012: The dashboard updates through Server-Sent Events, without polling. Each committed change to a session emits an event carrying only its version, and the browser re-reads state through the API. Streams have global and per-credential caps, a periodic heartbeat, and a maximum lifetime with reconnection, and they do not consume the capacity reserved for CLI and MCP. The stream is verified through Cloudflare Tunnel on the host.
+- AC-012: The dashboard updates through Server-Sent Events, without polling. Each committed change to a session emits an event carrying only its version, and the browser re-reads state through the API. Streams have global and per-credential caps, a periodic heartbeat, and a maximum lifetime with reconnection, and they do not consume the capacity reserved for CLI and MCP. The stream is verified through an HTTPS tunnel on the deployed server.
 
 - AC-013: On claim, the server records the member's client: `cli` from the CLI, and the `clientInfo` name from the MCP handshake from the MCP, with bounded length and characters. MCP tools gain no new parameters, so recording costs no agent tokens.

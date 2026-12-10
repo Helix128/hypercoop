@@ -91,7 +91,6 @@ Each client gets its own files. `hypercoop setup` leaves existing Hypercompact c
 | Claude Code | `CLAUDE.md`, `.claude/rules/workflow.md`, `.claude/skills/discovery/SKILL.md`, `.claude/agents/*.md`, `.mcp.json`, `.claude/settings.json` | Preserves `mcpServers.hypercompact-skills` and `hooks` (`PreToolUse`, `PostToolUse`, `SessionStart`) |
 | Antigravity (`agy`) | `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/discovery/SKILL.md`, `.agents/agents/*/agent.md`, `~/.gemini/config/mcp_config.json` (`--global`) | Coexists with `.agents/plugins/hypercompact/` and `~/.gemini/config/plugins/hypercompact/` |
 
-
 <h2 id="documentation"><img alt="Documentation" src="docs/assets/headings/h2-documentation.svg" height="44"></h2>
 
 - [Architecture](ARCHITECTURE.md) — Rust crate boundaries, state directory, security invariants, and Layer 0 integration

@@ -55,7 +55,7 @@ The coordination unit is a contract-backed dependency graph with acceptance crit
 2. Inspection over decoration: every visual element answers a coordination question.
 3. Glanceable when alt-tabbed into, explorable when the host stays.
 4. Never leak secrets: credentials, invitations, and digests never reach the page.
-5. Lightweight: one binary, no build step, works the same on a small server and a laptop.
+5. Lightweight: one binary, no build step, works the same on a small ARM64 board and a laptop.
 
 ## Accessibility & Inclusion
 

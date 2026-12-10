@@ -35,13 +35,13 @@ To share a session, the server must be reachable by everyone over HTTPS. Plain H
 From the host's clone, run the following in a terminal. Enter the admin token at the hidden prompt, then share the displayed server, name and invitation key privately with participants; invitations expire.
 
 ```sh
-hypercoop session create --server https://<your-server> --name demo-team --owner Host
+hypercoop session create --server https://<your-server> --name <session-name> --owner Host
 ```
 
 From each participant's clone, use the same server and name, with a distinct owner. Enter the invitation key at the hidden prompt:
 
 ```sh
-hypercoop session join --server https://<your-server> --name demo-team --owner Alice
+hypercoop session join --server https://<your-server> --name <session-name> --owner Alice
 hypercoop ready --json
 hypercoop claim T001 --json
 hypercoop release T001
@@ -85,7 +85,7 @@ hypercoop session complete T001 --commit <integrated-sha> --integration-ref refs
 
 ## systemd service example
 
-Install an ARM64 binary at `/usr/local/bin/hypercoop`, provision the admin token as a root-readable file at `/etc/hypercoop/admin-token`, and configure Cloudflare Tunnel separately. A systemd unit can keep the database persistent while limiting service privileges:
+Install the binary (an ARM64 build for a board such as a Raspberry Pi, or the build for your host) at `/usr/local/bin/hypercoop`, provision the admin token as a root-readable file at `/etc/hypercoop/admin-token`, and configure Cloudflare Tunnel separately. A systemd unit can keep the database persistent while limiting service privileges:
 
 ```ini
 [Unit]
@@ -106,11 +106,11 @@ WantedBy=multi-user.target
 
 Install the unit as `hypercoop.service`, then `sudo systemctl daemon-reload` and `sudo systemctl enable --now hypercoop`. Check `systemctl status hypercoop` and `curl --fail http://127.0.0.1:8787/api/health` on the host. Restart with `sudo systemctl restart hypercoop`; retain the state directory and token across restarts. Protect and back up the SQLite database and token according to the operator's environment.
 
-## Field checklist
+## Deployment checklist
 
-These are deployment checks to perform, not results of automated tests:
+Checks to perform on your own deployment:
 
-- Confirm the host is ARM64, the binary and service start, and the public HTTPS hostname reaches the intended loopback origin. Check health locally and from outside.
+- Confirm the binary and service start on the host, and the public HTTPS hostname reaches the intended loopback origin. Check health locally and from outside.
 - From two clones, create and join a session, compare ready tasks, race to claim one task, verify one winner and the reported owner, then release it.
 - Restart the service while a reservation exists and confirm the reservation persists. Stop the service while a participant has committed local work; verify a claim fails closed and the branch and commit remain intact. Restart and inspect state.
 - Review, test and integrate the participant's commit, record completion with `--qa-passed`, and verify the dependent task becomes ready on both clients.
