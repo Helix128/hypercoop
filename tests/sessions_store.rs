@@ -1666,3 +1666,324 @@ fn progress_does_not_cross_sessions_and_old_state_loads() {
     // a fresh session without progress serializes no progress key
     assert!(!raw_state(&database, "other-team").contains("progress"));
 }
+
+// ---- admin queries ----
+
+fn sql(database: &std::path::Path, statement: &str, name: &str) {
+    rusqlite::Connection::open(database)
+        .unwrap()
+        .execute(statement, [name])
+        .unwrap();
+}
+
+fn set_activity(database: &std::path::Path, name: &str, value: u64) {
+    sql(
+        database,
+        &format!(
+            "UPDATE sessions SET state = json_set(state, '$.last_activity_at', {value}) WHERE name = ?1"
+        ),
+        name,
+    );
+}
+
+fn activity(database: &std::path::Path, name: &str) -> u64 {
+    let value: i64 = rusqlite::Connection::open(database)
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(state, '$.last_activity_at') FROM sessions WHERE name = ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap();
+    value as u64
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn only(store: &SessionStore, at: u64) -> hypercoop::session_store::AdminSession {
+    let mut overview = store.list_sessions_at(at).unwrap();
+    assert_eq!(overview.session_count, 1);
+    overview.sessions.remove(0)
+}
+
+fn edited() -> SessionPlan {
+    candidate(|p| p.tasks[2].description = "Refined".into())
+}
+
+#[test]
+fn last_activity_is_set_by_mutations_and_not_by_reads_or_failures() {
+    let (_directory, database, store, host) = setup();
+    let created = activity(&database, NAME);
+    assert!(created >= now() - 5 && created > 1);
+    // Each step first resets the stamp to 1, so any change shows as a jump to now.
+    let touched = |step: &mut dyn FnMut()| {
+        set_activity(&database, NAME, 1);
+        step();
+        activity(&database, NAME)
+    };
+    let reads_and_failures = touched(&mut || {
+        store.view(NAME, &host.token).unwrap();
+        store.dashboard(NAME, &host.token).unwrap();
+        store.version(NAME).unwrap();
+        store
+            .check_plan(NAME, &host.token, &edited(), false)
+            .unwrap();
+        assert!(store.claim(NAME, "wrong", "T001", None).is_err());
+        assert!(store.claim(NAME, &host.token, "T999", None).is_err());
+        assert!(store.release(NAME, &host.token, "T001", "none").is_err());
+    });
+    assert_eq!(reads_and_failures, 1);
+
+    let mut reservation = None;
+    let claimed = touched(&mut || {
+        reservation = Some(store.claim(NAME, &host.token, "T001", None).unwrap());
+    });
+    assert!(claimed >= now() - 5);
+    let reservation = reservation.unwrap();
+    let progress = touched(&mut || {
+        store
+            .report_progress(
+                NAME,
+                &host.token,
+                "T001",
+                &reservation.id,
+                None,
+                Some(10),
+                None,
+            )
+            .unwrap();
+    });
+    assert!(progress >= now() - 5);
+    let released = touched(&mut || {
+        store
+            .release(NAME, &host.token, "T001", &reservation.id)
+            .unwrap();
+    });
+    assert!(released >= now() - 5);
+    let revised = touched(&mut || {
+        store
+            .revise_plan(NAME, &host.token, &edited(), false, 1)
+            .unwrap();
+    });
+    assert!(revised >= now() - 5);
+}
+
+#[test]
+fn old_state_falls_back_to_claims_and_integrations_and_zero_is_unknown() {
+    let (_directory, database, store, host) = setup();
+    store.claim(NAME, &host.token, "T001", None).unwrap();
+    store
+        .complete(NAME, &host.token, "T001", &"b".repeat(40))
+        .unwrap();
+    store.claim(NAME, &host.token, "T002", None).unwrap();
+    sql(
+        &database,
+        "UPDATE sessions SET state = json_remove(json_set(state, '$.reservations.T002.claimed_at', 500, \
+         '$.integrated_at.T001', 900), '$.last_activity_at') WHERE name = ?1",
+        NAME,
+    );
+    assert_eq!(only(&store, 1000).last_activity_at, Some(900));
+    sql(
+        &database,
+        "UPDATE sessions SET state = json_set(state, '$.integrated_at.T001', 100) WHERE name = ?1",
+        NAME,
+    );
+    assert_eq!(only(&store, 1000).last_activity_at, Some(500));
+    // Nothing to derive from: unknown and dormant.
+    sql(
+        &database,
+        "UPDATE sessions SET state = json_set(state, '$.integrated_at', json('{}'), '$.reservations', json('{}')) WHERE name = ?1",
+        NAME,
+    );
+    let unknown = only(&store, 1000);
+    assert_eq!(
+        (unknown.last_activity_at, unknown.status),
+        (None, "dormant")
+    );
+    // Old state still loads and operates.
+    store.view(NAME, &host.token).unwrap();
+    store.claim(NAME, &host.token, "T003", None).unwrap();
+    assert!(activity(&database, NAME) >= now() - 5);
+}
+
+#[test]
+fn status_thresholds_are_inclusive() {
+    let (_directory, database, store, _host) = setup();
+    let t = 10_000_000;
+    set_activity(&database, NAME, t);
+    let day = 24 * 60 * 60;
+    for (age, status) in [
+        (0, "active"),
+        (day, "active"),
+        (day + 1, "idle"),
+        (7 * day, "idle"),
+        (7 * day + 1, "dormant"),
+    ] {
+        assert_eq!(only(&store, t + age).status, status, "age {age}");
+    }
+}
+
+#[test]
+fn state_bytes_count_bytes_not_characters() {
+    let (_directory, database, store, _host) = setup();
+    let mut multibyte = plan();
+    multibyte.tasks[0].description = "ñandú 日本語 🦀".repeat(5);
+    store.create("bytes", "Diego", multibyte).unwrap();
+    let state = raw_state(&database, "bytes");
+    assert!(state.len() > state.chars().count());
+    let overview = store.list_sessions().unwrap();
+    let listed = overview
+        .sessions
+        .iter()
+        .find(|s| s.name == "bytes")
+        .unwrap();
+    assert_eq!(listed.state_bytes, state.len() as u64);
+}
+
+#[test]
+fn database_size_grows_and_includes_sidecar_files() {
+    let (_directory, database, store, host) = setup();
+    let size = |path: &std::path::Path| std::fs::metadata(path).map_or(0, |m| m.len());
+    let before = store.list_sessions().unwrap().database_bytes;
+    assert!(before >= size(&database));
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+        .unwrap();
+    // An open read transaction keeps the WAL and shared memory files alive.
+    connection
+        .execute_batch("BEGIN; SELECT count(*) FROM sessions;")
+        .unwrap();
+    for i in 0..20 {
+        let mut p = plan();
+        p.tasks[0].description = "x".repeat(2000 + i);
+        store.create(&format!("grow-{i}"), "Diego", p).unwrap();
+    }
+    store.claim(NAME, &host.token, "T001", None).unwrap();
+    let mut wal = database.clone().into_os_string();
+    wal.push("-wal");
+    let wal = std::path::PathBuf::from(wal);
+    let after = store.list_sessions().unwrap().database_bytes;
+    assert!(after > before);
+    assert!(
+        size(&wal) > 0,
+        "WAL file should exist while connection is open"
+    );
+    assert_eq!(
+        after,
+        size(&database) + size(&wal) + {
+            let mut shm = database.clone().into_os_string();
+            shm.push("-shm");
+            size(std::path::Path::new(&shm))
+        }
+    );
+}
+
+#[test]
+fn overview_exposes_names_and_counts_only() {
+    let (_directory, _database, store, host) = setup();
+    let guest = join(&store, &host, "Camila");
+    let mut secret = plan();
+    secret.tasks[0].description = "TOPSECRETDESCRIPTION".into();
+    let other = store.create("other", "Eve", secret).unwrap();
+    store.claim(NAME, &host.token, "T001", Some("cli")).unwrap();
+    let overview = store.list_sessions().unwrap();
+    let json = serde_json::to_string(&overview).unwrap();
+    for hidden in [
+        host.token.as_str(),
+        guest.token.as_str(),
+        other.token.as_str(),
+        host.invitation.as_ref().unwrap().key.as_str(),
+        other.invitation.as_ref().unwrap().key.as_str(),
+        host.member_id.as_str(),
+        "TOPSECRETDESCRIPTION",
+        "Implement",
+        "Camila",
+        "Diego",
+        "token",
+        "invitation",
+        "digest",
+        "note",
+        "description",
+    ] {
+        assert!(!json.contains(hidden), "overview leaks {hidden}");
+    }
+    let team = overview.sessions.iter().find(|s| s.name == NAME).unwrap();
+    assert_eq!(
+        (
+            team.repository.as_str(),
+            team.members,
+            team.tasks_total,
+            team.tasks_integrated
+        ),
+        (REPOSITORY, 2, 3, 0)
+    );
+    assert_eq!((team.plan_revision, team.version), (1, 2));
+}
+
+#[test]
+fn overview_is_sorted_by_activity_then_name() {
+    let (_directory, database, store, _host) = setup();
+    for name in ["bravo", "alpha", "charlie", "unknown"] {
+        store.create(name, "Diego", plan()).unwrap();
+    }
+    set_activity(&database, NAME, 300);
+    set_activity(&database, "alpha", 200);
+    set_activity(&database, "bravo", 200);
+    set_activity(&database, "charlie", 400);
+    set_activity(&database, "unknown", 0);
+    let names: Vec<_> = store
+        .list_sessions_at(500)
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["charlie", NAME, "alpha", "bravo", "unknown"]);
+}
+
+#[test]
+fn delete_removes_only_the_named_session() {
+    let (_directory, _database, store, host) = setup();
+    let other = store.create("other", "Eve", plan()).unwrap();
+    let guest = join(&store, &host, "Camila");
+    assert!(matches!(
+        store.delete_session("missing"),
+        Err(StoreError::NotFound)
+    ));
+    assert_eq!(store.list_sessions().unwrap().session_count, 2);
+    store.delete_session(NAME).unwrap();
+    for token in [&host.token, &guest.token] {
+        assert!(matches!(
+            store.view(NAME, token),
+            Err(StoreError::Unauthorized)
+        ));
+    }
+    assert!(matches!(
+        store.join(
+            NAME,
+            &host.invitation.as_ref().unwrap().key,
+            "Fran",
+            REPOSITORY,
+            &plan().hashes
+        ),
+        Err(_)
+    ));
+    store.view("other", &other.token).unwrap();
+    let overview = store.list_sessions().unwrap();
+    assert_eq!(overview.session_count, 1);
+    assert_eq!(overview.sessions[0].name, "other");
+    // second delete: NotFound, nothing else changes
+    assert!(matches!(
+        store.delete_session(NAME),
+        Err(StoreError::NotFound)
+    ));
+    assert_eq!(store.list_sessions().unwrap().session_count, 1);
+    // the name is free again
+    store.create(NAME, "Diego", plan()).unwrap();
+}
