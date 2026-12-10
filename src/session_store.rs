@@ -246,6 +246,9 @@ pub struct PlanRevisionSummary {
     pub revision: u64,
     /// Unix seconds.
     pub time: u64,
+    /// Id of the member who pushed the revision; the JSON name stays `host`
+    /// for old state and the dashboard.
+    #[serde(alias = "member")]
     pub host: String,
     pub added: Vec<String>,
     pub changed: Vec<String>,
@@ -729,7 +732,8 @@ impl SessionStore {
         })
     }
 
-    /// Previews a plan revision. Host only; never writes and never bumps the version.
+    /// Previews a plan revision. Any active member; `release_claims` is host only.
+    /// Never writes and never bumps the version.
     pub fn check_plan(
         &self,
         name: &str,
@@ -738,7 +742,7 @@ impl SessionStore {
         release_claims: bool,
     ) -> Result<PlanDiff, StoreError> {
         let session = load(&self.connect()?, name)?;
-        require_host(&session, token)?;
+        require_plan_member(&session, token, release_claims)?;
         plan_diff(&session, candidate, release_claims).map(|(diff, _)| diff)
     }
 
@@ -752,7 +756,9 @@ impl SessionStore {
         base_revision: u64,
     ) -> Result<PlanDiff, StoreError> {
         self.update(name, |session| {
-            let host = require_host(session, token)?.id.clone();
+            let host = require_plan_member(session, token, release_claims)?
+                .id
+                .clone();
             if base_revision != session.plan_revision {
                 return Err(StoreError::Conflict(format!(
                     "plan changed; live plan revision is {}",
@@ -1358,6 +1364,21 @@ fn require_host<'a>(session: &'a Session, token: &str) -> Result<&'a SessionMemb
     } else {
         Err(StoreError::Forbidden)
     }
+}
+
+/// Any active member may revise the plan; only the host may release claims.
+fn require_plan_member<'a>(
+    session: &'a Session,
+    token: &str,
+    release_claims: bool,
+) -> Result<&'a SessionMember, StoreError> {
+    let member = session.member(token)?;
+    if release_claims && member.role != SessionRole::Host {
+        return Err(StoreError::Invalid(
+            "only the host can release claims with a plan revision",
+        ));
+    }
+    Ok(member)
 }
 
 fn find_task<'a>(tasks: &'a [Task], id: &str) -> Result<&'a Task, StoreError> {
