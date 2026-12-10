@@ -157,6 +157,24 @@ fn http_session_checks_credentials_roles_and_request_limits() {
     );
     assert_eq!(status, 200);
     assert_eq!(claim["owner"], "Member");
+    assert_eq!(claim["client"], "unknown");
+    for client in ["Bad Client", &"a".repeat(33), ""] {
+        let invalid = call(
+            "POST",
+            "/api/v1/sessions/demo-team/claim",
+            Some(member_token),
+            json!({"task_id": "T001", "client": client}),
+        );
+        assert_eq!(invalid.0, 400);
+    }
+    let (status, _, repeated) = call(
+        "POST",
+        "/api/v1/sessions/demo-team/claim",
+        Some(member_token),
+        json!({"task_id": "T001", "client": "claude-code"}),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(repeated["id"], claim["id"]);
 
     let conflict = call(
         "POST",
@@ -177,16 +195,14 @@ fn http_session_checks_credentials_roles_and_request_limits() {
         .0,
         204
     );
-    assert_eq!(
-        call(
-            "POST",
-            "/api/v1/sessions/demo-team/claim",
-            Some(host_token),
-            json!({"task_id": "T001"})
-        )
-        .0,
-        200
+    let (status, _, host_claim) = call(
+        "POST",
+        "/api/v1/sessions/demo-team/claim",
+        Some(host_token),
+        json!({"task_id": "T001", "client": "cli"}),
     );
+    assert_eq!(status, 200);
+    assert_eq!(host_claim["client"], "cli");
     let complete = json!({"task_id": "T001", "commit": "d".repeat(40)});
     assert_eq!(
         call(

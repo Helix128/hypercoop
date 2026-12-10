@@ -12,6 +12,7 @@ use crate::specs::{self, Task, TaskClass};
 
 const INVITATION_TTL: u64 = 24 * 60 * 60;
 const MAX_SESSION_MEMBERS: usize = 64;
+const MAX_REVOKED_MEMBERS: usize = 64;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -207,6 +208,10 @@ pub struct Reservation {
     pub task_id: String,
     pub member_id: String,
     pub owner: String,
+    #[serde(default)]
+    pub client: String,
+    #[serde(default)]
+    pub claimed_at: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -219,6 +224,46 @@ pub struct SessionView {
     pub ready: Vec<SessionTask>,
     pub reservations: Vec<Reservation>,
     pub completed: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardView {
+    pub name: String,
+    pub repository: String,
+    pub version: u64,
+    pub member_id: String,
+    pub role: SessionRole,
+    pub tasks: Vec<DashboardTask>,
+    pub members: Vec<DashboardMember>,
+    pub revoked: Vec<SessionMember>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardTask {
+    pub id: String,
+    pub description: String,
+    pub class: TaskClass,
+    pub dependencies: Vec<String>,
+    pub acceptance: Vec<String>,
+    pub files: Vec<String>,
+    /// One of `blocked`, `ready`, `claimed` or `integrated`.
+    pub status: &'static str,
+    pub holder: Option<String>,
+    pub owner: Option<String>,
+    pub client: Option<String>,
+    pub claimed_at: Option<u64>,
+    pub commit: Option<String>,
+    pub integrated_at: Option<u64>,
+    pub integrated_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardMember {
+    pub id: String,
+    pub owner: String,
+    pub role: SessionRole,
+    pub claims: Vec<String>,
+    pub integrated: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -235,6 +280,14 @@ struct Session {
     members: Vec<MemberRecord>,
     reservations: BTreeMap<String, Reservation>,
     completed: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    version: u64,
+    #[serde(default)]
+    completed_by: BTreeMap<String, String>,
+    #[serde(default)]
+    integrated_at: BTreeMap<String, u64>,
+    #[serde(default)]
+    revoked: Vec<SessionMember>,
 }
 
 impl Session {
@@ -381,6 +434,10 @@ impl SessionStore {
             members: Vec::new(),
             reservations: BTreeMap::new(),
             completed,
+            version: 0,
+            completed_by: BTreeMap::new(),
+            integrated_at: BTreeMap::new(),
+            revoked: Vec::new(),
         };
         let mut credentials = session.issue_member(owner, SessionRole::Host)?;
         credentials.invitation = Some(session.rotate_invitation()?);
@@ -446,7 +503,108 @@ impl SessionStore {
         })
     }
 
-    pub fn claim(&self, name: &str, token: &str, task_id: &str) -> Result<Reservation, StoreError> {
+    pub fn dashboard(&self, name: &str, token: &str) -> Result<DashboardView, StoreError> {
+        let session = load(&self.connect()?, name)?;
+        let viewer = session.member(token)?;
+        let tasks = session
+            .plan
+            .tasks
+            .iter()
+            .map(|task| {
+                let reservation = session.reservations.get(&task.id);
+                let status = if session.completed.contains_key(&task.id) {
+                    "integrated"
+                } else if reservation.is_some() {
+                    "claimed"
+                } else if task
+                    .dependencies
+                    .iter()
+                    .all(|dep| session.completed.contains_key(dep))
+                {
+                    "ready"
+                } else {
+                    "blocked"
+                };
+                DashboardTask {
+                    id: task.id.clone(),
+                    description: task.description.clone(),
+                    class: task.class,
+                    dependencies: task.dependencies.clone(),
+                    acceptance: task.acceptance.clone(),
+                    files: task.files.clone(),
+                    status,
+                    holder: reservation.map(|r| r.member_id.clone()),
+                    owner: reservation.map(|r| r.owner.clone()),
+                    client: reservation.map(|r| {
+                        if r.client.is_empty() {
+                            "unknown".into()
+                        } else {
+                            r.client.clone()
+                        }
+                    }),
+                    claimed_at: reservation.map(|r| r.claimed_at),
+                    commit: session.completed.get(&task.id).cloned().flatten(),
+                    integrated_at: session.integrated_at.get(&task.id).copied(),
+                    integrated_by: session.completed_by.get(&task.id).cloned(),
+                }
+            })
+            .collect();
+        let members = session
+            .members
+            .iter()
+            .map(|record| {
+                let member = &record.member;
+                DashboardMember {
+                    id: member.id.clone(),
+                    owner: member.owner.clone(),
+                    role: member.role,
+                    claims: session
+                        .reservations
+                        .values()
+                        .filter(|r| r.member_id == member.id)
+                        .map(|r| r.task_id.clone())
+                        .collect(),
+                    integrated: session
+                        .completed_by
+                        .iter()
+                        .filter(|(_, by)| **by == member.id)
+                        .map(|(task, _)| task.clone())
+                        .collect(),
+                }
+            })
+            .collect();
+        Ok(DashboardView {
+            name: name.into(),
+            repository: session.plan.repository.clone(),
+            version: session.version,
+            member_id: viewer.id.clone(),
+            role: viewer.role,
+            tasks,
+            members,
+            revoked: session.revoked.clone(),
+        })
+    }
+
+    pub fn version(&self, name: &str) -> Result<u64, StoreError> {
+        Ok(load(&self.connect()?, name)?.version)
+    }
+
+    pub fn claim(
+        &self,
+        name: &str,
+        token: &str,
+        task_id: &str,
+        client: Option<&str>,
+    ) -> Result<Reservation, StoreError> {
+        let client = client.unwrap_or("unknown");
+        if client.is_empty()
+            || client.len() > 32
+            || !client
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+        {
+            return Err(StoreError::Invalid("invalid client name"));
+        }
         self.update(name, |session| {
             let member = session.member(token)?;
             if let Some(reservation) = session.reservations.get(task_id) {
@@ -475,6 +633,8 @@ impl SessionStore {
                 task_id: task_id.into(),
                 member_id: member.id.clone(),
                 owner: member.owner.clone(),
+                client: client.into(),
+                claimed_at: now()?,
             };
             session
                 .reservations
@@ -515,7 +675,7 @@ impl SessionStore {
         commit: &str,
     ) -> Result<(), StoreError> {
         self.update(name, |session| {
-            require_host(session, token)?;
+            let host_id = require_host(session, token)?.id.clone();
             if !hex_value(commit, 40) && !hex_value(commit, 64) {
                 return Err(StoreError::Invalid("expected a full Git commit hash"));
             }
@@ -540,7 +700,12 @@ impl SessionStore {
             session
                 .completed
                 .insert(task_id.into(), Some(commit.into()));
-            session.reservations.remove(task_id);
+            let integrated_by = session
+                .reservations
+                .remove(task_id)
+                .map_or(host_id, |reservation| reservation.member_id);
+            session.completed_by.insert(task_id.into(), integrated_by);
+            session.integrated_at.insert(task_id.into(), now()?);
             Ok(())
         })
     }
@@ -563,7 +728,11 @@ impl SessionStore {
                 .iter()
                 .position(|record| record.member.id == member_id)
                 .ok_or(StoreError::NotFound)?;
-            session.members.remove(index);
+            let record = session.members.remove(index);
+            session.revoked.push(record.member);
+            if session.revoked.len() > MAX_REVOKED_MEMBERS {
+                session.revoked.remove(0);
+            }
             session
                 .reservations
                 .retain(|_, reservation| reservation.member_id != member_id);
@@ -580,6 +749,7 @@ impl SessionStore {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut session = load(&transaction, name)?;
         let result = operation(&mut session)?;
+        session.version += 1;
         transaction.execute(
             "UPDATE sessions SET state = ?2 WHERE name = ?1",
             params![name, serde_json::to_string(&session)?],
