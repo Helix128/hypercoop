@@ -1,0 +1,10 @@
+@font-face {
+  font-family: "Barlow Condensed";
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/barlow-condensed-700.woff2") format("woff2");
+}
+:root { color-scheme: dark; background: #111418; color: #e8eaed; font-family: system-ui, sans-serif; }
+h1, .task-id { font-family: "Barlow Condensed", system-ui, sans-serif; font-weight: 700; }
+main { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+label { display: block; margin-block: 0.5rem; }
