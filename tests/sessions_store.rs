@@ -970,3 +970,699 @@ fn plan_operations_reject_foreign_revoked_and_participant_credentials() {
     ));
     assert_eq!(store.dashboard(NAME, &host.token).unwrap().plan_revision, 1);
 }
+
+// ---- progress ----
+
+fn sub_row(
+    id: &str,
+    deps: &str,
+    files: &str,
+    subtasks: &str,
+) -> hypercoop::session_store::SessionTask {
+    parse_task(
+        "TASKS.md",
+        1,
+        &format!(
+            "- [ ] {id}: Secret description {id} | depends: {deps} | accepts: AC-001 | files: {files} | subtasks: {subtasks}"
+        ),
+    )
+    .unwrap()
+    .into()
+}
+
+/// T001 has 3 subtasks, T002 depends on T001, T003 has none and a disjoint scope.
+fn sub_plan() -> SessionPlan {
+    candidate(|p| {
+        p.tasks[0] = sub_row("T001", "-", "src/feature.rs", "one; two; three");
+        p.tasks[2] = row("T003", "-", "docs");
+    })
+}
+
+/// Host plus a participant holding T001 and the host holding T003.
+fn progress_setup() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    SessionStore,
+    Credentials,
+    Credentials,
+    String,
+    String,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("sessions.sqlite");
+    let store = SessionStore::open(&database).unwrap();
+    let host = store.create(NAME, "Diego", sub_plan()).unwrap();
+    let member = join(&store, &host, "Camila");
+    let one = store.claim(NAME, &member.token, "T001", None).unwrap().id;
+    let three = store.claim(NAME, &host.token, "T003", None).unwrap().id;
+    (directory, database, store, host, member, one, three)
+}
+
+fn task(store: &SessionStore, token: &str, id: &str) -> hypercoop::session_store::DashboardTask {
+    store
+        .dashboard(NAME, token)
+        .unwrap()
+        .tasks
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap()
+}
+
+#[test]
+fn progress_success_paths_and_derived_percent() {
+    let (_d, _db, store, host, member, one, three) = progress_setup();
+    // unclaimed-looking state: nothing reported yet
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(t.subtasks, ["one", "two", "three"]);
+    assert_eq!((t.progress_percent, t.progress_kind), (None, None));
+    assert!(t.progress_updated_at.is_none());
+
+    // subtasks: unsorted and duplicated input is stored sorted and deduplicated; floor(1*100/3)
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            Some(vec![2, 0, 2]),
+            None,
+            None,
+        )
+        .unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(t.subtasks_done, [0, 2]);
+    assert_eq!(t.progress_percent, Some(66));
+    assert_eq!(t.progress_kind, Some("subtasks"));
+    assert!(t.progress_updated_at.is_some());
+    store
+        .report_progress(NAME, &member.token, "T001", &one, Some(vec![1]), None, None)
+        .unwrap();
+    assert_eq!(task(&store, &host.token, "T001").progress_percent, Some(33));
+
+    // note-only keeps subtasks; trimmed; empty note clears it
+    let version = store.version(NAME).unwrap();
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            None,
+            None,
+            Some("  working \u{e9}  ".into()),
+        )
+        .unwrap();
+    assert_eq!(store.version(NAME).unwrap(), version + 1);
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(t.progress_note.as_deref(), Some("working \u{e9}"));
+    assert_eq!(t.subtasks_done, [1]);
+    // 140 characters (multi-byte) are accepted
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            None,
+            None,
+            Some("\u{e9}".repeat(140)),
+        )
+        .unwrap();
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            None,
+            None,
+            Some("  ".into()),
+        )
+        .unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(t.progress_note, None);
+    assert_eq!(t.subtasks_done, [1]);
+    // an explicit empty list resets to zero done
+    store
+        .report_progress(NAME, &member.token, "T001", &one, Some(vec![]), None, None)
+        .unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(
+        (t.progress_percent, t.progress_kind),
+        (Some(0), Some("subtasks"))
+    );
+    // all done
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            Some(vec![0, 1, 2]),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        task(&store, &host.token, "T001").progress_percent,
+        Some(100)
+    );
+
+    // percent on a task without subtasks; replaced, note kept; identical repeat is idempotent
+    store
+        .report_progress(
+            NAME,
+            &host.token,
+            "T003",
+            &three,
+            None,
+            Some(40),
+            Some("half".into()),
+        )
+        .unwrap();
+    store
+        .report_progress(NAME, &host.token, "T003", &three, None, Some(55), None)
+        .unwrap();
+    let t = task(&store, &member.token, "T003");
+    assert_eq!(
+        (t.progress_percent, t.progress_kind),
+        (Some(55), Some("reported"))
+    );
+    assert_eq!(t.progress_note.as_deref(), Some("half"));
+    assert!(t.subtasks_done.is_empty());
+    let (a, b) = (task(&store, &host.token, "T003"), {
+        store
+            .report_progress(NAME, &host.token, "T003", &three, None, Some(55), None)
+            .unwrap();
+        task(&store, &host.token, "T003")
+    });
+    assert_eq!(
+        (a.progress_percent, a.progress_note),
+        (b.progress_percent, b.progress_note)
+    );
+    store
+        .report_progress(NAME, &host.token, "T003", &three, None, Some(0), None)
+        .unwrap();
+    assert_eq!(task(&store, &host.token, "T003").progress_percent, Some(0));
+    store
+        .report_progress(NAME, &host.token, "T003", &three, None, Some(100), None)
+        .unwrap();
+
+    // note only on a task without subtasks invents no number
+    let (_d2, _db2, store2, host2, _m, _o, three2) = progress_setup();
+    store2
+        .report_progress(
+            NAME,
+            &host2.token,
+            "T003",
+            &three2,
+            None,
+            None,
+            Some("hi".into()),
+        )
+        .unwrap();
+    let t = task(&store2, &host2.token, "T003");
+    assert_eq!((t.progress_percent, t.progress_kind), (None, None));
+    assert_eq!(t.progress_note.as_deref(), Some("hi"));
+}
+
+#[test]
+fn progress_rejections_change_nothing() {
+    let (_d, database, store, host, member, one, three) = progress_setup();
+    let other = join(&store, &host, "Fran");
+    let before = raw_state(&database, NAME);
+    let version = store.version(NAME).unwrap();
+    let note = |n: &str| Some(n.to_string());
+    let mut errors = Vec::new();
+    let mut check = |label: &str, result: Result<(), StoreError>, expect: &str| {
+        let error = result.expect_err(label);
+        let kind = match &error {
+            StoreError::Forbidden => "forbidden",
+            StoreError::NotFound => "notfound",
+            StoreError::Conflict(_) => "conflict",
+            StoreError::Invalid(_) => "invalid",
+            StoreError::Unauthorized => "unauthorized",
+            _ => "other",
+        };
+        assert_eq!(kind, expect, "{label}: {error}");
+        errors.push(error.to_string());
+    };
+    // wrong holder (even the host, and a plain member), wrong claim, unknown, unclaimed
+    check(
+        "host not holder",
+        store.report_progress(NAME, &host.token, "T001", &one, Some(vec![0]), None, None),
+        "forbidden",
+    );
+    check(
+        "other member",
+        store.report_progress(NAME, &other.token, "T001", &one, Some(vec![0]), None, None),
+        "forbidden",
+    );
+    check(
+        "wrong claim",
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &three,
+            Some(vec![0]),
+            None,
+            None,
+        ),
+        "conflict",
+    );
+    check(
+        "stale claim",
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &"0".repeat(32),
+            Some(vec![0]),
+            None,
+            None,
+        ),
+        "conflict",
+    );
+    check(
+        "unknown task",
+        store.report_progress(NAME, &member.token, "T099", &one, Some(vec![0]), None, None),
+        "notfound",
+    );
+    check(
+        "unclaimed",
+        store.report_progress(NAME, &member.token, "T002", &one, None, Some(5), None),
+        "notfound",
+    );
+    check(
+        "bad token",
+        store.report_progress(
+            NAME,
+            &"z".repeat(64),
+            "T001",
+            &one,
+            Some(vec![0]),
+            None,
+            None,
+        ),
+        "unauthorized",
+    );
+    // input rules
+    check(
+        "bad index",
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            Some(vec![0, 3]),
+            None,
+            None,
+        ),
+        "invalid",
+    );
+    check(
+        "huge index",
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            Some(vec![u32::MAX]),
+            None,
+            None,
+        ),
+        "invalid",
+    );
+    check(
+        "percent with subtasks",
+        store.report_progress(NAME, &member.token, "T001", &one, None, Some(10), None),
+        "invalid",
+    );
+    check(
+        "percent 101",
+        store.report_progress(NAME, &host.token, "T003", &three, None, Some(101), None),
+        "invalid",
+    );
+    check(
+        "note 141",
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            None,
+            None,
+            note(&"a".repeat(141)),
+        ),
+        "invalid",
+    );
+    check(
+        "note 141 multibyte",
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            None,
+            None,
+            note(&"\u{e9}".repeat(141)),
+        ),
+        "invalid",
+    );
+    check(
+        "note control",
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            None,
+            None,
+            note("a\u{7}b"),
+        ),
+        "invalid",
+    );
+    check(
+        "note newline",
+        store.report_progress(NAME, &member.token, "T001", &one, None, None, note("a\nb")),
+        "invalid",
+    );
+    check(
+        "empty call",
+        store.report_progress(NAME, &member.token, "T001", &one, None, None, None),
+        "invalid",
+    );
+    check(
+        "subtasks without subtasks",
+        store.report_progress(NAME, &host.token, "T003", &three, Some(vec![0]), None, None),
+        "invalid",
+    );
+    check(
+        "empty subtasks without subtasks",
+        store.report_progress(NAME, &host.token, "T003", &three, Some(vec![]), None, None),
+        "invalid",
+    );
+    // a valid note does not rescue an invalid percent in the same call
+    check(
+        "mixed",
+        store.report_progress(
+            NAME,
+            &host.token,
+            "T003",
+            &three,
+            None,
+            Some(101),
+            note("ok"),
+        ),
+        "invalid",
+    );
+    assert_eq!(store.version(NAME).unwrap(), version);
+    assert_eq!(raw_state(&database, NAME), before);
+    // 140 characters exactly is fine, and no errors leak secrets
+    for message in errors {
+        for secret in [
+            &host.token,
+            &member.token,
+            &one,
+            &three,
+            "Secret description",
+        ] {
+            assert!(!message.contains(secret), "{message}");
+        }
+    }
+    // integrated tasks are rejected
+    store.release(NAME, &member.token, "T001", &one).unwrap();
+    let again = store.claim(NAME, &member.token, "T001", None).unwrap().id;
+    store
+        .complete(NAME, &host.token, "T001", &"a".repeat(40))
+        .unwrap();
+    assert!(matches!(
+        store.report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &again,
+            Some(vec![0]),
+            None,
+            None
+        ),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
+fn progress_is_cleared_with_the_claim() {
+    // release
+    let (_d, _db, store, host, member, one, three) = progress_setup();
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            Some(vec![0]),
+            None,
+            Some("n".into()),
+        )
+        .unwrap();
+    store
+        .report_progress(NAME, &host.token, "T003", &three, None, Some(9), None)
+        .unwrap();
+    store.release(NAME, &member.token, "T001", &one).unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(
+        (t.progress_percent, t.progress_kind, t.progress_note),
+        (None, None, None)
+    );
+    assert!(t.subtasks_done.is_empty() && t.progress_updated_at.is_none());
+    // a new claim starts from nothing, and the other task is untouched
+    let again = store.claim(NAME, &member.token, "T001", None).unwrap().id;
+    assert!(
+        task(&store, &host.token, "T001")
+            .progress_updated_at
+            .is_none()
+    );
+    assert_eq!(task(&store, &host.token, "T003").progress_percent, Some(9));
+    // revoke of the holder
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &again,
+            Some(vec![1]),
+            None,
+            None,
+        )
+        .unwrap();
+    store.revoke(NAME, &host.token, &member.member_id).unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!((t.progress_percent, t.progress_updated_at), (None, None));
+    assert_eq!(task(&store, &host.token, "T003").progress_percent, Some(9));
+    // revoking someone else keeps it
+    let (_d, _db, store, host, member, one, three) = progress_setup();
+    let other = join(&store, &host, "Fran");
+    store
+        .report_progress(NAME, &member.token, "T001", &one, Some(vec![0]), None, None)
+        .unwrap();
+    store.revoke(NAME, &host.token, &other.member_id).unwrap();
+    assert_eq!(task(&store, &host.token, "T001").progress_percent, Some(33));
+    // complete: integrated shows 100 and drops the entry
+    store
+        .report_progress(
+            NAME,
+            &host.token,
+            "T003",
+            &three,
+            None,
+            Some(20),
+            Some("x".into()),
+        )
+        .unwrap();
+    store
+        .complete(NAME, &host.token, "T003", &"a".repeat(40))
+        .unwrap();
+    let t = task(&store, &host.token, "T003");
+    assert_eq!(
+        (t.progress_percent, t.progress_kind),
+        (Some(100), Some("integrated"))
+    );
+    assert_eq!(t.progress_note, None);
+    assert!(t.progress_updated_at.is_none());
+    store
+        .complete(NAME, &host.token, "T001", &"b".repeat(40))
+        .unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(
+        (t.progress_percent, t.progress_kind),
+        (Some(100), Some("integrated"))
+    );
+    assert!(t.subtasks_done.is_empty());
+    // integrated with no progress ever reported is still 100
+    assert!(
+        task(&store, &host.token, "T001")
+            .progress_updated_at
+            .is_none()
+    );
+}
+
+#[test]
+fn revision_clears_only_progress_whose_subtasks_changed() {
+    let (_d, _db, store, host, member, one, three) = progress_setup();
+    store
+        .report_progress(NAME, &member.token, "T001", &one, Some(vec![0]), None, None)
+        .unwrap();
+    store
+        .report_progress(NAME, &host.token, "T003", &three, None, Some(30), None)
+        .unwrap();
+    // unrelated change (new task, description edit on T002): nothing cleared
+    let edit = candidate(|p| {
+        *p = sub_plan();
+        p.tasks[1].description = "Verify more".into();
+        p.tasks.push(row("T004", "-", "other"));
+    });
+    store
+        .revise_plan(NAME, &host.token, &edit, false, 1)
+        .unwrap();
+    assert_eq!(task(&store, &host.token, "T001").subtasks_done, [0]);
+    assert_eq!(task(&store, &host.token, "T003").progress_percent, Some(30));
+    // a description change on the claimed T001 with the same subtasks keeps progress
+    let mut same = edit.clone();
+    same.tasks[0].description = "Renamed".into();
+    store
+        .revise_plan(NAME, &host.token, &same, false, 2)
+        .unwrap();
+    assert_eq!(task(&store, &host.token, "T001").subtasks_done, [0]);
+    // changed subtasks on T001 clear only T001 (claim stays, subtasks differ)
+    let mut changed = same.clone();
+    changed.tasks[0].subtasks = vec!["one".into(), "two".into()];
+    store
+        .revise_plan(NAME, &host.token, &changed, false, 3)
+        .unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(t.status, "claimed");
+    assert_eq!(t.subtasks.len(), 2);
+    assert!(t.subtasks_done.is_empty() && t.progress_updated_at.is_none());
+    assert_eq!(task(&store, &host.token, "T003").progress_percent, Some(30));
+    // subtasks removed entirely: T001 now takes a percent
+    store
+        .report_progress(NAME, &member.token, "T001", &one, Some(vec![1]), None, None)
+        .unwrap();
+    let mut none = changed.clone();
+    none.tasks[0].subtasks.clear();
+    store
+        .revise_plan(NAME, &host.token, &none, false, 4)
+        .unwrap();
+    assert!(
+        task(&store, &host.token, "T001")
+            .progress_updated_at
+            .is_none()
+    );
+    store
+        .report_progress(NAME, &member.token, "T001", &one, None, Some(5), None)
+        .unwrap();
+    // releasing a claim through a revision (scope change) clears it; removal likewise
+    let mut moved = none.clone();
+    moved.tasks[2].files = vec!["docs2".into()];
+    store
+        .revise_plan(NAME, &host.token, &moved, true, 5)
+        .unwrap();
+    assert!(
+        task(&store, &host.token, "T003")
+            .progress_updated_at
+            .is_none()
+    );
+    assert_eq!(task(&store, &host.token, "T001").progress_percent, Some(5));
+    let mut removed = moved.clone();
+    removed.tasks.retain(|t| t.id != "T001" && t.id != "T002");
+    store
+        .revise_plan(NAME, &host.token, &removed, true, 6)
+        .unwrap();
+    let mut readded = removed.clone();
+    readded.tasks.insert(0, row("T001", "-", "src/feature.rs"));
+    store
+        .revise_plan(NAME, &host.token, &readded, false, 7)
+        .unwrap();
+    assert!(
+        task(&store, &host.token, "T001")
+            .progress_updated_at
+            .is_none()
+    );
+}
+
+#[test]
+fn progress_does_not_cross_sessions_and_old_state_loads() {
+    let (_d, database, store, host, member, one, _three) = progress_setup();
+    // a second session with the same task ids
+    let other_host = store.create("other-team", "Eve", sub_plan()).unwrap();
+    let theirs = store
+        .claim("other-team", &other_host.token, "T001", None)
+        .unwrap()
+        .id;
+    store
+        .report_progress(
+            NAME,
+            &member.token,
+            "T001",
+            &one,
+            Some(vec![0, 1]),
+            None,
+            Some("mine".into()),
+        )
+        .unwrap();
+    let view = store.dashboard("other-team", &other_host.token).unwrap();
+    assert!(view.tasks.iter().all(|t| t.progress_updated_at.is_none()));
+    // credentials and claims do not work across sessions
+    assert!(
+        store
+            .report_progress(
+                "other-team",
+                &member.token,
+                "T001",
+                &one,
+                Some(vec![0]),
+                None,
+                None
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .report_progress(
+                NAME,
+                &other_host.token,
+                "T001",
+                &theirs,
+                Some(vec![0]),
+                None,
+                None
+            )
+            .is_err()
+    );
+    assert_eq!(task(&store, &host.token, "T001").subtasks_done, [0, 1]);
+
+    // old state without a progress key, and a partial progress blob, both load
+    assert!(raw_state(&database, NAME).contains("\"progress\""));
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection
+        .execute(
+            "UPDATE sessions SET state = json_remove(state, '$.progress') WHERE name = ?1",
+            [NAME],
+        )
+        .unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!((t.progress_percent, t.progress_kind), (None, None));
+    connection
+        .execute(
+            "UPDATE sessions SET state = json_set(state, '$.progress', json('{\"T001\":{\"note\":\"old\"}}')) WHERE name = ?1",
+            [NAME],
+        )
+        .unwrap();
+    let t = task(&store, &host.token, "T001");
+    assert_eq!(t.progress_note.as_deref(), Some("old"));
+    assert_eq!(t.progress_updated_at, Some(0));
+    assert_eq!(t.progress_kind, Some("subtasks"));
+    // a fresh session without progress serializes no progress key
+    assert!(!raw_state(&database, "other-team").contains("progress"));
+}
