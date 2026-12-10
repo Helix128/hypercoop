@@ -364,6 +364,32 @@ struct Session {
     task_revisions: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     progress: BTreeMap<String, Progress>,
+    #[serde(default)]
+    last_activity_at: u64,
+}
+
+/// What the admin overview shows per session: names and counts only, never secrets or text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdminSession {
+    pub name: String,
+    pub repository: String,
+    pub members: usize,
+    pub tasks_total: usize,
+    pub tasks_integrated: usize,
+    pub plan_revision: u64,
+    pub version: u64,
+    /// `None` when unknown (state older than activity tracking and nothing to derive it from).
+    pub last_activity_at: Option<u64>,
+    /// One of `active`, `idle` or `dormant`.
+    pub status: &'static str,
+    pub state_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdminOverview {
+    pub sessions: Vec<AdminSession>,
+    pub session_count: usize,
+    pub database_bytes: u64,
 }
 
 fn first_revision() -> u64 {
@@ -371,6 +397,16 @@ fn first_revision() -> u64 {
 }
 
 impl Session {
+    /// Recorded activity, or for older state the latest claim or integration; 0 is unknown.
+    fn activity(&self) -> u64 {
+        if self.last_activity_at > 0 {
+            return self.last_activity_at;
+        }
+        let claimed = self.reservations.values().map(|r| r.claimed_at);
+        let integrated = self.integrated_at.values().copied();
+        claimed.chain(integrated).max().unwrap_or(0)
+    }
+
     fn issue_member(&mut self, owner: &str, role: SessionRole) -> Result<Credentials, StoreError> {
         if self.members.len() >= MAX_SESSION_MEMBERS {
             return Err(StoreError::Conflict("session member limit reached".into()));
@@ -522,6 +558,7 @@ impl SessionStore {
             plan_history: Vec::new(),
             task_revisions: BTreeMap::new(),
             progress: BTreeMap::new(),
+            last_activity_at: now()?,
         };
         let mut credentials = session.issue_member(owner, SessionRole::Host)?;
         credentials.invitation = Some(session.rotate_invitation()?);
@@ -1022,12 +1059,92 @@ impl SessionStore {
         let mut session = load(&transaction, name)?;
         let result = operation(&mut session)?;
         session.version += 1;
+        session.last_activity_at = now()?;
         transaction.execute(
             "UPDATE sessions SET state = ?2 WHERE name = ?1",
             params![name, serde_json::to_string(&session)?],
         )?;
         transaction.commit()?;
         Ok(result)
+    }
+
+    /// Names and counts for the admin overview. The server authorizes the caller.
+    pub fn list_sessions(&self) -> Result<AdminOverview, StoreError> {
+        self.list_sessions_at(now()?)
+    }
+
+    /// Same as `list_sessions` with an explicit clock, in seconds since the epoch.
+    pub fn list_sessions_at(&self, now: u64) -> Result<AdminOverview, StoreError> {
+        let connection = self.connect()?;
+        let mut statement =
+            connection.prepare("SELECT name, state, length(CAST(state AS BLOB)) FROM sessions")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            let (name, state, bytes) = row?;
+            let session: Session = serde_json::from_str(&state)?;
+            let activity = session.activity();
+            let age = now.saturating_sub(activity);
+            let status = match activity {
+                0 => "dormant",
+                _ if age <= 24 * 60 * 60 => "active",
+                _ if age <= 7 * 24 * 60 * 60 => "idle",
+                _ => "dormant",
+            };
+            sessions.push(AdminSession {
+                name,
+                repository: session.plan.repository.clone(),
+                members: session.members.len(),
+                tasks_total: session.plan.tasks.len(),
+                tasks_integrated: session
+                    .plan
+                    .tasks
+                    .iter()
+                    .filter(|task| session.completed.contains_key(&task.id))
+                    .count(),
+                plan_revision: session.plan_revision,
+                version: session.version,
+                last_activity_at: (activity > 0).then_some(activity),
+                status,
+                state_bytes: bytes.max(0) as u64,
+            });
+        }
+        sessions.sort_by(|a, b| {
+            b.last_activity_at
+                .cmp(&a.last_activity_at)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let database_bytes = ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .map(|suffix| {
+                let mut path = self.path.clone().into_os_string();
+                path.push(suffix);
+                std::fs::metadata(path).map_or(0, |meta| meta.len())
+            })
+            .sum();
+        Ok(AdminOverview {
+            session_count: sessions.len(),
+            sessions,
+            database_bytes,
+        })
+    }
+
+    /// Removes the session row and with it every member and credential. The server authorizes.
+    pub fn delete_session(&self, name: &str) -> Result<(), StoreError> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = transaction.execute("DELETE FROM sessions WHERE name = ?1", [name])?;
+        if deleted == 0 {
+            return Err(StoreError::NotFound);
+        }
+        transaction.commit()?;
+        Ok(())
     }
 }
 
