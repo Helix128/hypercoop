@@ -334,7 +334,7 @@ function renderTeam(view, model) {
     button.type = 'button';
     button.setAttribute('aria-pressed', String(ui.member === member.id));
     const name = el('span', 'member-name', member.owner || member.id);
-    const role = el('span', 'member-role', member.role === 'host' ? ' host' : '');
+    const role = el('span', 'member-role', member.role ? ` ${member.role}` : '');
     name.append(role);
     const load = el('span', 'load');
     load.setAttribute('aria-hidden', 'true');
@@ -752,7 +752,6 @@ async function load() {
   const first = !ui.shown;
   render(true);
   ui.shown = true;
-  // Open on the frontier: the leftmost column that still has open work.
   // Open with the finish in view, scrolling no further than the frontier: the leftmost
   // column that still has open work.
   if (first && Number.isFinite(ui.frontier)) {
