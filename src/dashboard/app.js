@@ -10,6 +10,9 @@ const COL = 212;
 const LABEL = 158;
 const ROW = 88;
 const PAD = 48;
+const BAR = 124;
+const FIT_PAD = 32;
+const PAN_STEP = 80;
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const STATUS = {
@@ -18,6 +21,48 @@ const STATUS = {
   claimed: { label: 'In progress', since: 'In progress' },
   integrated: { label: 'Integrated', since: 'Integrated' },
 };
+// pure helpers begin (no DOM; unit-run by tests/sessions_dashboard.rs when Node is present)
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 4;
+const DRAG_PX = 4;
+const LAYOUT_LIMIT = 100000;
+const layoutKey = (session) => `hc.layout.${session}`;
+const clampZoom = (k) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(k) ? k : 1));
+
+// Percent shown for a task, or null: a number is never invented when the server sent none.
+function progressPercent(task) {
+  const value = task.progress_percent;
+  if (!task.progress_kind || typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+function progressLabel(task) {
+  if (progressPercent(task) === null) return null;
+  if (task.progress_kind === 'integrated') return 'integrated';
+  if (task.progress_kind === 'subtasks') {
+    const total = (task.subtasks || []).length;
+    const done = new Set(task.subtasks_done || []).size;
+    return `subtasks ${Math.min(done, total)}/${total}`;
+  }
+  return 'self-reported';
+}
+
+// Saved node positions: only known task ids with finite, in-range numbers survive.
+function parseLayout(text, ids) {
+  const out = new Map();
+  let data;
+  try { data = JSON.parse(text); } catch { return out; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return out;
+  for (const id of ids) {
+    if (!Object.hasOwn(data, id)) continue;
+    const at = data[id];
+    if (at && typeof at === 'object' && Number.isFinite(at.x) && Number.isFinite(at.y)
+      && Math.abs(at.x) <= LAYOUT_LIMIT && Math.abs(at.y) <= LAYOUT_LIMIT) out.set(id, { x: at.x, y: at.y });
+  }
+  return out;
+}
+// pure helpers end
+
 const ORDER = ['blocked', 'ready', 'claimed', 'integrated'];
 
 const $ = (id) => document.getElementById(id);
@@ -45,6 +90,13 @@ const ui = {
   returnFocus: null,
   nodes: new Map(),
   cards: new Map(),
+  vp: { x: 0, y: 0, k: 1 },
+  layout: new Map(),
+  layoutFor: null,
+  pos: new Map(),
+  drag: null,
+  suppress: false,
+  needFit: false,
 };
 
 let source = null;
@@ -224,6 +276,17 @@ function taskMeta(task, model) {
   return parts;
 }
 
+const isRevised = (task) => ui.view?.plan_revision > 0 && task.changed_in_revision === ui.view.plan_revision;
+
+function progressBar(task) {
+  const bar = el('progress', 'bar');
+  bar.max = 100;
+  bar.value = progressPercent(task);
+  bar.dataset.kind = task.progress_kind;
+  bar.setAttribute('aria-label', `${task.id} progress, ${progressLabel(task)}`);
+  return bar;
+}
+
 function bindSeen(node, id) {
   const clear = () => markSeen(id);
   node.addEventListener('pointerenter', clear);
@@ -245,6 +308,7 @@ function row(task, model, reason, tone) {
   button.append(icon);
   const head = el('span', 'row-head');
   head.append(el('span', 'row-id', task.id), el('span', 'row-title', task.description));
+  if (isRevised(task)) head.append(el('span', 'row-rev', `Rev ${task.changed_in_revision}`));
   const meta = el('span', 'row-meta');
   if (reason) {
     const chip = el('span', 'row-reason', reason);
@@ -254,6 +318,12 @@ function row(task, model, reason, tone) {
     for (const part of taskMeta(task, model)) meta.append(el('span', '', part));
   }
   button.append(head, meta);
+  const percent = progressPercent(task);
+  if (percent !== null) {
+    const line = el('span', 'row-progress');
+    line.append(progressBar(task), el('span', '', `${percent}% ${progressLabel(task)}`));
+    button.append(line);
+  }
   button.title = task.description;
   if (ui.unseen.has(task.id)) button.classList.add('is-unseen');
   if (ui.selected === task.id) button.setAttribute('aria-current', 'true');
@@ -263,18 +333,6 @@ function row(task, model, reason, tone) {
 }
 
 // ---------- rendering ----------
-
-// Fades the map's edge on any side with columns scrolled out of view.
-function edgeCue() {
-  const map = $('map');
-  // Trailing padding past the last label does not count as hidden work.
-  const before = map.scrollLeft > PAD;
-  const after = map.scrollWidth - map.scrollLeft - map.clientWidth > PAD;
-  map.classList.toggle('has-before', before);
-  map.classList.toggle('has-after', after);
-  $('map-before').hidden = map.hidden || !before;
-  $('map-after').hidden = map.hidden || !after;
-}
 
 function render(changed = false) {
   const view = ui.view;
@@ -294,6 +352,7 @@ function render(changed = false) {
     .slice(0, 40)
     .map((task) => { const li = el('li'); li.append(glyph(task.status)); return li; }));
 
+  renderRevision(view);
   renderQueue(view, model);
   renderTeam(view, model);
   renderMap(view, model);
@@ -307,6 +366,26 @@ function renderChanges() {
   const changes = $('changes');
   changes.hidden = ui.unseen.size === 0;
   changes.textContent = ui.unseen.size === 1 ? '1 change since you looked' : `${ui.unseen.size} changes since you looked`;
+}
+
+function renderRevision(view) {
+  const button = $('revision');
+  const known = Number.isFinite(view.plan_revision);
+  button.hidden = !known;
+  if (!known) { $('history').hidden = true; return; }
+  button.textContent = `Plan revision ${view.plan_revision}`;
+  const count = (list) => (list.length >= 50 ? '50+' : String(list.length));
+  const history = [...(view.plan_history || [])].sort((a, b) => b.revision - a.revision);
+  $('history-empty').hidden = history.length > 0;
+  $('history-list').replaceChildren(...history.map((entry) => {
+    const li = el('li');
+    li.append(
+      el('strong', '', `Revision ${entry.revision}`),
+      el('span', 'history-when', `${new Date(entry.time * 1000).toLocaleString()} by ${entry.host}`),
+      el('span', 'history-counts', `${count(entry.added)} added, ${count(entry.changed)} changed, ${count(entry.removed)} removed`),
+    );
+    return li;
+  }));
 }
 
 function renderQueue(view, model) {
@@ -364,6 +443,12 @@ function renderTeam(view, model) {
 
 function renderMap(view, model) {
   const root = $('map-svg');
+  if (ui.layoutFor !== view.name) {
+    ui.layoutFor = view.name;
+    let saved = null;
+    try { saved = localStorage.getItem(layoutKey(view.name)); } catch { /* storage blocked: auto layout only */ }
+    ui.layout = parseLayout(saved, view.tasks.map((t) => t.id));
+  }
   const columns = new Map();
   for (const task of view.tasks) {
     const key = model.layer.get(task.id);
@@ -382,25 +467,81 @@ function renderMap(view, model) {
     list.forEach((t, i) => rowOf.set(t.id, i));
   }
   const tallest = Math.max(1, ...[...columns.values()].map((c) => c.length));
-  const position = new Map();
+  const auto = new Map();
   for (const [key, list] of columns) {
     const offset = (tallest - list.length) * ROW / 2;
-    list.forEach((t, i) => position.set(t.id, { x: PAD + key * COL, y: PAD + offset + i * ROW }));
+    list.forEach((t, i) => auto.set(t.id, { x: PAD + key * COL, y: PAD + offset + i * ROW }));
   }
-  const width = PAD * 2 + Math.max(0, ...columns.keys()) * COL + LABEL + 20;
-  ui.frontier = Math.min(...view.tasks.filter((t) => t.status !== 'integrated').map((t) => position.get(t.id).x), Infinity);
-  const height = PAD * 2 + (tallest - 1) * ROW + 40;
-  root.setAttribute('width', width);
-  root.setAttribute('height', height);
-  root.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  // Positions the user dragged win over the automatic layout; stale ids drop out.
+  ui.pos = new Map(view.tasks.map((t) => [t.id, ui.layout.get(t.id) ?? auto.get(t.id)]));
+  for (const id of [...ui.layout.keys()]) if (!ui.pos.has(id)) ui.layout.delete(id);
 
-  let edges = root.querySelector('.edges');
-  if (!edges) { edges = svg('g', { class: 'edges', 'aria-hidden': 'true' }); root.prepend(edges); }
-  edges.replaceChildren();
+  let world = root.querySelector('.world');
+  if (!world) {
+    world = svg('g', { class: 'world' });
+    world.append(svg('g', { class: 'edges', 'aria-hidden': 'true' }));
+    root.append(world);
+    applyView();
+  }
+  drawEdges();
+
+  const live = new Set();
   for (const task of view.tasks) {
-    const to = position.get(task.id);
+    live.add(task.id);
+    let node = ui.nodes.get(task.id);
+    if (!node) {
+      node = buildNode(task.id);
+      ui.nodes.set(task.id, node);
+      world.append(node);
+    }
+    placeNode(task.id);
+    node.dataset.status = task.status;
+    node.querySelector('.node-title').textContent = clip(task.description, 24);
+    const meta = node.querySelector('.node-meta');
+    const stalled = model.stalled(task);
+    meta.textContent = stalled ? `Stalled · ${model.holderName(task)}` : task.status === 'claimed' ? `${model.holderName(task)} · ${model.age(task) === null ? 'time unknown' : duration(model.age(task))}` : STATUS[task.status].label;
+    meta.classList.toggle('is-alert', stalled);
+    const percent = progressPercent(task);
+    node.querySelector('.node-bar').classList.toggle('is-off', percent === null);
+    const fill = node.querySelector('.node-bar-fill');
+    fill.classList.toggle('is-off', percent === null);
+    fill.classList.toggle('is-reported', task.progress_kind === 'reported');
+    fill.setAttribute('width', String((percent ?? 0) * BAR / 100));
+    const text = node.querySelector('.node-pct');
+    text.classList.toggle('is-off', percent === null);
+    text.textContent = percent === null ? '' : `${percent}%`;
+    const revised = isRevised(task);
+    node.querySelector('.node-rev').classList.toggle('is-off', !revised);
+    node.classList.toggle('is-attention', stalled || (task.status === 'ready' && model.critical.has(task.id)));
+    node.classList.toggle('is-unseen', ui.unseen.has(task.id));
+    node.setAttribute('aria-selected', String(ui.selected === task.id));
+    const progress = percent === null ? '' : `, ${percent} percent, ${progressLabel(task)}`;
+    node.setAttribute('aria-label', `${task.id}, ${STATUS[task.status].label}${task.status === 'claimed' ? `, held by ${model.holderName(task)}` : ''}${model.critical.has(task.id) ? ', on the critical path' : ''}${stalled ? ', stalled' : ''}${progress}${revised ? ', changed in the latest plan revision' : ''}. ${task.description}`);
+    node.querySelector('title').textContent = task.description;
+  }
+  for (const [id, node] of ui.nodes) {
+    if (!live.has(id)) { node.remove(); ui.nodes.delete(id); }
+  }
+  if (!ui.activeNode || !ui.nodes.has(ui.activeNode)) ui.activeNode = view.tasks[0]?.id ?? null;
+  for (const [id, node] of ui.nodes) node.setAttribute('tabindex', id === ui.activeNode ? '0' : '-1');
+  applyFocus();
+}
+
+function placeNode(id) {
+  const at = ui.pos.get(id);
+  const node = ui.nodes.get(id);
+  if (at && node) node.style.transform = `translate(${at.x}px, ${at.y}px)`;
+}
+
+function drawEdges() {
+  const edges = $('map-svg').querySelector('.edges');
+  if (!edges || !ui.model) return;
+  const model = ui.model;
+  const paths = [];
+  for (const task of ui.view.tasks) {
+    const to = ui.pos.get(task.id);
     for (const dep of task.dependencies) {
-      const from = position.get(dep);
+      const from = ui.pos.get(dep);
       if (!from) continue;
       // Run along the source's rail to the last gutter, then bend into the target.
       const rail = Math.max(from.x, to.x - COL) + LABEL + 12;
@@ -412,39 +553,145 @@ function renderMap(view, model) {
       path.dataset.to = task.id;
       if (model.byId.get(dep).status === 'integrated') path.classList.add('is-done');
       if (model.trunk(dep, task.id)) path.classList.add('is-trunk');
-      edges.append(path);
+      paths.push(path);
     }
   }
+  edges.replaceChildren(...paths);
+  if (ui.selected || ui.member) applyFocus();
+}
 
-  const live = new Set();
-  for (const task of view.tasks) {
-    live.add(task.id);
-    let node = ui.nodes.get(task.id);
-    if (!node) {
-      node = buildNode(task.id);
-      ui.nodes.set(task.id, node);
-      root.append(node);
-    }
-    const { x, y } = position.get(task.id);
-    node.style.transform = `translate(${x}px, ${y}px)`;
-    node.dataset.status = task.status;
-    node.querySelector('.node-title').textContent = clip(task.description, 24);
-    const meta = node.querySelector('.node-meta');
-    const stalled = model.stalled(task);
-    meta.textContent = stalled ? `Stalled · ${model.holderName(task)}` : task.status === 'claimed' ? `${model.holderName(task)} · ${model.age(task) === null ? 'time unknown' : duration(model.age(task))}` : STATUS[task.status].label;
-    meta.classList.toggle('is-alert', stalled);
-    node.classList.toggle('is-attention', stalled || (task.status === 'ready' && model.critical.has(task.id)));
-    node.classList.toggle('is-unseen', ui.unseen.has(task.id));
-    node.setAttribute('aria-selected', String(ui.selected === task.id));
-    node.setAttribute('aria-label', `${task.id}, ${STATUS[task.status].label}${task.status === 'claimed' ? `, held by ${model.holderName(task)}` : ''}${model.critical.has(task.id) ? ', on the critical path' : ''}${stalled ? ', stalled' : ''}. ${task.description}`);
-    node.querySelector('title').textContent = task.description;
+// ---------- pan, zoom, drag ----------
+
+function applyView() {
+  const { x, y, k } = ui.vp;
+  $('map-svg').querySelector('.world')?.setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
+  $('zoom-level').textContent = `${Math.round(k * 100)}%`;
+}
+
+function zoomAt(next, px, py) {
+  const vp = ui.vp;
+  const k = clampZoom(next);
+  vp.x = px - (px - vp.x) * k / vp.k;
+  vp.y = py - (py - vp.y) * k / vp.k;
+  vp.k = k;
+  applyView();
+}
+
+function fit() {
+  const map = $('map');
+  const width = map.clientWidth;
+  const height = map.clientHeight;
+  if (!ui.pos.size) return;
+  if (!width || !height) { ui.needFit = true; return; }
+  ui.needFit = false;
+  const spots = [...ui.pos.values()];
+  const left = Math.min(...spots.map((p) => p.x)) - 22;
+  const right = Math.max(...spots.map((p) => p.x)) + LABEL + 8;
+  const top = Math.min(...spots.map((p) => p.y)) - 28;
+  const bottom = Math.max(...spots.map((p) => p.y)) + 40;
+  const k = clampZoom(Math.min(1, (width - 2 * FIT_PAD) / (right - left), (height - 2 * FIT_PAD) / (bottom - top)));
+  ui.vp = { k, x: (width - (right - left) * k) / 2 - left * k, y: (height - (bottom - top) * k) / 2 - top * k };
+  applyView();
+}
+
+function saveLayout() {
+  try {
+    if (ui.layout.size) localStorage.setItem(layoutKey(ui.layoutFor), JSON.stringify(Object.fromEntries(ui.layout)));
+    else localStorage.removeItem(layoutKey(ui.layoutFor));
+  } catch { /* storage blocked or full: the layout lasts for this page only */ }
+}
+
+function resetLayout() {
+  ui.layout.clear();
+  saveLayout();
+  if (ui.view) { renderMap(ui.view, ui.model); fit(); }
+}
+
+// Pan just enough to bring a node fully into view.
+function panIntoView(id) {
+  const at = ui.pos.get(id);
+  const map = $('map');
+  if (!at || !map.clientWidth) return;
+  const { x, y, k } = ui.vp;
+  const edge = (lo, hi, size, offset) => {
+    const a = offset + lo * k;
+    const b = offset + hi * k;
+    return a < 24 ? 24 - a : b > size - 24 ? size - 24 - b : 0;
+  };
+  ui.vp.x += edge(at.x - 22, at.x + LABEL + 8, map.clientWidth, x);
+  ui.vp.y += edge(at.y - 28, at.y + 40, map.clientHeight, y);
+  applyView();
+}
+
+function dragStart(event) {
+  if (event.button !== 0 || !event.isPrimary) return;
+  const id = event.target.closest?.('.node')?.dataset.id;
+  ui.drag = { pointer: event.pointerId, id: ui.pos.has(id) ? id : null, x: event.clientX, y: event.clientY, moved: false, from: { ...ui.vp }, at: ui.pos.get(id) };
+}
+
+function dragMove(event) {
+  const drag = ui.drag;
+  if (!drag || event.pointerId !== drag.pointer) return;
+  const dx = event.clientX - drag.x;
+  const dy = event.clientY - drag.y;
+  // Under DRAG_PX it is still a click; capture only once it is a real drag.
+  if (!drag.moved) {
+    if (Math.hypot(dx, dy) < DRAG_PX) return;
+    drag.moved = true;
+    try { $('map').setPointerCapture(event.pointerId); } catch { /* pointer already gone */ }
+    $('map').classList.add('is-dragging');
   }
-  for (const [id, node] of ui.nodes) {
-    if (!live.has(id)) { node.remove(); ui.nodes.delete(id); }
+  if (drag.id) {
+    const clamp = (v) => Math.min(LAYOUT_LIMIT, Math.max(-LAYOUT_LIMIT, v));
+    const at = { x: clamp(drag.at.x + dx / ui.vp.k), y: clamp(drag.at.y + dy / ui.vp.k) };
+    ui.layout.set(drag.id, at);
+    ui.pos.set(drag.id, at);
+    placeNode(drag.id);
+    drawEdges();
+  } else {
+    ui.vp.x = drag.from.x + dx;
+    ui.vp.y = drag.from.y + dy;
+    applyView();
   }
-  if (!ui.activeNode || !ui.nodes.has(ui.activeNode)) ui.activeNode = view.tasks[0]?.id ?? null;
-  for (const [id, node] of ui.nodes) node.setAttribute('tabindex', id === ui.activeNode ? '0' : '-1');
-  applyFocus();
+}
+
+function dragEnd(event) {
+  const drag = ui.drag;
+  if (!drag || event.pointerId !== drag.pointer) return;
+  ui.drag = null;
+  $('map').classList.remove('is-dragging');
+  if (!drag.moved) return;
+  if (drag.id) saveLayout();
+  // The click that follows a drag must not open the inspector.
+  ui.suppress = true;
+  setTimeout(() => { ui.suppress = false; }, 0);
+}
+
+function mapKeys(event) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const map = $('map');
+  const pan = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[event.key];
+  if (pan && !event.shiftKey) {
+    ui.vp.x += pan[0] * PAN_STEP;
+    ui.vp.y += pan[1] * PAN_STEP;
+    applyView();
+  } else if (event.key === '+' || event.key === '=') {
+    zoomAt(ui.vp.k * 1.25, map.clientWidth / 2, map.clientHeight / 2);
+  } else if (event.key === '-' || event.key === '_') {
+    zoomAt(ui.vp.k / 1.25, map.clientWidth / 2, map.clientHeight / 2);
+  } else if (event.key === '0') {
+    fit();
+  } else {
+    return;
+  }
+  event.preventDefault();
+}
+
+function wheelZoom(event) {
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+  const frame = $('map').getBoundingClientRect();
+  zoomAt(ui.vp.k * Math.exp(-event.deltaY * unit * 0.0015), event.clientX - frame.left, event.clientY - frame.top);
 }
 
 function buildNode(id) {
@@ -454,6 +701,7 @@ function buildNode(id) {
     svg('title'),
     svg('rect', { class: 'node-hit', x: -22, y: -28, width: LABEL + 30, height: 68, rx: 10 }),
     svg('rect', { class: 'node-ring', x: -22, y: -28, width: LABEL + 30, height: 68, rx: 10 }),
+    svg('circle', { class: 'node-rev', cx: -17, cy: -23, r: 5 }),
     svg('path', { class: 'node-attention', d: 'M-9 -19h18l10 10v18l-10 10h-18l-10 -10v-18z' }),
   );
   const shape = octagon(svg('svg', { x: -14, y: -14, width: 28, height: 28, viewBox: '0 0 24 24', overflow: 'visible' }));
@@ -464,10 +712,13 @@ function buildNode(id) {
     label,
     svg('text', { class: 'node-title', x: 22, y: 17 }),
     svg('text', { class: 'node-meta', x: 22, y: 33 }),
+    svg('text', { class: 'node-pct', x: LABEL, y: -7, 'text-anchor': 'end' }),
+    svg('rect', { class: 'node-bar', x: 22, y: 37, width: BAR, height: 3, rx: 1.5 }),
+    svg('rect', { class: 'node-bar-fill', x: 22, y: 37, width: 0, height: 3, rx: 1.5 }),
     svg('path', { class: 'node-notch', d: `M${LABEL - 6} -28h14v14z` }),
   );
   bindSeen(node, id);
-  node.addEventListener('click', () => select(id, { from: node }));
+  node.addEventListener('click', () => { if (!ui.suppress) select(id, { from: node }); });
   node.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -477,6 +728,7 @@ function buildNode(id) {
   node.addEventListener('focus', () => {
     ui.activeNode = id;
     for (const [key, other] of ui.nodes) other.setAttribute('tabindex', key === id ? '0' : '-1');
+    if (node.matches(':focus-visible')) panIntoView(id);
   });
   return node;
 }
@@ -582,12 +834,16 @@ function renderInspector() {
     facts.push(['Commit', task.commit || 'Not recorded', false, Boolean(task.commit)]);
   }
   facts.push(['Critical path', onPath ? 'Yes' : 'No']);
+  if (task.changed_in_revision > 0) {
+    facts.push(['Plan', isRevised(task) ? `Changed in revision ${task.changed_in_revision}, the latest` : `Last changed in revision ${task.changed_in_revision}`]);
+  }
   $('inspect-facts').replaceChildren(...facts.flatMap(([term, value, alert, code]) => {
     const dd = el('dd', alert ? 'is-alert' : '');
     if (code) dd.append(el('code', '', value)); else dd.textContent = value;
     return [el('dt', '', term), dd];
   }));
 
+  renderProgress(task);
   chips($('inspect-deps'), task.dependencies, 'Nothing. It can start any time.');
   chips($('inspect-unlocks'), model.unlocks.get(task.id), 'Nothing waits on it.');
   // The session plan carries criterion IDs only; their text lives in the project's PRD.
@@ -597,6 +853,46 @@ function renderInspector() {
     : 'No acceptance criteria listed.';
   $('inspect-acceptance').replaceChildren(...task.acceptance.map((a) => el('li', '', a)));
   $('inspect-files').replaceChildren(...(task.files.length ? task.files.map((f) => el('li', '', f)) : [el('li', '', 'None listed')]));
+}
+
+function renderProgress(task) {
+  const percent = progressPercent(task);
+  const subtasks = task.subtasks || [];
+  $('inspect-progress-section').hidden = percent === null && !subtasks.length;
+  const bar = $('inspect-progress');
+  bar.hidden = percent === null;
+  const text = $('inspect-progress-text');
+  const note = $('inspect-progress-note');
+  const time = $('inspect-progress-time');
+  note.hidden = time.hidden = true;
+  note.textContent = '';
+  text.textContent = '';
+  if (percent !== null) {
+    bar.value = percent;
+    bar.dataset.kind = task.progress_kind;
+    bar.setAttribute('aria-label', `${task.id} progress, ${progressLabel(task)}`);
+    text.textContent = `${percent}% · ${progressLabel(task)}`;
+    if (task.progress_kind === 'reported') {
+      note.hidden = false;
+      note.textContent = 'Self-reported by whoever holds the task. Not verified.';
+    }
+    if (task.progress_note) {
+      const line = el('span', 'progress-note', task.progress_note);
+      note.hidden = false;
+      note.append(note.textContent ? ' ' : '', line);
+    }
+    if (task.progress_updated_at > 0) {
+      time.hidden = false;
+      const ago = Math.max(0, now() - task.progress_updated_at);
+      time.textContent = `Updated ${duration(ago)} ago`;
+    }
+  }
+  const done = new Set(task.subtasks_done || []);
+  $('inspect-subtasks').replaceChildren(...subtasks.map((name, i) => {
+    const li = el('li', done.has(i) ? 'is-done' : '');
+    li.append(el('span', 'sr', done.has(i) ? 'Done: ' : 'Open: '), name);
+    return li;
+  }));
 }
 
 function chips(list, ids, empty) {
@@ -633,22 +929,19 @@ function select(id, { fly = false, from = null } = {}) {
   for (const [key, node] of ui.nodes) node.setAttribute('aria-selected', String(key === id));
   renderInspector();
   applyFocus();
-  if (fly || ui.mode === 'map') flyTo(id);
+  if (fly) flyTo(id);
+  else if (ui.mode === 'map') panIntoView(id);
   if (matchMedia('(max-width: 900px)').matches) $('inspect-close').focus();
 }
 
+// Centers the node, keeping the current zoom.
 function flyTo(id) {
-  if (ui.mode !== 'map') return;
-  const node = ui.nodes.get(id);
+  const at = ui.pos.get(id);
   const map = $('map');
-  if (!node) return;
-  const box = node.getBoundingClientRect();
-  const frame = map.getBoundingClientRect();
-  map.scrollTo({
-    left: map.scrollLeft + box.left - frame.left - frame.width / 2 + box.width / 2,
-    top: map.scrollTop + box.top - frame.top - frame.height / 2 + box.height / 2,
-    behavior: reduceMotion.matches ? 'auto' : 'smooth',
-  });
+  if (ui.mode !== 'map' || !at || !map.clientWidth) return;
+  ui.vp.x = map.clientWidth / 2 - (at.x + LABEL / 2) * ui.vp.k;
+  ui.vp.y = map.clientHeight / 2 - (at.y + 6) * ui.vp.k;
+  applyView();
 }
 
 function closeInspector() {
@@ -683,7 +976,8 @@ function setMode(mode) {
   $('view-board').setAttribute('aria-pressed', String(mode === 'board'));
   $('map').hidden = mode !== 'map';
   $('board').hidden = mode !== 'board';
-  edgeCue();
+  $('map-tools').hidden = mode !== 'map';
+  if (mode === 'map' && ui.needFit) fit();
   if (mode === 'map' && ui.selected) flyTo(ui.selected);
 }
 
@@ -720,8 +1014,8 @@ function spatialMove(event) {
   }
   if (!best) return;
   event.preventDefault();
-  best.focus();
-  best.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  best.focus({ preventScroll: true });
+  panIntoView(best.dataset.id);
 }
 
 // ---------- data ----------
@@ -770,13 +1064,7 @@ async function load() {
   const first = !ui.shown;
   render(true);
   ui.shown = true;
-  // Open with the finish in view, scrolling no further than the frontier: the leftmost
-  // column that still has open work.
-  if (first && Number.isFinite(ui.frontier)) {
-    const map = $('map');
-    map.scrollLeft = Math.max(0, Math.min(map.scrollWidth - map.clientWidth, ui.frontier - PAD));
-  }
-  edgeCue();
+  if (first) fit();
   // A #T012 style link opens straight onto that task.
   const linked = decodeURIComponent(location.hash.slice(1));
   if (first && linked === 'board') setMode('board');
@@ -834,6 +1122,11 @@ function showSignIn(message = '') {
   for (const node of ui.nodes.values()) node.remove();
   ui.nodes.clear();
   ui.cards.clear();
+  ui.layoutFor = null;
+  ui.layout = new Map();
+  ui.pos = new Map();
+  ui.vp = { x: 0, y: 0, k: 1 };
+  $('map-svg').querySelector('.world')?.remove();
   $('board').replaceChildren();
   $('desk').hidden = true;
   $('signin').hidden = false;
@@ -907,15 +1200,23 @@ for (const node of document.querySelectorAll('svg.glyph')) {
 $('login').addEventListener('submit', signIn);
 $('logout').addEventListener('click', signOut);
 $('view-map').addEventListener('click', () => setMode('map'));
-$('map').addEventListener('scroll', edgeCue, { passive: true });
-const page = (direction) => {
-  const map = $('map');
-  const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-  map.scrollBy({ left: direction * (map.clientWidth - COL), behavior });
-};
-$('map-before').addEventListener('click', () => page(-1));
-$('map-after').addEventListener('click', () => page(1));
-addEventListener('resize', edgeCue);
+const mapEl = $('map');
+mapEl.addEventListener('pointerdown', dragStart);
+mapEl.addEventListener('pointermove', dragMove);
+mapEl.addEventListener('pointerup', dragEnd);
+mapEl.addEventListener('pointercancel', dragEnd);
+mapEl.addEventListener('lostpointercapture', dragEnd);
+mapEl.addEventListener('wheel', wheelZoom, { passive: false });
+mapEl.addEventListener('keydown', mapKeys);
+// The browser may scroll a focused node into view; the map pans with its own transform instead.
+mapEl.addEventListener('scroll', () => { mapEl.scrollLeft = 0; mapEl.scrollTop = 0; }, { passive: true });
+$('map-fit').addEventListener('click', fit);
+$('map-reset').addEventListener('click', resetLayout);
+$('revision').addEventListener('click', () => {
+  const open = $('history').hidden;
+  $('history').hidden = !open;
+  $('revision').setAttribute('aria-expanded', String(open));
+});
 $('view-board').addEventListener('click', () => setMode('board'));
 $('inspect-close').addEventListener('click', closeInspector);
 $('map-svg').addEventListener('keydown', spatialMove);
