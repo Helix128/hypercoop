@@ -5,7 +5,7 @@
 - **See your own work.** Run it on your machine and open the dashboard in a browser to follow the task graph, what is in progress, and what is ready next, without reading `docs/TASKS.md` or JSON output.
 - **Work with other people.** Host it where your team can reach it. Everyone links their clone to the same session, claims tasks through the server so two people never take the same one, and watches the same live dashboard.
 
-Shared sessions coordinate task state, not source files or remote execution. Each participant needs a separate clone of the same repository, matching validated contracts and an `origin` remote identifying that repository. A session is a long-lived workspace for one repository identity and one team. It is not a snapshot of one plan: it lives until the host closes it, and the plan inside it changes through revisions (see [Revise the plan](#revise-the-plan)). Create a new session only for a different repository or a different team. A change of plan, a new feature, or a pivot is not a reason for a new session; revise the plan instead. Existing local mode continues when no session is linked.
+Shared sessions coordinate task state, not source files or remote execution. Each participant needs a separate clone of the same repository, matching validated contracts and an `origin` remote identifying that repository. A session is a long-lived workspace for one repository identity and one team. It is not a snapshot of one plan: it persists on the server until the server operator deletes it, and the plan inside it changes through revisions (see [Revise the plan](#revise-the-plan)). Create a new session only for a different repository or a different team. A change of plan, a new feature, or a pivot is not a reason for a new session; revise the plan instead. Existing local mode continues when no session is linked.
 
 ## Ask your agent
 
@@ -94,7 +94,7 @@ The dashboard shows:
 - **Plan revision:** the header shows the current plan revision; select it to open the revision history.
 - **Inspector:** a task's description, status and time in state, holder and client, what it waits on and unlocks, its acceptance criteria IDs, and the files it touches, with its progress bar, note, and a read-only subtask checklist.
 
-Progress appears as a bar on each task in the map, the board, and the inspector, labelled "self-reported" or "integrated", with the finished and total subtasks. Tasks with no percent show no bar.
+Progress appears as a bar on each task in the map, the board, and the inspector, labelled "integrated" for an integrated task, "subtasks n/total" when it is derived from the finished subtasks, and "self-reported" when it is a percent the holder reported. Tasks with no percent show no bar.
 
 Map controls:
 
@@ -114,7 +114,7 @@ The plan stays in Git; the session holds the validated snapshot of the host's ch
 
 1. Edit `docs/TASKS.md` (and the PRD and architecture if needed) in the host's clone.
 2. Preview with `hypercoop session plan check`. It sends the plan to the server and reports what would be added, changed, removed, and released, plus warnings (critical path length before and after, new tasks without `files:`). Nothing is written.
-3. Apply with `hypercoop session plan push`. The push carries the revision you previewed against, so it is rejected if someone else revised the plan in between; run `check` again.
+3. Apply with `hypercoop session plan push`. The terminal command reads the live revision when it runs and sends it with the plan, so a push is rejected only if the plan changes between that read and the server's check. Run `check` first to see what you are about to apply. In the agent chat the push is bound to the exact plan and revision that the human approved, so a concurrent change gives a conflict instead of applying something unreviewed.
 
 ```sh
 hypercoop session plan check [--release-claims] [--json]
@@ -127,13 +127,13 @@ A push bumps the plan revision, and the dashboard shows the new revision and kee
 - removes a task that remaining tasks depend on (the error names the dependents);
 - removes or changes an integrated task, or gives one an unfinished dependency. The server's own record of what is integrated decides, so `[x]` marks in your file are ignored for integrated tasks, and marking a task `[x]` that the server has not integrated is rejected;
 - removes a claimed task or changes its dependencies, files, class, or criteria, or gives it a dependency that is not yet integrated, unless you pass `--release-claims`, which releases those claims in the same transaction. A description-only change to a claimed task is allowed;
-- adds file scopes that overlap the files of other active claims;
+- adds file scopes that overlap the files of other active claims (this check applies to implementation tasks and skips research tasks);
 - has more than 200 tasks, more than 20 subtasks on a task, or is identical to the live plan (a no-op does not bump the revision);
 - is based on a stale revision, or belongs to a different repository identity.
 
 Only the host can run `plan check` and `plan push`; both work even though the host's checkout differs from the live plan, and after a push the host's checkout is the live plan. Participants keep working with read-only commands such as `hypercoop ready`, which print a notice when their checkout differs from the live plan. A mutating call (`claim`, `release`, `progress`) fails with an error that names the live revision; update the checkout (pull the host's commit with the new contracts) and retry. Claims released by `--release-claims` disappear from their holders, who see it on their next `ready`.
 
-From the agent chat, the `session_plan` MCP tool takes `action` of `check` or `push` and an optional `release_claims`. `check` returns the preview. `push` asks the human to approve through the client's own prompt, which names the session, the revision numbers, and the counts and IDs of added, changed, removed, and released tasks and the warnings. Only an explicit accept applies the revision. If you decline, the client has no elicitation support, or you are not the host, the tool returns an error with the `hypercoop session plan push` command to run in a terminal. No argument can approve the push.
+From the agent chat, the `session_plan` MCP tool takes `action` of `check` or `push` and an optional `release_claims`. `check` returns the preview. `push` asks the human to approve through the client's own prompt, which names the session, the revision numbers, and the counts and IDs of added, changed, removed, and released tasks and the warnings. Only an explicit accept applies the revision. If you decline or cancel, or the client has no elicitation support, the tool returns an error that includes the `hypercoop session plan push` command to run in a terminal. A member who is not the host gets an error from the server without that command, because only the host can push. No argument can approve the push.
 
 A server and clients that predate plan revisions cannot read a `TASKS.md` that uses `subtasks:`; upgrade them together (see [Upgrades](#upgrades)).
 
@@ -152,7 +152,7 @@ hypercoop session progress T005 --subtasks 0,1 --note "validation in review"
 hypercoop session progress T006 --percent 40
 ```
 
-`--subtasks` lists the zero-based indexes of the finished subtasks (the first subtask is 0) and replaces the earlier list; indexes must be in range. `--percent` (0 to 100) is accepted only for a task with no subtasks. `--note` is at most 140 characters, without control characters. The MCP tool `session_progress` takes `task`, `subtasks_done`, `percent`, and `note`, and uses your live claim. Only the claim holder can report, and only on a claimed task: unclaimed and integrated tasks are rejected.
+`--subtasks` lists the zero-based indexes of the finished subtasks (0 is the first subtask, so `--subtasks 0,1` marks the first two; the `1,2` in the command's usage line is only a format example) and replaces the earlier list; indexes must be in range. `--percent` (0 to 100) is accepted only for a task with no subtasks. `--note` is at most 140 characters, without control characters. The MCP tool `session_progress` takes `task`, `subtasks_done`, `percent`, and `note`, and uses your live claim. Only the claim holder can report, and only on a claimed task: unclaimed and integrated tasks are rejected.
 
 The server derives the displayed percent. An integrated task is 100. A task with subtasks shows finished subtasks over total. Any other task shows the self-reported percent, or no percent if none was reported; Hypercoop does not invent a number. Progress is self-reported by the holder and labelled that way on the dashboard; only integration is verified. It is cleared when the claim is released, revoked, or completed, and when a plan revision changes the task's subtasks.
 
