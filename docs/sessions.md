@@ -5,7 +5,7 @@
 - **See your own work.** Run it on your machine and open the dashboard in a browser to follow the task graph, what is in progress, and what is ready next, without reading `docs/TASKS.md` or JSON output.
 - **Work with other people.** Host it where your team can reach it. Everyone links their clone to the same session, claims tasks through the server so two people never take the same one, and watches the same live dashboard.
 
-Shared sessions coordinate task state, not source files or remote execution. Each participant needs a separate clone of the same repository, matching validated contracts and an `origin` remote identifying that repository. A session is a long-lived workspace for one repository identity and one team. It is not a snapshot of one plan: it persists on the server until the server operator deletes it, and the plan inside it changes through revisions (see [Revise the plan](#revise-the-plan)). Create a new session only for a different repository or a different team. A change of plan, a new feature, or a pivot is not a reason for a new session; revise the plan instead. Existing local mode continues when no session is linked.
+Shared sessions coordinate task state, not source files or remote execution. Each participant needs a separate clone of the same repository, matching validated contracts and an `origin` remote identifying that repository. A session is a long-lived workspace for one repository identity and one team. It is not a snapshot of one plan: it persists on the server until the server owner deletes it (see [Admin dashboard](#admin-dashboard)), and the plan inside it changes through revisions (see [Revise the plan](#revise-the-plan)). Create a new session only for a different repository or a different team. A change of plan, a new feature, or a pivot is not a reason for a new session; revise the plan instead. Existing local mode continues when no session is linked.
 
 ## Ask your agent
 
@@ -108,6 +108,46 @@ Changes arrive live over Server-Sent Events, with no polling, and stay marked un
 
 Each credential can keep up to 4 live dashboard streams open, for example one per tab or screen. Opening another closes that credential's oldest stream, so reloading a page never waits for its previous connection to time out. Revoking a member closes their streams and signs them out.
 
+## Admin dashboard
+
+The admin dashboard is for the server owner, the person who holds the admin secret. It lives at `/admin`, is separate from every session, and is not reachable with a member credential or a session dashboard cookie. Use it to see which sessions exist and to delete the ones you no longer need.
+
+Open it with:
+
+```sh
+hypercoop admin dashboard [--server <origin>] [--secret-file <path>]
+```
+
+`--server` defaults to the server of the session linked in the current clone and is required when none is linked. `--secret-file` defaults to `<config>/hypercoop/admin-token`, the file used by `create`. The same checks apply as for `create`: the file must be private (mode 600) and the server must be trusted (`hypercoop session trust <your-server>`; loopback is always trusted). The browser opens on `/admin` already signed in, or the link is printed if no browser can be started. There is no field to type the admin secret into the page. After a page reload the list still loads while the sign-in cookie lasts (up to an hour), but Delete stays disabled; run `hypercoop admin dashboard` again to delete, because the delete token lives only in page memory.
+
+The page lists every session with its name, repository identity, member count, tasks integrated over total, plan revision, stored size, last activity, and status, and shows the session count and the total database size on disk (the database file plus its `-wal`, `-shm`, and `-journal` files). The list can be sorted by name, size, or last activity and refreshes every 30 seconds while the tab is visible. Status comes from the last successful change to the session (reads and plan previews do not count): `active` within the last 24 hours, `idle` within 7 days, and `dormant` otherwise. A session with no recorded activity is shown as `dormant`, with its last activity as unknown. The size is the stored session state in bytes.
+
+From a terminal:
+
+```sh
+hypercoop admin list [--json] [--server <origin>] [--secret-file <path>]
+hypercoop admin delete <name> [--server <origin>] [--secret-file <path>]
+```
+
+`admin list` prints the same table (last activity as a Unix time), or JSON with `--json`. `admin delete` shows what will be removed and asks you to type the session name on the terminal. It fails when there is no terminal, and no flag skips the confirmation. In the dashboard, Delete opens a panel where you must type the exact session name.
+
+Deleting a session is irreversible. It removes the session, its members, and their credentials in one step and ends that session's open dashboard and event streams within one heartbeat. Create a new session and invitations if the team needs one again.
+
+### Security model
+
+- The admin secret is read only from a private secret file. It never appears in a URL, a log, the page, or the command line.
+- The CLI trades the secret for a single-use ticket that expires after 60 seconds. For the browser, the ticket is carried in the URL fragment, so the server never receives it in a request, and the page removes it from the address bar.
+- The ticket is exchanged for a cookie that is `HttpOnly`, `Secure`, and `SameSite=Strict`, is limited to the admin path, and lasts at most 1 hour. It authorizes only the admin reads and the delete.
+- Delete also requires a per-login CSRF token held in page memory, a matching `Origin` header, a JSON request, and the typed session name.
+- Admin responses carry no member credentials, tokens, or invitation material, and are sent with `Cache-Control: no-store`.
+- The server writes one line to its standard error for every deletion, with the session name and time and never a secret.
+
+The cookie is `Secure`, so put TLS in front of any server that is not on loopback. Modern browsers also accept it on `http://127.0.0.1` for local testing.
+
+Trust limit: the secret file (mode 600) and the terminal confirmation protect against other users, accidents, and scripted mistakes, such as an agent passing a flag or piping an answer. They do not protect against a process running as the same user, which can read the secret file or drive a pseudo-terminal to answer the prompt. If that boundary matters, run the server and keep its admin secret under a separate account.
+
+Requires a server upgraded to this release: an older server answers 404 on `/admin` and `/api/v1/admin`. See [Upgrades](#upgrades).
+
 ## Revise the plan
 
 The plan stays in Git; the session holds the validated snapshot of the host's checkout. When the plan changes, for example at a hackathon where the goal shifts, the host revises the live plan instead of creating a session:
@@ -158,7 +198,7 @@ The server derives the displayed percent. An integrated task is 100. A task with
 
 ## Upgrades
 
-The client and server upgrade together. The HTTP API lives under `/api/v1`, and the health check is `/api/health`; releases before the dashboard used `/v1` and `/health`, which are gone. A newer client cannot talk to an older server, and an older client cannot talk to a newer one. Upgrade the server and every participant's `hypercoop` binary at the same time, then, if the plan changed, the host revises it (see [Revise the plan](#revise-the-plan)); a new session is not needed.
+The client and server upgrade together. The HTTP API lives under `/api/v1`, and the health check is `/api/health`; releases before the dashboard used `/v1` and `/health`, which are gone. A newer client cannot talk to an older server, and an older client cannot talk to a newer one. Upgrade the server and every participant's `hypercoop` binary at the same time, then, if the plan changed, the host revises it (see [Revise the plan](#revise-the-plan)); a new session is not needed. The admin dashboard and `hypercoop admin` commands need the upgraded server: an older one answers 404 on them.
 
 ## Git integration and recovery
 
