@@ -2,7 +2,7 @@
 
 Coding agents are good at the next edit and bad at running a project. Ask one to build a feature and it will start coding on a half-understood request, let parallel workers overwrite each other's files, grade its own work with the context that produced it, and merge whatever is on the branch. When the session ends, the plan and the decisions go with it.
 
-**Hypercoop** is a workflow engine and MCP server written in Rust that puts those steps under explicit contracts. It works with `claude`, `codex`, and `agy`. You and the agent first agree on written requirements and a task graph. Hypercoop then decides how many workers can safely run in parallel, gives each one its own Git worktree, hands a reviewer a packet with only the acceptance criteria and the diff, and merges only when the result passes. All state lives in files inside the repository.
+**Hypercoop** is a workflow engine and MCP server written in Rust that puts those steps under explicit contracts. It works with `claude`, `codex`, and `agy`. You and the agent first agree on written requirements and a task graph. Hypercoop then decides how many workers can safely run in parallel, gives each one its own Git worktree, hands a reviewer a packet with only the acceptance criteria and the diff, and merges only when the result passes. Local workflow state lives in files inside the repository; optional shared sessions coordinate task state through a server.
 
 Hypercoop never launches an AI client itself. The client keeps the conversation, its own subagents, and its permission model, and calls Hypercoop through MCP or the CLI. It pairs with [Hypercompact](https://github.com/Helix128/hypercompact) (`hypercomp`), which folds noisy command and test output underneath and keeps the original recoverable. Hypercompact is optional.
 
@@ -99,3 +99,7 @@ Each client gets its own files. `hypercoop setup` leaves existing Hypercompact c
 - [Acceptance](ACCEPTANCE.md) — Automated non-headless gate & manual live-client verification checklist (`claude`, `codex`, `agy`)
 - [Agent instructions](AGENTS.md) — Repository rules for coding agents
 - [License](LICENSE) — GNU General Public License v3.0
+
+## Shared sessions
+
+Teams can coordinate task reservations across independent clones with a shared server and retain Git integration locally. See [shared sessions](docs/sessions.md) for setup, recovery, and the deployment checklist.
