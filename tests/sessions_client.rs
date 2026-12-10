@@ -277,3 +277,63 @@ fn redirect_cannot_forward_invitation_and_errors_exclude_secrets() {
     target.set_nonblocking(true).unwrap();
     assert!(target.accept().is_err());
 }
+
+#[test]
+fn dashboard_url_carries_only_a_ticket_and_browser_override_gets_it_as_one_argument() {
+    let directory = tempfile::tempdir().unwrap();
+    let launcher = directory.path().join("launcher.sh");
+    let record = directory.path().join("arguments");
+    fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" > '{0}.tmp'\nprintf '%s' \"$1\" >> '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
+            record.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env("XDG_CONFIG_HOME", directory.path().join("config"))
+        .env("HYPERCOOP_BROWSER", &launcher)
+        .env("LAUNCH_RECORD", &record)
+        .args(["--exact", "browser_child", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore]
+fn browser_child() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("repo");
+    repo(&root, "git@github.com:team/project.git");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let store = SessionStore::open(&directory.path().join("db.sqlite")).unwrap();
+    let admin = "d".repeat(64);
+    let admin_server = admin.clone();
+    thread::spawn(move || session_server::serve(listener, store, &admin_server).unwrap());
+    SharedSession::create(&root, &origin, PROJECT, "Host", &admin).unwrap();
+    let (_, _, credential) = SharedSession::credentials(&root).unwrap().unwrap();
+    let url = SharedSession::dashboard_url(&root).unwrap();
+    let ticket = url.strip_prefix(&format!("{origin}/#ticket=")).unwrap();
+    assert_eq!(ticket.len(), 64);
+    assert!(!url.contains(&credential) && !url.contains(&admin));
+    assert!(hypercoop::session_client::open_browser(&url));
+    let record = std::path::PathBuf::from(std::env::var_os("LAUNCH_RECORD").unwrap());
+    for _ in 0..100 {
+        if record.exists() {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(fs::read_to_string(&record).unwrap(), format!("1\n{url}"));
+}

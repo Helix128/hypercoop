@@ -20,7 +20,7 @@ use hypercoop::{
     ab_eval::{self, AbEvalRequest},
     config::{self, DispatchPriority, WorkflowMode},
     dispatch::{self, ClientKind, DispatchOptions},
-    session_client::SharedSession,
+    session_client::{SharedSession, open_browser},
     state::{self, QaResult},
     usage::{self, UsageEntry},
 };
@@ -44,7 +44,7 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop complete <TASK_ID> [--no-merge] [--skip-qa] [--test-cmd <CMD>] [--json]
      hypercoop release <TASK_ID> [--force] [--json]
      hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <path>
-     hypercoop session create|join --server <origin> --name <name> --owner <owner>
+     hypercoop session create|join --server <origin> --name <name> --owner <owner> [--no-browser]
      hypercoop session leave|rotate|dashboard
      hypercoop session revoke <MEMBER_ID>
      hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref> --qa-passed
@@ -1377,8 +1377,30 @@ fn dashboard_text(server: &str, name: &str, token: &str) -> String {
     )
 }
 
+/// Parses `--server`, `--name`, `--owner`, and the boolean `--no-browser`, each at most once.
+fn parse_join_args(mut args: &[OsString]) -> Option<(&str, &str, &str, bool)> {
+    let (mut server, mut name, mut owner, mut no_browser) = (None, None, None, false);
+    while let Some((flag, rest)) = args.split_first() {
+        if flag.to_str() == Some("--no-browser") && !no_browser {
+            no_browser = true;
+            args = rest;
+            continue;
+        }
+        let (value, tail) = rest.split_first()?;
+        let value = value.to_str().filter(|s| !s.is_empty())?;
+        match flag.to_str() {
+            Some("--server") if server.is_none() => server = Some(value),
+            Some("--name") if name.is_none() => name = Some(value),
+            Some("--owner") if owner.is_none() => owner = Some(value),
+            _ => return None,
+        }
+        args = tail;
+    }
+    Some((server?, name?, owner?, no_browser))
+}
+
 fn run_session(args: &[OsString]) -> ExitCode {
-    let Some((action, mut args)) = args.split_first() else {
+    let Some((action, args)) = args.split_first() else {
         return usage_error();
     };
     let Some(action) = action.to_str() else {
@@ -1411,23 +1433,7 @@ fn run_session(args: &[OsString]) -> ExitCode {
         };
     }
     if matches!(action, "create" | "join") {
-        let (mut server, mut name, mut owner) = (None, None, None);
-        while let Some((flag, rest)) = args.split_first() {
-            let Some((value, tail)) = rest.split_first() else {
-                return usage_error();
-            };
-            let Some(value) = value.to_str().filter(|s| !s.is_empty()) else {
-                return usage_error();
-            };
-            match flag.to_str() {
-                Some("--server") if server.is_none() => server = Some(value),
-                Some("--name") if name.is_none() => name = Some(value),
-                Some("--owner") if owner.is_none() => owner = Some(value),
-                _ => return usage_error(),
-            }
-            args = tail;
-        }
-        let (Some(server), Some(name), Some(owner)) = (server, name, owner) else {
+        let Some((server, name, owner, no_browser)) = parse_join_args(args) else {
             return usage_error();
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
@@ -1454,6 +1460,14 @@ fn run_session(args: &[OsString]) -> ExitCode {
             } else {
                 SharedSession::join(Path::new("."), server, name, owner, &secret)?;
                 writeln!(tty, "Joined session {name}")?;
+            }
+            if !no_browser {
+                // A failed sign-in step never fails a command that already succeeded.
+                if let Ok(url) = SharedSession::dashboard_url(Path::new("."))
+                    && !open_browser(&url)
+                {
+                    let _ = writeln!(tty, "Open the dashboard: {url}");
+                }
             }
             Ok(())
         })();
@@ -1590,4 +1604,33 @@ fn read_secret(_: &mut std::fs::File, _: &str) -> io::Result<String> {
     Err(io::Error::other(
         "private terminal input is unavailable on this platform",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn join_args_accept_no_browser_once_in_any_position() {
+        let base = ["--server", "http://x", "--name", "n", "--owner", "o"];
+        let plain = args(&base);
+        assert_eq!(parse_join_args(&plain), Some(("http://x", "n", "o", false)));
+        let mut front = vec!["--no-browser"];
+        front.extend(base);
+        assert_eq!(
+            parse_join_args(&args(&front)),
+            Some(("http://x", "n", "o", true))
+        );
+        let mut back = base.to_vec();
+        back.push("--no-browser");
+        assert_eq!(parse_join_args(&args(&back)).map(|a| a.3), Some(true));
+        back.push("--no-browser");
+        assert_eq!(parse_join_args(&args(&back)), None);
+        assert_eq!(parse_join_args(&args(&["--no-browser"])), None);
+        assert_eq!(parse_join_args(&args(&["--no-browser=1"])), None);
+    }
 }

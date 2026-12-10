@@ -111,4 +111,6 @@ hypercoop session dashboard                                  # prints the addres
 
 You can drive serving, joining, and the task loop from your agent chat. The agent starts the server and fetches the create or join command; you run that command in a terminal and enter secrets at its hidden prompt.
 
+After `session create` or `session join`, the CLI opens the dashboard in your browser already signed in through a single-use, 60-second ticket; pass `--no-browser` to skip it.
+
 See [shared sessions](docs/sessions.md) for solo and team setup, the dashboard, upgrades, recovery, and the deployment checklist.

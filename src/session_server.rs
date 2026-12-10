@@ -43,6 +43,9 @@ const SSE_GLOBAL: usize = 16;
 // for the dead tab's slot to time out.
 // ponytail: more open tabs than this per credential take turns reconnecting; raise it if that shows up.
 const SSE_PER_CREDENTIAL: usize = 4;
+const TICKET_TTL: Duration = Duration::from_secs(60);
+const TICKETS_PER_CREDENTIAL: usize = 4;
+const TICKETS_TOTAL: usize = 64;
 const COOKIE_NAME: &str = "hc_dash";
 const COOKIE_ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/api/v1/dashboard";
 const CSP: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -73,6 +76,7 @@ pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> i
         sse: Arc::new(Semaphore::new(SSE_GLOBAL)),
         sse_credentials: Mutex::new(HashMap::new()),
         sse_ids: AtomicU64::new(0),
+        tickets: Mutex::new(Tickets::default()),
         events: broadcast::channel(64).0,
     });
     tokio::runtime::Builder::new_multi_thread()
@@ -137,7 +141,64 @@ struct ServerState {
     sse: Arc<Semaphore>,
     sse_credentials: Mutex<HashMap<[u8; 32], VecDeque<SseTask>>>,
     sse_ids: AtomicU64,
+    tickets: Mutex<Tickets>,
     events: broadcast::Sender<(String, u64)>,
+}
+
+struct Ticket {
+    digest: [u8; 32],
+    credential: [u8; 32],
+    session: String,
+    token: String,
+    expires: Instant,
+}
+
+/// Single-use sign-in tickets, oldest first. Only digests are kept, in memory only.
+#[derive(Default)]
+struct Tickets(Vec<Ticket>);
+
+impl Tickets {
+    fn mint(
+        &mut self,
+        session: &str,
+        token: &str,
+        now: Instant,
+        ttl: Duration,
+    ) -> Result<String, HttpError> {
+        self.0.retain(|ticket| ticket.expires > now);
+        let credential: [u8; 32] = Sha256::digest(token).into();
+        let mine: Vec<usize> = (0..self.0.len())
+            .filter(|&i| self.0[i].credential == credential)
+            .collect();
+        if mine.len() >= TICKETS_PER_CREDENTIAL {
+            self.0.remove(mine[0]);
+        } else if self.0.len() >= TICKETS_TOTAL {
+            return Err(HttpError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "ticket limit reached",
+            ));
+        }
+        let mut random = [0_u8; 32];
+        getrandom::fill(&mut random).map_err(|_| internal())?;
+        let ticket: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.0.push(Ticket {
+            digest: Sha256::digest(&ticket).into(),
+            credential,
+            session: session.to_owned(),
+            token: token.to_owned(),
+            expires: now + ttl,
+        });
+        Ok(ticket)
+    }
+
+    /// Removes the ticket whether or not it is still valid and returns its session and credential.
+    fn redeem(&mut self, ticket: &str, now: Instant) -> Option<(String, String)> {
+        self.0.retain(|ticket| ticket.expires > now);
+        let digest: [u8; 32] = Sha256::digest(ticket).into();
+        let found = self.0.iter().position(|t| t.digest == digest)?;
+        let found = self.0.remove(found);
+        Some((found.session, found.token))
+    }
 }
 
 struct RequestWindow {
@@ -302,9 +363,28 @@ struct Rotate {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Login {
+struct Credential {
     session: String,
     token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TicketLogin {
+    ticket: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Login {
+    Credential(Credential),
+    Ticket(TicketLogin),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mint {
+    session: String,
 }
 
 enum Operation {
@@ -429,6 +509,7 @@ async fn handle(
             ));
         }
         (Method::POST, true, "/api/v1/dashboard/login") => return login(state, request).await,
+        (Method::POST, true, "/api/v1/dashboard/ticket") => return mint(state, request).await,
         (Method::POST, true, "/api/v1/dashboard/logout") => {
             state.admit(None)?;
             let mut response = empty();
@@ -556,15 +637,27 @@ async fn login(
     }
     state.admit_join()?;
     let login: Login = parse(&read_body(request).await?)?;
-    if !session_format(&login.session) || !token_format(&login.token) {
+    let Credential { session, token } = match login {
+        Login::Credential(credential) => credential,
+        Login::Ticket(login) => {
+            if !token_format(&login.ticket) {
+                return Err(StoreError::Unauthorized.into());
+            }
+            let redeemed = state
+                .tickets
+                .lock()
+                .map_err(|_| internal())?
+                .redeem(&login.ticket, Instant::now());
+            let (session, token) = redeemed.ok_or(StoreError::Unauthorized)?;
+            Credential { session, token }
+        }
+    };
+    if !session_format(&session) || !token_format(&token) {
         return Err(StoreError::Unauthorized.into());
     }
-    let cookie = format!(
-        "{COOKIE_NAME}={}:{}; {COOKIE_ATTRIBUTES}; Max-Age=43200",
-        login.session, login.token
-    );
+    let cookie = format!("{COOKIE_NAME}={session}:{token}; {COOKIE_ATTRIBUTES}; Max-Age=43200");
     blocking(move || {
-        state.store.dashboard(&login.session, &login.token)?;
+        state.store.dashboard(&session, &token)?;
         Ok(())
     })
     .await?;
@@ -573,6 +666,29 @@ async fn login(
         .headers_mut()
         .insert(SET_COOKIE, cookie.parse().map_err(|_| internal())?);
     Ok(response)
+}
+
+async fn mint(
+    state: Arc<ServerState>,
+    request: Request<Incoming>,
+) -> Result<HttpResponse, HttpError> {
+    let token = bearer(&request)?.to_owned();
+    state.admit(Some(&token))?;
+    let body: Mint = parse(&read_body(request).await?)?;
+    if !session_format(&body.session) {
+        return Err(StoreError::Unauthorized.into());
+    }
+    blocking(move || {
+        state.store.dashboard(&body.session, &token)?;
+        let ticket = state.tickets.lock().map_err(|_| internal())?.mint(
+            &body.session,
+            &token,
+            Instant::now(),
+            TICKET_TTL,
+        )?;
+        json(StatusCode::OK, &serde_json::json!({ "ticket": ticket }))
+    })
+    .await
 }
 
 async fn events(
@@ -749,6 +865,7 @@ fn internal() -> HttpError {
     HttpError::new(StatusCode::INTERNAL_SERVER_ERROR, "server error")
 }
 
+#[derive(Debug)]
 struct HttpError {
     status: StatusCode,
     message: String,
@@ -780,6 +897,32 @@ impl From<StoreError> for HttpError {
             StoreError::Internal => return internal(),
         };
         Self::new(status, error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod ticket_tests {
+    use super::*;
+
+    #[test]
+    fn tickets_are_single_use_expire_and_cap_per_credential() {
+        let mut tickets = Tickets::default();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let now = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let first = tickets.mint("s", &a, now, ttl).unwrap();
+        assert!(token_format(&first));
+        assert_eq!(tickets.redeem(&first, now), Some(("s".into(), a.clone())));
+        assert_eq!(tickets.redeem(&first, now), None);
+        let stale = tickets.mint("s", &a, now, ttl).unwrap();
+        assert_eq!(tickets.redeem(&stale, now + ttl), None);
+        let other = tickets.mint("s", &b, now, ttl).unwrap();
+        let minted: Vec<_> = (0..5)
+            .map(|_| tickets.mint("s", &a, now, ttl).unwrap())
+            .collect();
+        assert_eq!(tickets.redeem(&minted[0], now), None);
+        assert!(tickets.redeem(&minted[1], now).is_some());
+        assert!(tickets.redeem(&other, now).is_some());
     }
 }
 

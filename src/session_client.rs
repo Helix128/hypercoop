@@ -165,6 +165,25 @@ impl SharedSession {
         Ok(read_binding(&path)?.map(|b| (b.server, b.name, b.token)))
     }
 
+    /// Mints a single-use sign-in ticket for the linked session and returns the dashboard URL
+    /// that carries it in the fragment. The member credential never appears in the URL.
+    pub fn dashboard_url(root: &Path) -> Result<String, ClientError> {
+        let Some((server, name, token)) = Self::credentials(root)? else {
+            return Err(ClientError::local("no shared session is linked"));
+        };
+        let body = request(
+            &server,
+            Method::POST,
+            "/api/v1/dashboard/ticket",
+            Some(&token),
+            Some(json!({ "session": name })),
+            200,
+        )?;
+        let ticket: Ticket = decode(&body)?;
+        validate_secret(&ticket.ticket).map_err(|_| invalid_response())?;
+        Ok(format!("{server}/#ticket={}", ticket.ticket))
+    }
+
     pub fn name(&self) -> &str {
         &self.binding.name
     }
@@ -581,6 +600,32 @@ fn save_binding(path: &Path, binding: &Binding) -> Result<(), ClientError> {
         .persist_noclobber(path)
         .map_err(|_| storage_error())?;
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct Ticket {
+    ticket: String,
+}
+
+/// Starts the first available browser launcher on `url` and returns whether one started.
+/// `HYPERCOOP_BROWSER`, when set, is the only launcher tried. The URL is one argument, no
+/// shell is involved, and the launcher is never awaited so a hung one cannot block the CLI.
+pub fn open_browser(url: &str) -> bool {
+    let launchers: Vec<std::ffi::OsString> = match std::env::var_os("HYPERCOOP_BROWSER") {
+        Some(program) if !program.is_empty() => vec![program],
+        _ => ["xdg-open", "wslview", "explorer.exe", "open"]
+            .map(Into::into)
+            .into(),
+    };
+    launchers.iter().any(|program| {
+        std::process::Command::new(program)
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    })
 }
 
 fn request(
