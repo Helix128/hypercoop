@@ -162,18 +162,26 @@ fn supports_elicitation(result: &Value, params: &Value) -> bool {
             .is_some_and(|modes| modes.is_empty() || modes.contains_key("form"))
 }
 
-/// Asks the human, through the client, to approve `origin`. Only an explicit accept returns
+/// Asks the human, through the client, to approve `origin` (see `elicit`). Only an explicit accept returns
 /// true; decline, cancel, timeout, EOF, malformed or failed I/O, or no capability return false.
 /// While waiting, `ping` is answered and other requests get a busy error.
 fn elicit_trust(context: &mut Context, origin: &str) -> bool {
+    elicit(
+        context,
+        &format!(
+            "Hypercoop asks to trust the server {origin}. Approving releases your secret file to that server and adds it to your trusted servers. Decline unless you started this and recognize the server."
+        ),
+    )
+}
+
+/// Same contract as `elicit_trust` for any server-built, fixed prompt `message`; never pass
+/// agent-supplied text.
+fn elicit(context: &mut Context, message: &str) -> bool {
     if !context.elicitation {
         return false;
     }
     context.next_elicit += 1;
     let id = format!("hc-elicit-{}", context.next_elicit);
-    let message = format!(
-        "Hypercoop asks to trust the server {origin}. Approving releases your secret file to that server and adds it to your trusted servers. Decline unless you started this and recognize the server."
-    );
     let request = json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": {
         "message": message,
         "requestedSchema": {"type": "object", "properties": {}}
@@ -223,6 +231,52 @@ fn elicit_trust(context: &mut Context, origin: &str) -> bool {
             return false;
         }
     }
+}
+
+/// `check` is read-only. `push` needs the human's elicitation approval of a prompt built here
+/// from a fresh check; anything else returns an error with the CLI command and pushes nothing.
+fn session_plan(context: &mut Context, root: &Path, action: &str, release: bool) -> Value {
+    let session = match SharedSession::load(root) {
+        Ok(Some(session)) => session,
+        Ok(None) => return tool_error("no shared session is bound to this checkout"),
+        Err(error) => return tool_error(&error.to_string()),
+    };
+    let report = match session.plan_check(release) {
+        Ok(report) => report,
+        Err(error) => return tool_error(&error.to_string()),
+    };
+    if action == "push" {
+        let flag = if release { " --release-claims" } else { "" };
+        let message = format!(
+            "Hypercoop asks to push the local plan to the shared session {}. This replaces the plan for every member: {} added, {} changed, {} removed, {} released tasks{}. Decline unless you started this.",
+            session.name(),
+            report.added.len(),
+            report.changed.len(),
+            report.removed.len(),
+            report.released.len(),
+            if release {
+                " (claims on removed tasks are released)"
+            } else {
+                ""
+            },
+        );
+        if !elicit(context, &message) {
+            return tool_error(&format!(
+                "the plan push was not approved, so nothing was pushed; ask the human to run `hypercoop session plan push{flag}`"
+            ));
+        }
+        return match session.plan_push(release) {
+            Ok(done) => tool_success(plan_output("push", &done)),
+            Err(error) => tool_error(&error.to_string()),
+        };
+    }
+    tool_success(plan_output("check", &report))
+}
+
+fn plan_output(action: &str, report: &session_client::PlanReport) -> Value {
+    let mut data = json!(report);
+    data["action"] = json!(action);
+    data
 }
 
 fn not_approved(origin: &str) -> Value {
@@ -777,6 +831,43 @@ fn list_tools() -> Value {
                 json!({"type": "string", "minLength": 1});
         }
     }
+    result["tools"].as_array_mut().unwrap().extend([
+        json!({
+            "name": "session_plan",
+            "description": "Compare the local contracts with the shared session plan (action check, read-only) or replace the shared plan with them (action push). A push changes the plan for every member, so the human must approve it through the client's own prompt, which the server writes; no argument can approve it. Without that approval the call fails and returns the command for the human to run.",
+            "inputSchema": {"type": "object", "required": ["action"],
+                "properties": {"root": root_property_schema(), "action": {"enum": ["check", "push"]}, "release_claims": {"type": "boolean"}}, "additionalProperties": false},
+            "outputSchema": {"type": "object", "required": ["action", "added", "changed", "removed", "released", "warnings"], "properties": {
+                "action": {"enum": ["check", "push"]},
+                "added": {"type": "array", "items": {"type": "string"}},
+                "changed": {"type": "array", "items": {"type": "string"}},
+                "removed": {"type": "array", "items": {"type": "string"}},
+                "released": {"type": "array", "items": {"type": "string"}},
+                "warnings": {"type": "object", "required": ["critical_path_before", "critical_path_after", "tasks_without_files"], "properties": {
+                    "critical_path_before": {"type": "integer", "minimum": 0},
+                    "critical_path_after": {"type": "integer", "minimum": 0},
+                    "tasks_without_files": {"type": "array", "items": {"type": "string"}}}},
+                "plan_revision": {"type": "integer", "minimum": 0}}},
+            "annotations": {"readOnlyHint": false}
+        }),
+        json!({
+            "name": "session_progress",
+            "description": "Report progress on a task you hold in the shared session. The live claim is used; no claim ID is needed.",
+            "inputSchema": {"type": "object", "required": ["task"],
+                "properties": {"root": root_property_schema(), "task": {"type": "string", "minLength": 1},
+                    "subtasks_done": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                    "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "note": {"type": "string"}}, "additionalProperties": false},
+            "outputSchema": {"type": "object", "required": ["task", "subtasks", "subtasks_done"], "properties": {
+                "task": {"type": "string"},
+                "subtasks": {"type": "array", "items": {"type": "string"}},
+                "subtasks_done": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "progress_percent": {"type": ["integer", "null"]},
+                "progress_kind": {"type": ["string", "null"]},
+                "progress_note": {"type": ["string", "null"]}}},
+            "annotations": {"readOnlyHint": false}
+        }),
+    ]);
     for (name, action) in [("session_create", "create"), ("session_join", "join")] {
         let default = if action == "create" {
             "admin-token"
@@ -882,6 +973,57 @@ fn call_tool(context: &mut Context, params: &Value) -> RpcResult {
             Ok(tool_success(
                 json!({"argv": ["hypercoop", "session", action, "--server", server, "--name", session_name, "--owner", owner]}),
             ))
+        }
+        "session_plan" => {
+            reject_unknown_keys(args, &["root", "action", "release_claims"])?;
+            let root = checked_root(args)?;
+            let action = match args.get("action").and_then(Value::as_str) {
+                Some(a @ ("check" | "push")) => a,
+                _ => return Err(rpc_invalid("action must be 'check' or 'push'")),
+            };
+            let release = optional_bool(
+                args,
+                "release_claims",
+                false,
+                "release_claims must be a boolean",
+            )?;
+            Ok(session_plan(context, root, action, release))
+        }
+        "session_progress" => {
+            reject_unknown_keys(args, &["root", "task", "subtasks_done", "percent", "note"])?;
+            let root = checked_root(args)?;
+            let task = required_non_empty_str(args, "task", "task is required")?;
+            let done = match args.get("subtasks_done") {
+                None => None,
+                Some(Value::Array(items)) => Some(
+                    items
+                        .iter()
+                        .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+                        .collect::<Option<Vec<u32>>>()
+                        .ok_or_else(|| {
+                            rpc_invalid("subtasks_done must be non-negative integers")
+                        })?,
+                ),
+                Some(_) => return Err(rpc_invalid("subtasks_done must be an array")),
+            };
+            let percent = match args.get("percent") {
+                None => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|n| *n <= 100)
+                        .ok_or_else(|| rpc_invalid("percent must be an integer from 0 to 100"))?,
+                ),
+            };
+            let note = optional_str(args, "note", "note must be a string")?;
+            Ok(match SharedSession::load(root) {
+                Ok(Some(session)) => match session.report_progress(task, done, percent, note) {
+                    Ok(report) => tool_success(json!(report)),
+                    Err(error) => tool_error(&error.to_string()),
+                },
+                Ok(None) => tool_error("no shared session is bound to this checkout"),
+                Err(error) => tool_error(&error.to_string()),
+            })
         }
         VALIDATE_SPECS => {
             reject_unknown_keys(args, &["root"])?;
@@ -1458,7 +1600,7 @@ mod tests {
         }))
         .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 15);
 
         let expected = [
             (VALIDATE_SPECS, true),
@@ -1474,6 +1616,8 @@ mod tests {
             (RECORD_USAGE, false),
             ("session_create", false),
             ("session_join", false),
+            ("session_plan", false),
+            ("session_progress", false),
         ];
         for (name, read_only) in expected {
             let tool = tools
