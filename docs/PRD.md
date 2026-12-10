@@ -34,7 +34,7 @@ Two users claim the same task. The server restarts mid-operation. An invitation 
 - AC-003: The client confirms repo and plan version when using a session. Local mode keeps working. On connection loss it warns, without creating a fallback local claim or losing the branch.
 - AC-004: CLI and MCP can create, join, list, claim, and release. Secrets are entered or shown to the human outside the chat and are excluded from MCP results and logs. The host can rotate invitations and revoke a member.
 - AC-005: The host records the integrated result per task, referencing a commit verified through the repo's QA and integration flow. Only then do its dependents unlock. The coordination API has no remote execution.
-- AC-006: The deployed server serves a health check without internal details and an authenticated API behind Cloudflare. Two clients on different networks run the join, collision, release, and integration walkthrough. Persistence is verified after a restart, and local work continues through an outage.
+- AC-006: The deployed server serves a health check without internal details and an authenticated API behind Cloudflare. Two clients run the join, collision, release, and integration walkthrough. Persistence is verified after a restart, and local work continues through an outage.
 
 - AC-007: In a second phase, a project can configure model and effort per subagent role for Codex and Claude independently. Hypercoop shows the selection in dispatch and applies it through native profiles where the client supports it. Without configuration it keeps current values. Antigravity keeps its Orchestrator and current flow.
 
