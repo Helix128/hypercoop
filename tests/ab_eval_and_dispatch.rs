@@ -345,6 +345,7 @@ fn task(id: &str, deps: &[&str], files: &[&str], class: TaskClass) -> Task {
         acceptance: vec!["AC-001".into()],
         files: files.iter().map(|&s| s.into()).collect(),
         class,
+        subtasks: Vec::new(),
     }
 }
 

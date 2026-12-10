@@ -68,6 +68,8 @@ pub struct SessionTask {
     pub acceptance: Vec<String>,
     pub files: Vec<String>,
     pub class: TaskClass,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtasks: Vec<String>,
 }
 
 impl From<Task> for SessionTask {
@@ -80,6 +82,7 @@ impl From<Task> for SessionTask {
             acceptance: task.acceptance,
             files: task.files,
             class: task.class,
+            subtasks: task.subtasks,
         }
     }
 }
@@ -94,6 +97,7 @@ impl From<SessionTask> for Task {
             acceptance: task.acceptance,
             files: task.files,
             class: task.class,
+            subtasks: task.subtasks,
         }
     }
 }
@@ -131,10 +135,13 @@ impl SessionPlan {
             let dependencies = join_task_field(&task.dependencies);
             let acceptance = task.acceptance.join(", ");
             let files = join_task_field(&task.files);
-            let row = format!(
+            let mut row = format!(
                 "- [{checkbox}] {}: {} | depends: {dependencies} | accepts: {acceptance} | files: {files} | class: {}",
                 task.id, task.description, task.class
             );
+            if !task.subtasks.is_empty() {
+                row.push_str(&format!(" | subtasks: {}", task.subtasks.join("; ")));
+            }
             let parsed = specs::parse_task("session.tasks", 1, &row)
                 .map_err(|_| StoreError::Invalid("invalid task"))?;
             if &SessionTask::from(parsed) != task || task.files.iter().any(|p| !valid_text(p, 4096))
@@ -829,4 +836,65 @@ fn random_hex<const N: usize>() -> Result<String, StoreError> {
         write!(&mut output, "{byte:02x}").map_err(|_| StoreError::Internal)?;
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "# Tasks\n\n- [x] T001: first | depends: - | accepts: AC-001 | files: src/a.rs | class: impl\n- [ ] T002: second | depends: T001 | accepts: AC-001, AC-002 | files: - | class: research\n";
+
+    fn plan(tasks: Vec<SessionTask>) -> SessionPlan {
+        let h = "0".repeat(64);
+        SessionPlan {
+            repository: "repo".into(),
+            hashes: Hashes {
+                prd: h.clone(),
+                architecture: h.clone(),
+                tasks: h,
+            },
+            tasks,
+        }
+    }
+
+    fn task(subtasks: &[&str]) -> SessionTask {
+        SessionTask {
+            id: "T001".into(),
+            description: "d".into(),
+            completed: false,
+            dependencies: vec![],
+            acceptance: vec!["AC-001".into()],
+            files: vec!["src/a.rs".into()],
+            class: TaskClass::Impl,
+            subtasks: subtasks.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn rows_round_trip_with_and_without_subtasks() {
+        assert!(plan(vec![task(&[])]).validate().is_ok());
+        assert!(plan(vec![task(&["a", "b c"])]).validate().is_ok());
+        let long = "x".repeat(201);
+        assert!(plan(vec![task(&[long.as_str()])]).validate().is_err());
+        assert!(plan(vec![task(&["a|b"])]).validate().is_err());
+        assert!(plan(vec![task(&[" a"])]).validate().is_err());
+    }
+
+    #[test]
+    fn subtasks_serde_default_and_skip() {
+        let old = r#"{"id":"T001","description":"d","completed":false,"dependencies":[],"acceptance":["AC-001"],"files":[],"class":"impl"}"#;
+        let t: SessionTask = serde_json::from_str(old).unwrap();
+        assert!(t.subtasks.is_empty());
+        assert_eq!(serde_json::to_string(&t).unwrap(), old);
+        let with = serde_json::to_string(&task(&["a"])).unwrap();
+        assert!(with.contains(r#""subtasks":["a"]"#));
+    }
+
+    #[test]
+    fn hash_of_tasks_without_subtasks_is_unchanged() {
+        assert_eq!(
+            crate::contracts::hash_contract(SAMPLE, &[3, 4]),
+            "efc94504ea4d2b09732bf8bc97ebeceab9ea775dd33ee33dee87a186a07f53ca"
+        );
+    }
 }
