@@ -62,3 +62,4 @@
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.
+- [ ] T054: Accept Administrators (`S-1-5-32-544`) as the owner in the Windows private-file check, because an elevated shell, such as the GitHub Windows runner, creates Administrators-owned files and Hypercoop then refuses its own storage; keep every other owner refused (another user, CREATOR OWNER, and aliases such as `BA`), keep the allowed-entries rule unchanged, update the unit tests so Administrators passes and other owners still fail, and remove the Administrator caveat from `docs/sessions.md` | depends: T053 | accepts: AC-028 | files: src/session_client.rs, docs/sessions.md
