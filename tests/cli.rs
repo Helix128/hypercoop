@@ -820,7 +820,7 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
     client.initialize();
     let list = client.request(2, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 13);
     for (tool, name, required_field, read_only) in [
         (&tools[0], "validate_specs", "valid_structure", true),
         (&tools[1], "get_next_task", "next_task", true),
@@ -838,14 +838,29 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["properties"]["root"]["type"], "string");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-        assert_eq!(tool["outputSchema"]["type"], "object");
+        let output = &tool["outputSchema"];
+        assert_eq!(output["type"], "object");
+        let local_output = output.get("oneOf").map_or(output, |choices| &choices[0]);
+        assert_eq!(local_output["type"], "object");
         assert!(
-            tool["outputSchema"]["required"]
+            local_output["required"]
                 .as_array()
                 .unwrap()
                 .contains(&json!(required_field))
         );
         assert_eq!(tool["annotations"]["readOnlyHint"], read_only);
+    }
+    for name in ["session_create", "session_join"] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["outputSchema"]["type"], "object");
+        assert!(
+            tool["outputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("argv"))
+        );
     }
     client.send("{broken");
     let invalid = client.response();
@@ -1657,7 +1672,7 @@ fn mcp_full_seven_tool_lifecycle() {
     client.initialize();
 
     let list = client.request(2, "tools/list", json!({}));
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
 
     // Auto mode validate_specs -> can_proceed = true.
     assert_eq!(
