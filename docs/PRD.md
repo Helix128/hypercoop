@@ -1,0 +1,51 @@
+# Hypercoop shared sessions
+
+## Objective
+
+Let a team coordinate tasks from several computers, through the CLI or their agent, using a Hypercoop server on a host the team can reach or on a local machine.
+
+## Scope
+
+A host creates a session with a readable name, such as `demo-team`, and generates an invitation. Teammates join from other machines and share task state. Each participant uses their own clone, credentials, and local tools. A deployment uses its own hostname, such as `https://<your-server>`, with Cloudflare Tunnel forwarding to `127.0.0.1:8787` on a Raspberry Pi. Docs, tests, and commits use example hostnames only.
+
+The server root serves a read-only, live dashboard of the session: task board, dependency graph, and members.
+
+## Out of Scope
+
+Write actions from the dashboard, token and cost analytics, an activity timeline, agent-declared models, LAN discovery, managed hosting, multiple replicas, running agents or commands on the host, file sync, and remote merges.
+
+## User Stories
+
+- As a host, I want to create a session with a simple name and share an invitation I can renew.
+- As a teammate, I want to paste the invitation outside the chat and claim a task from my agent or the CLI.
+- As an integrator, I want to control which changes land and record the integrated commit before dependents unlock.
+- As a member, I want to keep my branch if the server goes down or I have to hand a task back.
+- As a member, I want to open the server in a browser, sign in with my credential, and watch the task board, dependency graph, and members of my session update live.
+- As a host, I want to see which client each member uses without the agent spending tokens to report it.
+
+## Edge Cases
+
+Two users claim the same task. The server restarts mid-operation. An invitation expires or is revoked. The clone belongs to another repo or its contracts differ from the snapshot. The server is unreachable. A member loses their credential or abandons a claim. The host tries to close a task without verifying the integrated result. An open dashboard loses its connection or its member is revoked. Many open dashboards compete with CLI claims. A member name or task title contains HTML.
+
+## Acceptance Criteria
+
+- AC-001: An authenticated host creates a session with a readable name, repo, and validated plan snapshot. A generated, time-limited, revocable invitation lets several teammates join and issues individual credentials. A visitor without credentials can neither read tasks nor create sessions.
+- AC-002: Two clients in different clones see the same state. A race for the same task yields one claim and tells the other client who holds it. Only the holder or the host can release it. State and claims survive a restart.
+- AC-003: The client confirms repo and plan version when using a session. Local mode keeps working. On connection loss it warns, without creating a fallback local claim or losing the branch.
+- AC-004: CLI and MCP can create, join, list, claim, and release. Secrets are entered or shown to the human outside the chat and are excluded from MCP results and logs. The host can rotate invitations and revoke a member.
+- AC-005: The host records the integrated result per task, referencing a commit verified through the repo's QA and integration flow. Only then do its dependents unlock. The coordination API has no remote execution.
+- AC-006: The deployed server serves a health check without internal details and an authenticated API behind Cloudflare. Two clients on different networks run the join, collision, release, and integration walkthrough. Persistence is verified after a restart, and local work continues through an outage.
+
+- AC-007: In a second phase, a project can configure model and effort per subagent role for Codex and Claude independently. Hypercoop shows the selection in dispatch and applies it through native profiles where the client supports it. Without configuration it keeps current values. Antigravity keeps its Orchestrator and current flow.
+
+- AC-008: The API limits join attempts and authenticated requests without trusting arbitrary IP headers, keeps memory bounded, and never leaks data across sessions. Secrets do not appear in error responses or logs. Revocation invalidates requests started after the transaction commits. Tests cover abuse, isolation, and revocation.
+
+- AC-009: The API lives under `/api/v1` and health under `/api/health`. The `/v1` and `/health` routes no longer exist. CLI, MCP, tests, and docs use the new routes, and local mode is unaffected.
+
+- AC-010: A member signs in to the dashboard with their credential and receives an `HttpOnly`, `Secure`, `SameSite=Strict` cookie with a bounded lifetime. The cookie only authorizes dashboard reads and its event stream; every write requires `Authorization: Bearer`. Sign-in shares the `join` attempt limit. Every request revalidates the credential, and revocation closes that member's open streams. `hypercoop session dashboard` shows the member's URL, session, and credential in the terminal only, never through MCP. The dashboard works on `http://127.0.0.1` in Chromium and Firefox, and behind the HTTPS tunnel in any browser.
+
+- AC-011: The root `/` serves a read-only dashboard, embedded in the binary, following the approved design brief. It shows the task board by status (blocked, ready, claimed, integrated) with holder, client, and commit; an SVG dependency graph colored by status; and members with role, active claims, integrated tasks (those they held when integrated), and revoked members. It exposes only the signed-in member's session. User-supplied text renders as text, served under a strict CSP with no inline scripts. It meets WCAG 2.2 AA for contrast, keyboard use, and reduced motion.
+
+- AC-012: The dashboard updates through Server-Sent Events, without polling. Each committed change to a session emits an event carrying only its version, and the browser re-reads state through the API. Streams have global and per-credential caps, a periodic heartbeat, and a maximum lifetime with reconnection, and they do not consume the capacity reserved for CLI and MCP. The stream is verified through Cloudflare Tunnel on the host.
+
+- AC-013: On claim, the server records the member's client: `cli` from the CLI, and the `clientInfo` name from the MCP handshake from the MCP, with bounded length and characters. MCP tools gain no new parameters, so recording costs no agent tokens.

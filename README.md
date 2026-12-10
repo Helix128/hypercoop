@@ -98,5 +98,4 @@ Each client gets its own files. `hypercoop setup` leaves existing Hypercompact c
 - [Contributing](CONTRIBUTING.md) — Build, lint, test, and verification instructions
 - [Acceptance](ACCEPTANCE.md) — Automated non-headless gate & manual live-client verification checklist (`claude`, `codex`, `agy`)
 - [Agent instructions](AGENTS.md) — Repository rules for coding agents
-- [Archive](docs/archive/KICKOFF.md) — Historical Python-era design notes and skill snapshot
 - [License](LICENSE) — GNU General Public License v3.0
