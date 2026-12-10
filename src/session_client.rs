@@ -1527,7 +1527,7 @@ mod acl {
             && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     }
 
-    /// `sddl` holds `O:<owner>` followed by `D:<dacl>`. The owner must be `user`; the DACL must
+    /// `sddl` holds `O:<owner>` followed by `D:<dacl>`. The owner must be `user` or Administrators (S-1-5-32-544); the DACL must
     /// be non-empty and every entry an allow entry for `user`, SYSTEM or Administrators.
     pub fn check_sddl(sddl: &str, user: &str) -> Result<(), &'static str> {
         if !valid_sid(user) {
@@ -1538,7 +1538,9 @@ mod acl {
         let (owner, dacl) = (&rest[..d], &rest[d + 2..]);
         // An optional group "G:..." may sit between owner and DACL only before "D:".
         let owner = owner.split("G:").next().unwrap_or("");
-        if !owner.eq_ignore_ascii_case(user) {
+        // An elevated shell creates files owned by Administrators (S-1-5-32-544); the alias
+        // `BA` and other owners stay refused.
+        if !owner.eq_ignore_ascii_case(user) && owner != "S-1-5-32-544" {
             return Err(REFUSED);
         }
         let dacl = dacl.split("S:").next().unwrap_or("");
@@ -1724,6 +1726,9 @@ mod tests {
         // owner mismatch, including a trusted alias
         assert!(ok(&sddl("S-1-5-21-9-9-9-500", &format!("(A;;FA;;;{ME})"))).is_err());
         assert!(ok(&sddl("BA", &format!("(A;;FA;;;{ME})"))).is_err());
+        assert!(ok(&sddl("S-1-3-0", &format!("(A;;FA;;;{ME})"))).is_err());
+        // the Administrators SID as owner is accepted
+        assert!(ok(&sddl("S-1-5-32-544", &format!("(A;;FA;;;{ME})"))).is_ok());
         for who in [
             "WD",
             "S-1-1-0",

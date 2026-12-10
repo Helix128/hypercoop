@@ -219,12 +219,11 @@ Line endings never change a contract or plan hash, so LF and CRLF checkouts (inc
 3. Join with `hypercoop session join --secret-file <path>`. There is no private terminal prompt on Windows, so `--secret-file` is the only way to give the invitation key. Where there is no terminal device the dashboard link is printed to standard error.
 4. Hypercoop keeps credentials, the invitation, and `trusted-servers` under `%USERPROFILE%\.config\hypercoop`.
 
-Private-file rule: a credential or secret file, and its directory, must be owned by you, and only you, SYSTEM, and Administrators may have access. Everyone, Users, and Authenticated Users are refused, as are links, reparse points, and volumes without ACLs. Any failure of the check is a refusal, and the message never includes a token or file contents.
+Private-file rule: a credential or secret file, and its directory, must be owned by you or Administrators, and only you, SYSTEM, and Administrators may have access. Everyone, Users, and Authenticated Users are refused, as are links, reparse points, and volumes without ACLs. Any failure of the check is a refusal, and the message never includes a token or file contents.
 
 Windows caveats:
 
 - Each ACL check starts PowerShell and takes 1 to 3 seconds.
-- A shell running as Administrator creates files owned by Administrators, which are refused. Use a normal shell.
 - The check runs by path right after the file is opened, so a small swap window remains if another account can write to the parent directory.
 - PowerShell constrained-language mode blocks the check, and Hypercoop fails closed.
 - Gate commands run there use `cmd` syntax, not `sh`.
