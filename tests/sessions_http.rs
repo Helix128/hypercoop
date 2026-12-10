@@ -96,10 +96,31 @@ fn http_session_checks_credentials_roles_and_request_limits() {
     assert_eq!(malformed.0, 400);
     assert_eq!(malformed.2, json!({"error": "invalid JSON request"}));
 
-    let (status, headers, host) = call("POST", "/v1/sessions", Some(&admin), create);
+    let (status, headers, host) = call("POST", "/v1/sessions", Some(&admin), create.clone());
     assert_eq!(status, 201);
     assert!(headers.contains("cache-control: no-store"));
     let host_token = host["token"].as_str().unwrap();
+    let mut other_create = create;
+    other_create["name"] = json!("other-session");
+    let other = call("POST", "/v1/sessions", Some(&admin), other_create);
+    assert_eq!(other.0, 201);
+    let foreign = request(
+        address,
+        "GET",
+        "/v1/sessions/other-session",
+        Some(host_token),
+        "",
+    );
+    assert_eq!(foreign.0, 401);
+    assert!(!foreign.2.to_string().contains(host_token));
+    let foreign = request(
+        address,
+        "GET",
+        "/v1/sessions/demo-team",
+        other.2["token"].as_str(),
+        "",
+    );
+    assert_eq!(foreign.0, 401);
     let join = json!({
         "invitation": host["invitation"]["key"], "owner": "Member",
         "repository": "github.com/team/project", "hashes": hashes,
@@ -239,4 +260,21 @@ fn serve_rejects_public_bind_and_invalid_admin_token() {
             .kind(),
         std::io::ErrorKind::InvalidInput
     );
+}
+
+#[test]
+fn repeated_credentials_are_limited_without_disclosing_them() {
+    let admin = "a".repeat(64);
+    let (_directory, address) = start(&admin);
+    let invalid = "b".repeat(64);
+    for _ in 0..120 {
+        let result = request(address, "GET", "/v1/sessions/unknown", Some(&invalid), "");
+        assert_eq!(result.0, 401);
+        assert!(!result.2.to_string().contains(&invalid));
+    }
+    let limited = request(address, "GET", "/v1/sessions/unknown", Some(&invalid), "");
+    assert_eq!(limited.0, 429);
+    assert!(limited.1.contains("retry-after: 60"));
+    assert!(!limited.2.to_string().contains(&invalid));
+    assert_eq!(request(address, "GET", "/health", None, "").0, 200);
 }

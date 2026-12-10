@@ -23,6 +23,10 @@ const BODY_LIMIT: usize = 256 * 1024;
 const JOIN_WINDOW: Duration = Duration::from_secs(60);
 const JOINS_PER_WINDOW: u32 = 30;
 const MAX_CONNECTIONS: usize = 32;
+const REQUEST_WINDOW: Duration = Duration::from_secs(60);
+const REQUESTS_PER_WINDOW: u32 = 3_000;
+const REQUESTS_PER_CREDENTIAL: u32 = 120;
+const CREDENTIAL_BUCKETS: usize = 1_024;
 
 type HttpResponse = Response<Full<Bytes>>;
 
@@ -44,6 +48,7 @@ pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> i
         store,
         admin_digest: Sha256::digest(admin_token).into(),
         joins: Mutex::new((Instant::now(), 0)),
+        requests: Mutex::new(RequestWindow::new()),
     });
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -87,6 +92,49 @@ struct ServerState {
     store: SessionStore,
     admin_digest: [u8; 32],
     joins: Mutex<(Instant, u32)>,
+    requests: Mutex<RequestWindow>,
+}
+
+struct RequestWindow {
+    started: Instant,
+    total: u32,
+    credentials: [u32; CREDENTIAL_BUCKETS],
+}
+
+impl RequestWindow {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            total: 0,
+            credentials: [0; CREDENTIAL_BUCKETS],
+        }
+    }
+
+    fn admit(&mut self, token: Option<&str>) -> Result<(), HttpError> {
+        if self.started.elapsed() >= REQUEST_WINDOW {
+            *self = Self::new();
+        }
+        if self.total >= REQUESTS_PER_WINDOW {
+            return Err(HttpError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "request limit reached",
+            ));
+        }
+        self.total += 1;
+        if let Some(token) = token {
+            // shortcut: credential buckets can collide; use trusted client identity for larger deployments.
+            let digest = Sha256::digest(token);
+            let bucket = u16::from_be_bytes([digest[0], digest[1]]) as usize % CREDENTIAL_BUCKETS;
+            if self.credentials[bucket] >= REQUESTS_PER_CREDENTIAL {
+                return Err(HttpError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "request limit reached",
+                ));
+            }
+            self.credentials[bucket] += 1;
+        }
+        Ok(())
+    }
 }
 
 impl ServerState {
@@ -255,6 +303,12 @@ async fn handle(
     {
         return json(StatusCode::OK, &serde_json::json!({ "status": "ok" }));
     }
+    let presented_token = bearer(&request).ok();
+    state
+        .requests
+        .lock()
+        .map_err(|_| internal())?
+        .admit(presented_token)?;
     let operation = Operation::from_request(&request)?;
     let token = if matches!(operation, Operation::Join(_)) {
         state.admit_join()?;
@@ -373,5 +427,39 @@ impl From<StoreError> for HttpError {
             StoreError::Internal => return internal(),
         };
         Self::new(status, error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    #[test]
+    fn rate_limits_credential_and_global_requests_and_resets() {
+        let mut window = RequestWindow::new();
+        let token = "a".repeat(64);
+        for _ in 0..REQUESTS_PER_CREDENTIAL {
+            assert!(window.admit(Some(&token)).is_ok());
+        }
+        assert!(matches!(
+            window.admit(Some(&token)),
+            Err(HttpError {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                ..
+            })
+        ));
+        while window.total < REQUESTS_PER_WINDOW {
+            let arbitrary = format!("{:064x}", window.total + 1);
+            let _ = window.admit(Some(&arbitrary));
+        }
+        assert!(matches!(
+            window.admit(None),
+            Err(HttpError {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                ..
+            })
+        ));
+        window.started = Instant::now() - REQUEST_WINDOW;
+        assert!(window.admit(Some(&token)).is_ok());
     }
 }
