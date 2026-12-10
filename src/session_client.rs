@@ -737,6 +737,7 @@ fn validate_secret(secret: &str) -> Result<(), ClientError> {
 /// Normalizes a client name to `[a-z0-9._-]{1,32}`; empty input yields `None`.
 pub fn normalize_client(raw: &str) -> Option<String> {
     let client: String = raw
+        .trim()
         .chars()
         .take(32)
         .map(|c| match c.to_ascii_lowercase() {
@@ -782,6 +783,7 @@ mod tests {
             Some("codex_cli-1.0")
         );
         assert_eq!(normalize_client(""), None);
+        assert_eq!(normalize_client("   "), None);
         assert_eq!(normalize_client("Zed\u{e9}!").as_deref(), Some("zed--"));
         assert_eq!(normalize_client(&"A".repeat(40)), Some("a".repeat(32)));
     }

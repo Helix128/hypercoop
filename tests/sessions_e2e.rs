@@ -39,9 +39,10 @@ fn server(address: &str, db: &Path, token: &Path) -> Server {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let server = Server(child);
     for _ in 0..100 {
         if std::net::TcpStream::connect(address).is_ok() {
-            return Server(child);
+            return server;
         }
         thread::sleep(Duration::from_millis(20));
     }
