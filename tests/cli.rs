@@ -2570,3 +2570,69 @@ fn update_rejects_unknown_flags() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+#[cfg(windows)]
+mod windows_gate {
+    use super::*;
+
+    fn run_in(home: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .args(args)
+            .current_dir(home)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("APPDATA", home)
+            .env("LOCALAPPDATA", home)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn operator_commands_are_refused_without_side_effects() {
+        let cases: [(&[&str], &str); 3] = [
+            (&["serve"], "hypercoop serve"),
+            (&["admin", "list"], "hypercoop admin"),
+            (
+                &[
+                    "session",
+                    "create",
+                    "--server",
+                    "http://127.0.0.1:1",
+                    "--name",
+                    "demo",
+                    "--owner",
+                    "me",
+                ],
+                "hypercoop session create",
+            ),
+        ];
+        for (args, name) in cases {
+            let home = tempfile::tempdir().unwrap();
+            let out = run_in(home.path(), args);
+            assert!(!out.status.success(), "{args:?}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(stderr.trim_end().lines().count(), 1, "{stderr}");
+            assert!(
+                stderr.contains(name) && stderr.contains("Linux"),
+                "{stderr}"
+            );
+            assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn help_and_version_still_work() {
+        let home = tempfile::tempdir().unwrap();
+        for flag in ["--help", "--version"] {
+            assert!(run_in(home.path(), &[flag]).status.success(), "{flag}");
+        }
+    }
+
+    #[test]
+    fn session_join_is_not_gated_by_platform() {
+        let home = tempfile::tempdir().unwrap();
+        let out = run_in(home.path(), &["session", "join", "--bogus"]);
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("only available on Linux"));
+    }
+}
