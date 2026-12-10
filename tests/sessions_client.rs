@@ -280,6 +280,8 @@ fn redirect_cannot_forward_invitation_and_errors_exclude_secrets() {
     assert!(target.accept().is_err());
 }
 
+// The launcher is a shell script, so this runs on Unix only.
+#[cfg(unix)]
 #[test]
 fn dashboard_url_carries_only_a_ticket_and_browser_override_gets_it_as_one_argument() {
     let directory = tempfile::tempdir().unwrap();
@@ -311,6 +313,7 @@ fn dashboard_url_carries_only_a_ticket_and_browser_override_gets_it_as_one_argum
     );
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore]
 fn browser_child() {

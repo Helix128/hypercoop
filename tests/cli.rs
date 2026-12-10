@@ -1263,6 +1263,15 @@ fn doctor_checks_targets_and_config_with_controlled_path_and_home() {
     doctor(2);
 }
 
+/// Gate command that succeeds when `file` contains `text`.
+fn has_text(text: &str, file: &str) -> String {
+    if cfg!(windows) {
+        format!("findstr /C:\"{text}\" {} >nul", file.replace('/', "\\"))
+    } else {
+        format!("grep -q '{text}' {file}")
+    }
+}
+
 fn cli_out(root: &Path, args: &[&str], expected: i32) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
         .current_dir(root)
@@ -2429,7 +2438,12 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
     // Failing --test-cmd leaves main untouched.
     let fail_gate = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
         .current_dir(root)
-        .args(["complete", "T002", "--test-cmd", "grep -q MISSING src/a.rs"])
+        .args([
+            "complete",
+            "T002",
+            "--test-cmd",
+            &has_text("MISSING", "src/a.rs"),
+        ])
         .output()
         .unwrap();
     assert_eq!(fail_gate.status.code(), Some(1));
@@ -2442,7 +2456,7 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
             "complete",
             "T002",
             "--test-cmd",
-            "grep -q 'pub fn a' src/a.rs",
+            &has_text("pub fn a", "src/a.rs"),
             "--json",
         ],
         0,
@@ -2554,7 +2568,7 @@ fn mcp_new_tools_and_gated_lifecycle_end_to_end() {
     let completed = client.tool(
         10,
         "complete_task",
-        json!({"task_id": "T001", "test_cmd": "grep -q 'pub fn one' src/one.rs"}),
+        json!({"task_id": "T001", "test_cmd": has_text("pub fn one", "src/one.rs")}),
     );
     assert_eq!(completed["merged"], true);
     assert_eq!(completed["completed"], 1);

@@ -1,3 +1,6 @@
+// The binary server (`hypercoop serve`) is Linux-only; Windows refusal is covered in tests/cli.rs.
+#![cfg(unix)]
+
 use hypercoop::session_client::SharedSession;
 use serde_json::{Value, json};
 use std::{
