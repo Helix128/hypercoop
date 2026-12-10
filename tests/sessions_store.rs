@@ -201,3 +201,64 @@ fn rejects_invalid_snapshots_before_reserving_the_session_name() {
     ));
     assert!(store.create(NAME, "Diego", plan()).is_ok());
 }
+
+#[test]
+fn membership_limit_preserves_existing_sessions_and_reuses_revoked_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("sessions.sqlite");
+    let store = SessionStore::open(&database).unwrap();
+    let host = store.create(NAME, "Host", plan()).unwrap();
+    let members: Vec<_> = (0..63)
+        .map(|index| join(&store, &host, &format!("Member {index}")))
+        .collect();
+    assert_eq!(store.view(NAME, &host.token).unwrap().members.len(), 64);
+    let invitation = &host.invitation.as_ref().unwrap().key;
+    assert!(matches!(
+        store.join(NAME, invitation, "Overflow", REPOSITORY, &plan().hashes),
+        Err(StoreError::Conflict(message)) if message == "session member limit reached"
+    ));
+
+    // Simulate an older session that already exceeded the new limit.
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    let stored: String = connection
+        .query_row(
+            "SELECT state FROM sessions WHERE name = ?1",
+            [NAME],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut state: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    let entries = state["members"].as_array_mut().unwrap();
+    for index in 0..2 {
+        let mut extra = entries[1].clone();
+        extra["member"]["id"] = format!("legacy-{index}").into();
+        entries.push(extra);
+    }
+    connection
+        .execute(
+            "UPDATE sessions SET state = ?2 WHERE name = ?1",
+            rusqlite::params![NAME, state.to_string()],
+        )
+        .unwrap();
+    assert_eq!(store.view(NAME, &host.token).unwrap().members.len(), 66);
+    assert!(matches!(
+        store.join(NAME, invitation, "Overflow", REPOSITORY, &plan().hashes),
+        Err(StoreError::Conflict(_))
+    ));
+    store.revoke(NAME, &host.token, "legacy-0").unwrap();
+    store.revoke(NAME, &host.token, "legacy-1").unwrap();
+    assert!(matches!(
+        store.join(NAME, invitation, "Overflow", REPOSITORY, &plan().hashes),
+        Err(StoreError::Conflict(_))
+    ));
+    store
+        .revoke(NAME, &host.token, &members[0].member_id)
+        .unwrap();
+    let replacement = join(&store, &host, "Replacement");
+    assert!(store.view(NAME, &replacement.token).is_ok());
+    assert!(matches!(
+        store.view(NAME, &members[0].token),
+        Err(StoreError::Unauthorized)
+    ));
+    assert_eq!(store.view(NAME, &host.token).unwrap().members.len(), 64);
+}
