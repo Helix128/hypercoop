@@ -674,7 +674,10 @@ fn plan_cli_child() {
     let admin = "d".repeat(64);
     let admin_server = admin.clone();
     thread::spawn(move || session_server::serve(listener, store, &admin_server).unwrap());
-    SharedSession::create(&root, &origin, PROJECT, "Host", &admin).unwrap();
+    let invitation = SharedSession::create(&root, &origin, PROJECT, "Host", &admin).unwrap();
+    let member_root = directory.path().join("member");
+    repo(&member_root, "git@github.com:team/project.git");
+    SharedSession::join(&member_root, &origin, PROJECT, "Member", &invitation.key).unwrap();
     let (_, _, token) = SharedSession::credentials(&root).unwrap().unwrap();
     let cli = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
@@ -720,6 +723,44 @@ fn plan_cli_child() {
     assert!(!ok && text.contains("identical"), "{text}");
     let (ok, text) = cli(&["session", "plan", "push", "--bogus"]);
     assert!(!ok && text.contains("Usage"), "{text}");
+
+    // A member (not the host) can check and push, but not release claims.
+    let member = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .current_dir(&member_root)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !text.contains(&token) && !text.contains(&invitation.key),
+            "{text}"
+        );
+        (output.status.success(), text)
+    };
+    fs::write(
+        member_root.join("docs/TASKS.md"),
+        "## Tasks\n- [ ] T001: Implement | depends: - | accepts: AC-001 | files: feature.txt | subtasks: one; two\n",
+    )
+    .unwrap();
+    let (ok, text) = member(&["session", "plan", "check", "--release-claims"]);
+    assert!(!ok && text.contains("only the host"), "{text}");
+    let (ok, text) = member(&["session", "plan", "push", "--release-claims"]);
+    assert!(!ok && text.contains("only the host"), "{text}");
+    let (ok, text) = member(&["session", "plan", "check"]);
+    assert!(ok && text.contains("removed: T002"), "{text}");
+    let (ok, text) = member(&["session", "plan", "push"]);
+    assert!(ok && text.contains("live revision is now 3"), "{text}");
+    // The host's checkout now differs; put it back so the progress calls below still work.
+    fs::write(
+        root.join("docs/TASKS.md"),
+        fs::read_to_string(member_root.join("docs/TASKS.md")).unwrap(),
+    )
+    .unwrap();
 
     let (ok, text) = cli(&[
         "session",
