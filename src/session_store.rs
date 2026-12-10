@@ -16,6 +16,7 @@ const MAX_REVOKED_MEMBERS: usize = 64;
 const MAX_PLAN_TASKS: usize = 200;
 const MAX_PLAN_HISTORY: usize = 50;
 const MAX_SUMMARY_IDS: usize = 50;
+const MAX_NOTE_CHARS: usize = 140;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -301,6 +302,26 @@ pub struct DashboardTask {
     pub integrated_by: Option<String>,
     /// Latest plan revision that added or changed this task, if any.
     pub changed_in_revision: Option<u64>,
+    pub subtasks: Vec<String>,
+    pub progress_percent: Option<u8>,
+    /// One of `integrated`, `subtasks` or `reported`; `None` when there is no percent.
+    pub progress_kind: Option<&'static str>,
+    pub progress_note: Option<String>,
+    pub subtasks_done: Vec<u32>,
+    pub progress_updated_at: Option<u64>,
+}
+
+/// Self-reported progress of a claimed task; cleared when the claim ends or the subtasks change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Progress {
+    #[serde(default)]
+    pub subtasks_done: Vec<u32>,
+    #[serde(default)]
+    pub percent: Option<u8>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -341,6 +362,8 @@ struct Session {
     // Kept apart from plan_history so the answer survives history truncation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     task_revisions: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    progress: BTreeMap<String, Progress>,
 }
 
 fn first_revision() -> u64 {
@@ -498,6 +521,7 @@ impl SessionStore {
             plan_revision: 1,
             plan_history: Vec::new(),
             task_revisions: BTreeMap::new(),
+            progress: BTreeMap::new(),
         };
         let mut credentials = session.issue_member(owner, SessionRole::Host)?;
         credentials.invitation = Some(session.rotate_invitation()?);
@@ -585,6 +609,20 @@ impl SessionStore {
                 } else {
                     "blocked"
                 };
+                let entry = session.progress.get(&task.id);
+                let total = task.subtasks.len();
+                let (progress_percent, progress_kind) = if status == "integrated" {
+                    (Some(100), Some("integrated"))
+                } else if let (true, Some(entry)) = (total > 0, entry) {
+                    (
+                        Some((entry.subtasks_done.len() * 100 / total) as u8),
+                        Some("subtasks"),
+                    )
+                } else if let Some(percent) = entry.and_then(|e| e.percent).filter(|_| total == 0) {
+                    (Some(percent), Some("reported"))
+                } else {
+                    (None, None)
+                };
                 DashboardTask {
                     id: task.id.clone(),
                     description: task.description.clone(),
@@ -607,6 +645,12 @@ impl SessionStore {
                     integrated_at: session.integrated_at.get(&task.id).copied(),
                     integrated_by: session.completed_by.get(&task.id).cloned(),
                     changed_in_revision: session.task_revisions.get(&task.id).copied(),
+                    subtasks: task.subtasks.clone(),
+                    progress_percent,
+                    progress_kind,
+                    progress_note: entry.and_then(|e| e.note.clone()),
+                    subtasks_done: entry.map(|e| e.subtasks_done.clone()).unwrap_or_default(),
+                    progress_updated_at: entry.map(|e| e.updated_at),
                 }
             })
             .collect();
@@ -679,10 +723,25 @@ impl SessionStore {
                 )));
             }
             let (diff, plan) = plan_diff(session, candidate, release_claims)?;
+            let old_subtasks: BTreeMap<String, Vec<String>> = session
+                .plan
+                .tasks
+                .iter()
+                .map(|t| (t.id.clone(), t.subtasks.clone()))
+                .collect();
             session.plan = plan;
             for id in &diff.released {
                 session.reservations.remove(id);
             }
+            // Keep progress only for live claims whose subtasks are unchanged.
+            session.progress.retain(|id, _| {
+                session.reservations.contains_key(id)
+                    && session
+                        .plan
+                        .tasks
+                        .iter()
+                        .any(|t| t.id == *id && old_subtasks.get(id) == Some(&t.subtasks))
+            });
             session.plan_revision += 1;
             let revision = session.plan_revision;
             for id in &diff.removed {
@@ -785,6 +844,93 @@ impl SessionStore {
                 return Err(StoreError::Conflict("reservation has changed".into()));
             }
             session.reservations.remove(task_id);
+            session.progress.remove(task_id);
+            Ok(())
+        })
+    }
+
+    /// Records self-reported progress. Only the current holder, with the live claim ID.
+    #[allow(clippy::too_many_arguments)] // flat signature mirrors the progress API fields
+    pub fn report_progress(
+        &self,
+        name: &str,
+        token: &str,
+        task_id: &str,
+        reservation_id: &str,
+        subtasks_done: Option<Vec<u32>>,
+        percent: Option<u8>,
+        note: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.update(name, |session| {
+            let member = session.member(token)?;
+            let reservation = session
+                .reservations
+                .get(task_id)
+                .ok_or(StoreError::NotFound)?;
+            if reservation.member_id != member.id {
+                return Err(StoreError::Forbidden);
+            }
+            if reservation.id != reservation_id {
+                return Err(StoreError::Conflict("reservation has changed".into()));
+            }
+            if subtasks_done.is_none() && percent.is_none() && note.is_none() {
+                return Err(StoreError::Invalid("nothing to report"));
+            }
+            let total = session
+                .plan
+                .tasks
+                .iter()
+                .find(|t| t.id == task_id)
+                .ok_or(StoreError::NotFound)?
+                .subtasks
+                .len();
+            let done = match subtasks_done {
+                Some(mut done) => {
+                    if total == 0 {
+                        return Err(StoreError::Invalid("task has no subtasks"));
+                    }
+                    if done.iter().any(|&i| i as usize >= total) {
+                        return Err(StoreError::Invalid("subtask index out of range"));
+                    }
+                    done.sort_unstable();
+                    done.dedup();
+                    Some(done)
+                }
+                None => None,
+            };
+            if let Some(percent) = percent {
+                if total > 0 {
+                    return Err(StoreError::Invalid("percent is not allowed with subtasks"));
+                }
+                if percent > 100 {
+                    return Err(StoreError::Invalid("percent must be between 0 and 100"));
+                }
+            }
+            let note = match note {
+                Some(raw) => {
+                    if raw.chars().any(char::is_control) {
+                        return Err(StoreError::Invalid("invalid note"));
+                    }
+                    let trimmed = raw.trim();
+                    if trimmed.chars().count() > MAX_NOTE_CHARS {
+                        return Err(StoreError::Invalid("note is too long"));
+                    }
+                    Some(trimmed.to_string())
+                }
+                None => None,
+            };
+            let updated_at = now()?;
+            let entry = session.progress.entry(task_id.into()).or_default();
+            if let Some(done) = done {
+                entry.subtasks_done = done;
+            }
+            if percent.is_some() {
+                entry.percent = percent;
+            }
+            if let Some(note) = note {
+                entry.note = Some(note).filter(|n| !n.is_empty());
+            }
+            entry.updated_at = updated_at;
             Ok(())
         })
     }
@@ -826,6 +972,7 @@ impl SessionStore {
                 .reservations
                 .remove(task_id)
                 .map_or(host_id, |reservation| reservation.member_id);
+            session.progress.remove(task_id);
             session.completed_by.insert(task_id.into(), integrated_by);
             session.integrated_at.insert(task_id.into(), now()?);
             Ok(())
@@ -858,6 +1005,9 @@ impl SessionStore {
             session
                 .reservations
                 .retain(|_, reservation| reservation.member_id != member_id);
+            session
+                .progress
+                .retain(|id, _| session.reservations.contains_key(id));
             Ok(())
         })
     }
