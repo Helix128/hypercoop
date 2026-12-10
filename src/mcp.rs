@@ -241,36 +241,69 @@ fn session_plan(context: &mut Context, root: &Path, action: &str, release: bool)
         Ok(None) => return tool_error("no shared session is bound to this checkout"),
         Err(error) => return tool_error(&error.to_string()),
     };
-    let report = match session.plan_check(release) {
-        Ok(report) => report,
-        Err(error) => return tool_error(&error.to_string()),
-    };
     if action == "push" {
+        let proposal = match session.prepare_plan_push(release) {
+            Ok(proposal) => proposal,
+            Err(error) => return tool_error(&error.to_string()),
+        };
         let flag = if release { " --release-claims" } else { "" };
+        let report = &proposal.report;
         let message = format!(
-            "Hypercoop asks to push the local plan to the shared session {}. This replaces the plan for every member: {} added, {} changed, {} removed, {} released tasks{}. Decline unless you started this.",
+            "Hypercoop asks to push the local plan to the shared session {} (live revision {}, becomes {}). This replaces the plan for every member. Added {}; changed {}; removed {}; released {}.{} {} Decline unless you started this.",
             session.name(),
-            report.added.len(),
-            report.changed.len(),
-            report.removed.len(),
-            report.released.len(),
+            proposal.base_revision,
+            proposal.base_revision + 1,
+            prompt_ids(&report.added),
+            prompt_ids(&report.changed),
+            prompt_ids(&report.removed),
+            prompt_ids(&report.released),
             if release {
-                " (claims on removed tasks are released)"
+                " Claims on removed tasks are released."
             } else {
                 ""
             },
+            format_args!(
+                "Critical path {} to {}; tasks without files: {}.",
+                report.warnings.critical_path_before,
+                report.warnings.critical_path_after,
+                prompt_ids(&report.warnings.tasks_without_files)
+            ),
         );
         if !elicit(context, &message) {
             return tool_error(&format!(
                 "the plan push was not approved, so nothing was pushed; ask the human to run `hypercoop session plan push{flag}`"
             ));
         }
-        return match session.plan_push(release) {
+        return match session.push_proposal(&proposal) {
             Ok(done) => tool_success(plan_output("push", &done)),
             Err(error) => tool_error(&error.to_string()),
         };
     }
+    let report = match session.plan_check(release) {
+        Ok(report) => report,
+        Err(error) => return tool_error(&error.to_string()),
+    };
     tool_success(plan_output("check", &report))
+}
+
+/// Count and, for IDs of the validated `T###` shape only, the first 20 IDs; nothing else.
+fn prompt_ids(ids: &[String]) -> String {
+    let shown: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        // Same shape as `specs::numbered_id(id, "T")`, which is not visible to this crate.
+        .filter(|id| {
+            id.strip_prefix('T')
+                .is_some_and(|d| d.len() == 3 && d.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .take(20)
+        .collect();
+    let rest = ids.len() - shown.len();
+    let mut text = format!("{} [{}", ids.len(), shown.join(", "));
+    if rest > 0 {
+        text += &format!(" +{rest} more");
+    }
+    text + "]"
 }
 
 fn plan_output(action: &str, report: &session_client::PlanReport) -> Value {
@@ -1948,6 +1981,10 @@ mod tests {
     fn trust_prompt_is_fixed_and_only_accept_approves() {
         let (approved, out, _) = prompt(&[answer("accept")], &[], false);
         assert!(approved, "accept with extra content approves");
+        assert_eq!(
+            out[0]["params"]["message"],
+            "Hypercoop asks to trust the server https://sessions.example. Approving releases your secret file to that server and adds it to your trusted servers. Decline unless you started this and recognize the server."
+        );
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["id"], "hc-elicit-1");
         assert_eq!(out[0]["method"], "elicitation/create");

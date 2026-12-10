@@ -649,6 +649,19 @@ mod secret_files {
         args: Value,
         reply: Option<Value>,
     ) -> (Value, Option<Value>) {
+        tool_run_with(s, cwd, init, name, args, reply, &|| {})
+    }
+
+    /// Like `tool_run`; `while_asked` runs after the prompt arrives and before the answer.
+    fn tool_run_with(
+        s: &Setup,
+        cwd: &Path,
+        init: Option<Value>,
+        name: &str,
+        args: Value,
+        reply: Option<Value>,
+        while_asked: &dyn Fn(),
+    ) -> (Value, Option<Value>) {
         use std::io::{BufRead, BufReader};
         let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
             .arg("mcp")
@@ -677,6 +690,7 @@ mod secret_files {
             let value: Value = serde_json::from_str(&line.unwrap()).unwrap();
             if value["method"] == "elicitation/create" {
                 prompt = Some(value.clone());
+                while_asked();
                 match &reply {
                     Some(reply) => {
                         let mut reply = reply.clone();
@@ -849,9 +863,10 @@ mod secret_files {
         let message = prompt["params"]["message"].as_str().unwrap();
         assert_eq!(
             message,
-            "Hypercoop asks to push the local plan to the shared session team. This replaces the plan for every member: 1 added, 0 changed, 0 removed, 0 released tasks (claims on removed tasks are released). Decline unless you started this."
+            "Hypercoop asks to push the local plan to the shared session team (live revision 1, becomes 2). This replaces the plan for every member. Added 1 [T002]; changed 0 []; removed 0 []; released 0 []. Claims on removed tasks are released. Critical path 1 to 1; tasks without files: 0 []. Decline unless you started this."
         );
         assert!(!prompt.to_string().contains("HOSTILEDESC"));
+        assert!(!prompt.to_string().contains(s.host.to_str().unwrap()));
         let data = &r["result"]["structuredContent"];
         assert_eq!(data["action"], "push", "{r}");
         assert_eq!(data["added"], json!(["T002"]));
@@ -876,6 +891,74 @@ mod secret_files {
             revision + 1,
             "{r}"
         );
+    }
+
+    #[test]
+    fn local_edits_after_the_prompt_are_not_pushed() {
+        let s = setup();
+        session_with_local_change(&s);
+        let tasks = s.host.join("docs/TASKS.md");
+        let accept = json!({"jsonrpc":"2.0", "result": {"action": "accept"}});
+        let edit = || {
+            let mut text = fs::read_to_string(&tasks).unwrap();
+            text.push_str("- [ ] T003: Late | depends: - | accepts: AC-001 | files: late.txt\n");
+            fs::write(&tasks, text).unwrap();
+        };
+        let (r, _) = tool_run_with(
+            &s,
+            &s.host,
+            form(),
+            "session_plan",
+            json!({"action": "push"}),
+            Some(accept),
+            &edit,
+        );
+        let data = &r["result"]["structuredContent"];
+        assert_eq!(data["added"], json!(["T002"]), "{r}");
+        let (r, _) = plan(&s, None, json!({"action": "check"}), None);
+        assert_eq!(
+            r["result"]["structuredContent"]["added"],
+            json!(["T003"]),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn a_plan_changed_during_the_prompt_is_a_conflict_and_not_overwritten() {
+        let s = setup();
+        session_with_local_change(&s);
+        let accept = json!({"jsonrpc":"2.0", "result": {"action": "accept"}});
+        // Another push (same member, from the CLI) lands while the human decides.
+        let other = || {
+            let mut text = fs::read_to_string(s.host.join("docs/TASKS.md")).unwrap();
+            text.push_str("- [ ] T003: Other | depends: - | accepts: AC-001 | files: o.txt\n");
+            fs::write(s.host.join("docs/TASKS.md"), text).unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+                .args(["session", "plan", "push"])
+                .current_dir(&s.host)
+                .env("XDG_CONFIG_HOME", &s.config)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let (r, _) = tool_run_with(
+            &s,
+            &s.host,
+            form(),
+            "session_plan",
+            json!({"action": "push"}),
+            Some(accept),
+            &other,
+        );
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        assert!(r.to_string().contains("revision is 2"), "{r}");
+        // The other push stands: the live plan equals the checkout, so a check finds no change.
+        let (r, _) = plan(&s, None, json!({"action": "check"}), None);
+        assert!(r.to_string().contains("identical"), "{r}");
     }
 
     #[test]

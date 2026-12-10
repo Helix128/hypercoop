@@ -72,6 +72,15 @@ pub struct PlanReport {
     pub plan_revision: Option<u64>,
 }
 
+/// A plan push captured once: what was checked is what gets pushed.
+#[derive(Debug, Clone)]
+pub struct PlanProposal {
+    pub plan: SessionPlan,
+    pub base_revision: u64,
+    pub release_claims: bool,
+    pub report: PlanReport,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlanWarnings {
     pub critical_path_before: usize,
@@ -292,15 +301,37 @@ impl SharedSession {
         decode(&body)
     }
 
-    pub fn plan_push(&self, release_claims: bool) -> Result<PlanReport, ClientError> {
+    /// Captures the plan and the live revision once and checks that exact plan, so a human can
+    /// approve what `push_proposal` will send.
+    pub fn prepare_plan_push(&self, release_claims: bool) -> Result<PlanProposal, ClientError> {
         let plan = self.repository.plan()?;
         let base_revision = self.plan_revision()?;
         let body = self.post(
+            "/plan-check",
+            json!({ "plan": plan, "release_claims": release_claims }),
+            200,
+        )?;
+        Ok(PlanProposal {
+            plan,
+            base_revision,
+            release_claims,
+            report: decode(&body)?,
+        })
+    }
+
+    /// Pushes exactly the prepared plan on the prepared base revision; a changed live revision
+    /// is refused by the server (409).
+    pub fn push_proposal(&self, proposal: &PlanProposal) -> Result<PlanReport, ClientError> {
+        let body = self.post(
             "/plan",
-            json!({ "plan": plan, "release_claims": release_claims, "base_revision": base_revision }),
+            json!({ "plan": proposal.plan, "release_claims": proposal.release_claims, "base_revision": proposal.base_revision }),
             200,
         )?;
         decode(&body)
+    }
+
+    pub fn plan_push(&self, release_claims: bool) -> Result<PlanReport, ClientError> {
+        self.push_proposal(&self.prepare_plan_push(release_claims)?)
     }
 
     /// Reports progress on a task the caller holds, using the live claim ID.
