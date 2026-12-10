@@ -684,7 +684,14 @@ fn create_private_directory(directory: &Path) -> Result<(), ClientError> {
         .map_err(|_| storage_error())?;
     builder.recursive(false);
     match builder.create(directory) {
-        Ok(()) => {}
+        Ok(()) =>
+        {
+            #[cfg(windows)]
+            if let Err(error) = windows::restrict_directory(directory) {
+                let _ = fs::remove_dir(directory);
+                return Err(error);
+            }
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(_) => return Err(storage_error()),
     }
@@ -698,26 +705,36 @@ fn check_directory(path: &Path) -> Result<bool, ClientError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err(storage_error()),
     };
-    if !metadata.is_dir() || !private(&metadata) {
+    if !metadata.is_dir() || !private(path, &metadata) {
         return Err(ClientError::local(&format!(
-            "{} must be a directory only you can access (chmod 700)",
+            "{} must be a directory only you can access ({PRIVATE_HINT})",
             path.display()
         )));
     }
     Ok(true)
 }
 
-fn private(metadata: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o077 == 0
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        true
-    }
+#[cfg(unix)]
+const PRIVATE_HINT: &str = "chmod 700";
+#[cfg(windows)]
+const PRIVATE_HINT: &str = "owner only, no Everyone, Users, or Authenticated Users access";
+
+#[cfg(unix)]
+fn private(_: &Path, metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o077 == 0
+}
+
+/// Windows: not a reparse point, and the ACL check on the path passes; any error refuses.
+#[cfg(windows)]
+fn private(path: &Path, metadata: &fs::Metadata) -> bool {
+    !windows::is_reparse_point(metadata) && windows::check_private(path).is_ok()
+}
+
+// Platforms other than Unix and Windows are not supported; there is no fail-open fallback.
+#[cfg(not(any(unix, windows)))]
+fn private(_: &Path, _: &fs::Metadata) -> bool {
+    false
 }
 
 fn read_binding(path: &Path) -> Result<Option<Binding>, ClientError> {
@@ -730,7 +747,7 @@ fn read_binding(path: &Path) -> Result<Option<Binding>, ClientError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(storage_error()),
     };
-    if !metadata.is_file() || !private(&metadata) || metadata.len() > BINDING_LIMIT {
+    if !metadata.is_file() || !private(path, &metadata) || metadata.len() > BINDING_LIMIT {
         return Err(ClientError::local(
             "the session credential file must be a private regular file",
         ));
@@ -785,6 +802,9 @@ const TRUSTED_LIMIT: u64 = 64 * 1024;
 pub fn open_browser(url: &str) -> bool {
     let launchers: Vec<std::ffi::OsString> = match std::env::var_os("HYPERCOOP_BROWSER") {
         Some(program) if !program.is_empty() => vec![program],
+        #[cfg(windows)]
+        _ => return windows::open_browser(url),
+        #[cfg(not(windows))]
         _ => {
             let wsl = fs::read_to_string("/proc/version")
                 .is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"));
@@ -795,12 +815,13 @@ pub fn open_browser(url: &str) -> bool {
                 .collect()
         }
     };
-    launchers.iter().any(|program| launch(program, url))
+    launchers.iter().any(|program| launch(program, &[], url))
 }
 
-fn launch(program: &std::ffi::OsStr, url: &str) -> bool {
+fn launch(program: &std::ffi::OsStr, before: &[&str], url: &str) -> bool {
     use std::process::Stdio;
     let Ok(mut child) = Command::new(program)
+        .args(before)
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -811,7 +832,7 @@ fn launch(program: &std::ffi::OsStr, url: &str) -> bool {
     };
     let explorer = Path::new(program)
         .file_name()
-        .is_some_and(|n| n == "explorer.exe");
+        .is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"));
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
         match child.try_wait() {
@@ -830,11 +851,13 @@ pub fn open_or_print(url: &str) -> bool {
         return true;
     }
     let line = format!("Open the dashboard: {url}\n");
-    let wrote = fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/tty")
-        .and_then(|mut tty| io::Write::write_all(&mut tty, line.as_bytes()))
-        .is_ok();
+    // Windows has no terminal device: the link goes to standard error.
+    let wrote = cfg!(unix)
+        && fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/tty")
+            .and_then(|mut tty| io::Write::write_all(&mut tty, line.as_bytes()))
+            .is_ok();
     if !wrote {
         eprint!("{line}");
     }
@@ -925,7 +948,47 @@ fn read_private_file(path: &Path, limit: u64) -> Result<Option<String>, ClientEr
         .map_err(|_| ClientError::local("the file is not valid UTF-8 text"))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn read_private_file(path: &Path, limit: u64) -> Result<Option<String>, ClientError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = std::path::absolute(path).map_err(|_| storage_error())?;
+    // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened itself, then refused below.
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(ClientError::local(
+                "the file could not be opened (links are refused)",
+            ));
+        }
+    };
+    let metadata = file.metadata().map_err(|_| storage_error())?;
+    if windows::is_reparse_point(&metadata)
+        || !metadata.is_file()
+        || metadata.len() > limit
+        || windows::check_private(&path).is_err()
+    {
+        return Err(ClientError::local(
+            "the file must be a regular file owned by you, accessible only by you (no Everyone, Users, or Authenticated Users access), and small",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| storage_error())?;
+    if bytes.len() as u64 > limit {
+        return Err(storage_error());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| ClientError::local("the file is not valid UTF-8 text"))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_private_file(_: &Path, _: u64) -> Result<Option<String>, ClientError> {
     Err(ClientError::local(
         "secret files are not supported on this platform",
@@ -1445,9 +1508,361 @@ impl Drop for AdminSession {
     }
 }
 
+/// Windows privacy check. The ACL rule is a pure function over SDDL text so it is tested on
+/// every platform; only the system-tool calls are Windows-only. Every failure is a refusal, and
+/// no message carries a path, token, SID, or file content.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+mod acl {
+    /// Accepted principals besides the current user: SYSTEM and Administrators, as SDDL
+    /// aliases or SIDs. Everything else (Everyone, Users, Authenticated Users, ...) is refused.
+    const ALLOWED: [&str; 4] = ["SY", "BA", "S-1-5-18", "S-1-5-32-544"];
+
+    pub const REFUSED: &str = "the access control list is not private to the current user";
+
+    pub fn valid_sid(sid: &str) -> bool {
+        let mut parts = sid.split('-');
+        parts.next() == Some("S")
+            && parts.next() == Some("1")
+            && parts.clone().count() >= 2
+            && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// `sddl` holds `O:<owner>` followed by `D:<dacl>`. The owner must be `user`; the DACL must
+    /// be non-empty and every entry an allow entry for `user`, SYSTEM or Administrators.
+    pub fn check_sddl(sddl: &str, user: &str) -> Result<(), &'static str> {
+        if !valid_sid(user) {
+            return Err(REFUSED);
+        }
+        let rest = sddl.trim().strip_prefix("O:").ok_or(REFUSED)?;
+        let d = rest.find("D:").ok_or(REFUSED)?;
+        let (owner, dacl) = (&rest[..d], &rest[d + 2..]);
+        // An optional group "G:..." may sit between owner and DACL only before "D:".
+        let owner = owner.split("G:").next().unwrap_or("");
+        if !owner.eq_ignore_ascii_case(user) {
+            return Err(REFUSED);
+        }
+        let dacl = dacl.split("S:").next().unwrap_or("");
+        let open = dacl.find('(').ok_or(REFUSED)?;
+        if !dacl[..open].bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err(REFUSED);
+        }
+        let aces = dacl[open..]
+            .strip_prefix('(')
+            .and_then(|a| a.strip_suffix(')'))
+            .ok_or(REFUSED)?;
+        for ace in aces.split(")(") {
+            let fields: Vec<&str> = ace.split(';').collect();
+            if fields.len() != 6 || fields[0] != "A" {
+                return Err(REFUSED);
+            }
+            let sid = fields[5];
+            if !sid.eq_ignore_ascii_case(user)
+                && !ALLOWED.iter().any(|a| a.eq_ignore_ascii_case(sid))
+            {
+                return Err(REFUSED);
+            }
+        }
+        Ok(())
+    }
+
+    /// Extracts the DACL line from the text of `icacls /save` (a name line, then the SDDL).
+    pub fn saved_dacl(text: &str) -> Result<&str, &'static str> {
+        let lines: Vec<&str> = text
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        match lines.as_slice() {
+            [_, dacl] if dacl.starts_with("D:") => Ok(dacl),
+            _ => Err(REFUSED),
+        }
+    }
+
+    pub fn decode_utf16le(bytes: &[u8]) -> Result<String, &'static str> {
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(REFUSED);
+        }
+        let units: Vec<u16> = pairs.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        String::from_utf16(&units).map_err(|_| REFUSED)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::{ClientError, acl, storage_error};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    pub fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+
+    fn system_root() -> Result<PathBuf, ClientError> {
+        let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(storage_error)?);
+        if root.is_absolute() {
+            Ok(root)
+        } else {
+            Err(storage_error())
+        }
+    }
+
+    fn refusal() -> ClientError {
+        ClientError::local(acl::REFUSED)
+    }
+
+    fn run(mut command: Command) -> Result<String, ClientError> {
+        let output = command
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| refusal())?;
+        if !output.status.success() {
+            return Err(refusal());
+        }
+        String::from_utf8(output.stdout).map_err(|_| refusal())
+    }
+
+    /// Returns `(owner SID, current user SID)` through PowerShell (absolute path); the path
+    /// travels in an environment variable, never in the command text.
+    fn owner_and_user(path: &Path) -> Result<(String, String), ClientError> {
+        let mut command =
+            Command::new(system_root()?.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(
+                "(Get-Acl -LiteralPath $env:HYPERCOOP_ACL_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value; \
+                 [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+            )
+            .env("HYPERCOOP_ACL_PATH", path);
+        let text = run(command)?;
+        let mut lines = text.lines().map(str::trim);
+        match (lines.next(), lines.next(), lines.next()) {
+            (Some(owner), Some(user), None) if acl::valid_sid(owner) && acl::valid_sid(user) => {
+                Ok((owner.to_owned(), user.to_owned()))
+            }
+            _ => Err(refusal()),
+        }
+    }
+
+    fn icacls() -> Result<PathBuf, ClientError> {
+        Ok(system_root()?.join(r"System32\icacls.exe"))
+    }
+
+    /// Checks that `path` (file or directory) is private to the current user. Any error,
+    /// including a failed spawn, unparsable output, or a volume without ACLs, is a refusal.
+    pub fn check_private(path: &Path) -> Result<(), ClientError> {
+        let path = std::path::absolute(path).map_err(|_| storage_error())?;
+        let (owner, user) = owner_and_user(&path)?;
+        let scratch = tempfile::tempdir().map_err(|_| storage_error())?;
+        let saved = scratch.path().join("acl.txt");
+        let mut command = Command::new(icacls()?);
+        command.arg(&path).arg("/save").arg(&saved);
+        run(command)?;
+        let bytes = std::fs::read(&saved).map_err(|_| refusal())?;
+        let text = acl::decode_utf16le(&bytes).map_err(|_| refusal())?;
+        let dacl = acl::saved_dacl(&text).map_err(|_| refusal())?;
+        acl::check_sddl(&format!("O:{owner}{dacl}"), &user).map_err(|_| refusal())
+    }
+
+    /// Removes inheritance from a new directory and grants the current user alone full control.
+    pub fn restrict_directory(directory: &Path) -> Result<(), ClientError> {
+        let directory = std::path::absolute(directory).map_err(|_| storage_error())?;
+        let (_, user) = owner_and_user(&directory)?;
+        let mut command = Command::new(icacls()?);
+        command
+            .arg(&directory)
+            .args(["/inheritance:r", "/grant:r"])
+            .arg(format!("*{user}:(OI)(CI)F"));
+        run(command)?;
+        check_private(&directory)
+    }
+
+    pub fn open_browser(url: &str) -> bool {
+        let Ok(root) = system_root() else {
+            return false;
+        };
+        let explorer = root.join("explorer.exe");
+        let rundll = root.join(r"System32\rundll32.exe");
+        super::launch(explorer.as_os_str(), &[], url)
+            || super::launch(rundll.as_os_str(), &["url.dll,FileProtocolHandler"], url)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{loopback_literal, normalize_client, server_origin};
+    use super::{acl, loopback_literal, normalize_client, server_origin};
+
+    const ME: &str = "S-1-5-21-1-2-3-1001";
+
+    fn sddl(owner: &str, aces: &str) -> String {
+        format!("O:{owner}D:PAI{aces}")
+    }
+
+    #[test]
+    fn acl_rule_accepts_only_owner_system_and_administrators() {
+        let ok = |s: &str| acl::check_sddl(s, ME);
+        assert!(ok(&sddl(ME, &format!("(A;OICI;FA;;;{ME})"))).is_ok());
+        assert!(
+            ok(&sddl(
+                ME,
+                &format!("(A;ID;FA;;;BA)(A;ID;FA;;;{ME})(A;ID;FA;;;SY)")
+            ))
+            .is_ok()
+        );
+        assert!(
+            ok(&sddl(
+                ME,
+                "(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;FA;;;S-1-5-21-1-2-3-1001)"
+            ))
+            .is_ok()
+        );
+        // inherited entries are judged like any other
+        assert!(ok(&sddl(ME, "(A;ID;FA;;;BA)(A;ID;0x1301ff;;;IU)")).is_err());
+        // owner mismatch, including a trusted alias
+        assert!(ok(&sddl("S-1-5-21-9-9-9-500", &format!("(A;;FA;;;{ME})"))).is_err());
+        assert!(ok(&sddl("BA", &format!("(A;;FA;;;{ME})"))).is_err());
+        for who in [
+            "WD",
+            "S-1-1-0",
+            "BU",
+            "S-1-5-32-545",
+            "AU",
+            "S-1-5-11",
+            "S-1-5-21-9-9-9-1",
+        ] {
+            let s = sddl(ME, &format!("(A;;FA;;;{ME})(A;;FR;;;{who})"));
+            assert!(ok(&s).is_err(), "{who}");
+        }
+        // deny, conditional, malformed, empty and missing DACLs are refused
+        assert!(ok(&sddl(ME, &format!("(D;;FA;;;WD)(A;;FA;;;{ME})"))).is_err());
+        assert!(ok(&sddl(ME, &format!("(A;;FA;;;{ME};(Member_of{{SID(WD)}}))"))).is_err());
+        assert!(ok(&sddl(ME, "(A;;FA;;;")).is_err());
+        assert!(ok(&format!("O:{ME}D:P")).is_err());
+        assert!(ok(&format!("O:{ME}")).is_err());
+        assert!(ok("").is_err() && ok("garbage").is_err() && ok("D:(A;;FA;;;SY)").is_err());
+        assert!(acl::check_sddl(&sddl(ME, "(A;;FA;;;SY)"), "not-a-sid").is_err());
+    }
+
+    #[test]
+    fn acl_saved_output_parsing_is_strict() {
+        let dacl = format!("D:PAI(A;;FA;;;{ME})");
+        let text = format!("\u{feff}f.txt\r\n{dacl}\r\n\r\n");
+        assert_eq!(acl::saved_dacl(&text), Ok(dacl.as_str()));
+        assert!(acl::saved_dacl("").is_err());
+        assert!(acl::saved_dacl("f.txt\n").is_err());
+        assert!(acl::saved_dacl("f.txt\nnot sddl\n").is_err());
+        assert!(acl::saved_dacl(&format!("a\nb\n{dacl}\n")).is_err());
+        let wide: Vec<u8> = "ab".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(acl::decode_utf16le(&wide).as_deref(), Ok("ab"));
+        assert!(acl::decode_utf16le(&[0x61]).is_err());
+        assert!(acl::decode_utf16le(&[0x00, 0xd8]).is_err());
+    }
+
+    #[cfg(windows)]
+    fn icacls(args: &[&std::ffi::OsStr]) {
+        let root = std::env::var_os("SystemRoot").unwrap();
+        let status =
+            std::process::Command::new(std::path::Path::new(&root).join(r"System32\icacls.exe"))
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_directory_and_secret_file_refuse_everyone_access() {
+        use super::{
+            check_directory, create_private_directory, read_private_file, write_private_file,
+        };
+        use std::ffi::OsStr;
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path().join("private");
+        create_private_directory(&directory).unwrap();
+        assert!(check_directory(&directory).unwrap());
+        create_private_directory(&directory).unwrap();
+        let file = write_private_file(&directory, "secret", "hunter2-key\n").unwrap();
+        assert_eq!(
+            read_private_file(&file, 4096).unwrap().as_deref(),
+            Some("hunter2-key\n")
+        );
+        assert!(
+            read_private_file(&directory.join("missing"), 4096)
+                .unwrap()
+                .is_none()
+        );
+        assert!(read_private_file(&file, 4).is_err());
+        for who in ["*S-1-1-0", "*S-1-5-32-545", "*S-1-5-11"] {
+            icacls(&[
+                file.as_os_str(),
+                OsStr::new("/grant"),
+                OsStr::new(&format!("{who}:R")),
+            ]);
+            let error = read_private_file(&file, 4096).unwrap_err().to_string();
+            assert!(!error.contains("hunter2"), "{error}");
+            icacls(&[file.as_os_str(), OsStr::new("/remove:g"), OsStr::new(who)]);
+            assert!(read_private_file(&file, 4096).is_ok(), "{who}");
+            icacls(&[
+                directory.as_os_str(),
+                OsStr::new("/grant"),
+                OsStr::new(&format!("{who}:(OI)(CI)R")),
+            ]);
+            assert!(check_directory(&directory).is_err(), "{who}");
+            assert!(create_private_directory(&directory).is_err(), "{who}");
+            icacls(&[
+                directory.as_os_str(),
+                OsStr::new("/remove:g"),
+                OsStr::new(who),
+            ]);
+            assert!(check_directory(&directory).is_ok(), "{who}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_points_are_refused() {
+        use super::{
+            check_directory, create_private_directory, read_private_file, write_private_file,
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path().join("private");
+        create_private_directory(&directory).unwrap();
+        let file = write_private_file(&directory, "secret", "hunter2-key\n").unwrap();
+        assert!(check_directory(&directory).unwrap());
+        // Directory junction needs no privilege.
+        let junction = scratch.path().join("junction");
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&directory)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(check_directory(&junction).is_err());
+        assert!(read_private_file(&junction.join("secret"), 4096).is_ok());
+        // File symlink: skipped quietly when not permitted.
+        let link = scratch.path().join("link");
+        if std::os::windows::fs::symlink_file(&file, &link).is_ok() {
+            let error = read_private_file(&link, 4096).unwrap_err().to_string();
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+        let dir_link = scratch.path().join("dirlink");
+        if std::os::windows::fs::symlink_dir(&directory, &dir_link).is_ok() {
+            assert!(check_directory(&dir_link).is_err());
+        }
+    }
+
+    #[test]
+    fn acl_refusals_carry_no_input() {
+        let secret = "S-1-5-21-SECRETSID TOKENVALUE";
+        let message = acl::check_sddl(&format!("O:{secret}D:(A;;FA;;;{secret})"), ME).unwrap_err();
+        assert!(!message.contains("TOKENVALUE") && !message.contains("SECRETSID"));
+    }
 
     #[test]
     fn origins_are_normalized_and_loopback_is_literal() {
