@@ -150,6 +150,11 @@ assert.equal(formatBytes(1024), '1.00 KiB');
 assert.equal(formatBytes(1536), '1.50 KiB');
 assert.equal(formatBytes(5 * 1024 * 1024), '5.00 MiB');
 assert.equal(formatBytes(150 * 1024 * 1024 * 1024), '150.0 GiB');
+assert.equal(formatBytes(1048575), '1.00 MiB');
+assert.equal(formatBytes(1048576), '1.00 MiB');
+assert.equal(formatBytes(1073741823), '1.00 GiB');
+assert.equal(formatBytes(1073741824), '1.00 GiB');
+assert.equal(formatBytes(1024 * 1024 * 1024 * 1024), '1.00 TiB');
 assert.equal(formatBytes(-1), 'unknown');
 assert.equal(formatBytes('x'), 'unknown');
 assert.equal(relativeTime(null, 1e9), 'unknown');
@@ -233,6 +238,253 @@ const context = vm.createContext({
 const settle = async (cond) => { for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setImmediate(r)); assert.ok(cond(), 'timed out'); };
 const rowsText = () => byId.rows.children.map((tr) => tr.children.map((td) => td.textContent));
 
+
+// ---- extra scenarios, each on a fresh page ----
+const tick = async (n = 20) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+function boot(handler) {
+  const byId = {};
+  const doc = new El('document');
+  for (const m of html.matchAll(/id="([^"]+)"/g)) byId[m[1]] = new El('x');
+  for (const m of html.matchAll(/<[^>]*\bhidden\b[^>]*id="([^"]+)"/g)) byId[m[1]].hidden = true;
+  for (const m of html.matchAll(/<[^>]*id="([^"]+)"[^>]*\bhidden\b/g)) byId[m[1]].hidden = true;
+  byId['confirm-go'].disabled = true;
+  doc.getElementById = (id) => byId[id];
+  doc.createElement = (t) => new El(t);
+  doc.hidden = false;
+  const env = { byId, doc, calls: [], timers: [], cleared: [], context: null };
+  const focusDoc = doc;
+  El.prototype.focus = function () { focusDoc.activeElement = this; };
+  const location = { hash: '#ticket=' + 'cd'.repeat(32), pathname: '/admin', search: '' };
+  env.fetch = (path, init = {}) => { env.calls.push({ path, init }); return handler(path, init, env); };
+  env.context = vm.createContext({
+    document: doc, location, history: { replaceState() {} }, fetch: env.fetch,
+    setInterval: (f, ms) => { env.timers.push({ f, ms, id: env.timers.length + 1 }); return env.timers.length; },
+    clearInterval: (id) => env.cleared.push(id),
+  });
+  vm.runInContext(js, env.context);
+  return env;
+}
+const row = (name, extra = {}) => ({ name, repository: 'r', members: 1, tasks_total: 1, tasks_integrated: 0, plan_revision: 1, version: 1, last_activity_at: now, status: 'active', state_bytes: 10, ...extra });
+const overview = (list) => json(200, { sessions: list, session_count: list.length, database_bytes: 1 });
+const rowNames = (env) => env.byId.rows.children.map((tr) => tr.children[0].textContent);
+const listCalls = (env) => env.calls.filter((c) => c.path === '/api/v1/admin/sessions').length;
+
+async function scenarios() {
+  // Stale refresh after logout is ignored.
+  {
+    const gate = deferred();
+    let n = 0;
+    const env = boot((path) => {
+      if (path.endsWith('/login')) return json(200, { csrf: 'c1' });
+      if (path.endsWith('/logout')) return json(204, null);
+      return ++n === 1 ? overview([row('a')]) : gate.promise;
+    });
+    await settle(() => rowNames(env).length === 1);
+    env.byId.refresh.fire('click');
+    await tick();
+    await env.byId.logout.fire('click');
+    gate.resolve(overview([row('a'), row('b')]));
+    await tick();
+    assert.equal(env.byId.signin.hidden, false);
+    assert.equal(env.byId.main.hidden, true);
+    assert.equal(rowNames(env).length, 0);
+  }
+  // Stale refresh after a 401 is ignored.
+  {
+    const gate = deferred();
+    let n = 0;
+    const env = boot((path) => {
+      if (path.endsWith('/login')) return json(200, { csrf: 'c1' });
+      n++;
+      return n === 1 ? overview([row('a')]) : n === 2 ? gate.promise : json(401, null);
+    });
+    await settle(() => rowNames(env).length === 1);
+    env.byId.refresh.fire('click');
+    await tick();
+    await env.byId.refresh.fire('click');
+    await tick();
+    assert.equal(env.byId.signin.hidden, false);
+    gate.resolve(overview([row('a')]));
+    await tick();
+    assert.equal(env.byId.main.hidden, true);
+    assert.equal(rowNames(env).length, 0);
+    assert.match(env.byId.message.textContent, /Sign in again/);
+  }
+  // Stale refresh after a delete does not bring the deleted row back.
+  {
+    const gate = deferred();
+    let lists = 0;
+    const env = boot((path) => {
+      if (path.endsWith('/login')) return json(200, { csrf: 'c1' });
+      if (path.endsWith('/delete')) return json(204, null);
+      lists++;
+      if (lists === 1) return overview([row('a'), row('b')]);
+      if (lists === 2) return gate.promise;
+      return overview([row('b')]);
+    });
+    await settle(() => rowNames(env).length === 2);
+    env.byId.refresh.fire('click');
+    await tick();
+    const del = env.byId.rows.children.find((tr) => tr.children[0].textContent === 'a').children[8].children[0];
+    await del.listeners.click[0]();
+    env.byId['confirm-input'].value = 'a';
+    await env.byId['confirm-input'].fire('input');
+    await env.byId.confirm.fire('submit');
+    await tick();
+    assert.deepEqual(rowNames(env), ['b']);
+    gate.resolve(overview([row('a'), row('b')]));
+    await tick();
+    assert.deepEqual(rowNames(env), ['b']);
+  }
+  // A stale refresh that fails after logout shows no error.
+  {
+    const gate = deferred();
+    let n = 0;
+    const env = boot((path) => {
+      if (path.endsWith('/login')) return json(200, { csrf: 'c1' });
+      if (path.endsWith('/logout')) return json(204, null);
+      return ++n === 1 ? overview([row('a')]) : gate.promise;
+    });
+    await settle(() => rowNames(env).length === 1);
+    env.byId.refresh.fire('click');
+    await tick();
+    await env.byId.logout.fire('click');
+    gate.resolve(json(500, null));
+    await tick();
+    assert.equal(env.byId.message.textContent, 'Signed out.');
+    assert.equal(env.byId.message.className, '');
+  }
+  // Refreshes started before or during a delete cannot overwrite the result of the delete.
+  {
+    const early = deferred();
+    const during = deferred();
+    const gate = deferred();
+    let lists = 0;
+    const env = boot((path) => {
+      if (path.endsWith('/login')) return json(200, { csrf: 'c1' });
+      if (path.endsWith('/delete')) return gate.promise;
+      lists++;
+      if (lists === 1) return overview([row('a'), row('b')]);
+      if (lists === 2) return early.promise;
+      if (lists === 3) return during.promise;
+      return overview([row('b')]);
+    });
+    await settle(() => rowNames(env).length === 2);
+    env.byId.refresh.fire('click');
+    await tick();
+    const del = env.byId.rows.children.find((tr) => tr.children[0].textContent === 'a').children[8].children[0];
+    await del.listeners.click[0]();
+    env.byId['confirm-input'].value = 'a';
+    await env.byId['confirm-input'].fire('input');
+    env.byId.confirm.fire('submit');
+    await tick();
+    early.resolve(overview([row('a'), row('b'), row('zz')]));
+    await tick();
+    assert.equal(rowNames(env).length, 2, 'refresh from before the delete is ignored');
+    env.byId.refresh.fire('click');
+    await tick();
+    gate.resolve(json(204, null));
+    await tick();
+    assert.deepEqual(rowNames(env), ['b']);
+    during.resolve(overview([row('a'), row('b')]));
+    await tick();
+    assert.deepEqual(rowNames(env), ['b'], 'refresh from during the delete is ignored');
+  }
+  // A 401 on the post-delete refresh keeps the sign-in state and message.
+  {
+    let lists = 0;
+    const env = boot((path) => {
+      if (path.endsWith('/login')) return json(200, { csrf: 'c1' });
+      if (path.endsWith('/delete')) return json(204, null);
+      return ++lists === 1 ? overview([row('a')]) : json(401, null);
+    });
+    await settle(() => rowNames(env).length === 1);
+    await env.byId.rows.children[0].children[8].children[0].listeners.click[0]();
+    env.byId['confirm-input'].value = 'a';
+    await env.byId['confirm-input'].fire('input');
+    await env.byId.confirm.fire('submit');
+    await tick();
+    assert.equal(env.byId.signin.hidden, false);
+    assert.equal(env.byId.actions.hidden, true);
+    assert.match(env.byId.message.textContent, /Sign in again/);
+    assert.ok(!/Deleted/.test(env.byId.message.textContent));
+    assert.notEqual(env.doc.activeElement, env.byId.refresh);
+  }
+  // A second submit while the delete is in flight sends nothing and the panel stays locked.
+  {
+    const gate = deferred();
+    const env = boot((path) => {
+      if (path.endsWith('/login')) return json(200, { csrf: 'c1' });
+      if (path.endsWith('/delete')) return gate.promise;
+      return overview([row('a')]);
+    });
+    await settle(() => rowNames(env).length === 1);
+    await env.byId.rows.children[0].children[8].children[0].listeners.click[0]();
+    env.byId['confirm-input'].value = 'a';
+    await env.byId['confirm-input'].fire('input');
+    env.byId.confirm.fire('submit');
+    await tick();
+    assert.equal(env.byId['confirm-input'].disabled, true);
+    assert.equal(env.byId['confirm-go'].disabled, true);
+    await env.byId['confirm-input'].fire('input');
+    assert.equal(env.byId['confirm-go'].disabled, true);
+    env.byId.confirm.fire('submit');
+    await tick();
+    await env.byId['confirm-cancel'].fire('click');
+    await env.doc.fire('keydown', { key: 'Escape' });
+    assert.equal(env.byId.overlay.hidden, false);
+    gate.resolve(json(204, null));
+    await tick();
+    assert.equal(env.calls.filter((c) => c.path.endsWith('/delete')).length, 1);
+    assert.equal(env.byId.overlay.hidden, true);
+  }
+  // Out-of-range or invalid activity times render as unknown without throwing.
+  {
+    const env = boot((path) => path.endsWith('/login')
+      ? json(200, { csrf: 'c1' })
+      : overview([row('a', { last_activity_at: 1e300 }), row('b', { last_activity_at: -5 }),
+        row('c', { last_activity_at: NaN }), row('d', { last_activity_at: 'abc' }), row('e', { last_activity_at: 8.64e15 }), row('f')]));
+    await settle(() => rowNames(env).length === 6);
+    const cells = Object.fromEntries(env.byId.rows.children.map((tr) => [tr.children[0].textContent, tr.children[6]]));
+    for (const k of 'abcde') {
+      assert.equal(cells[k].textContent, 'unknown', k);
+      assert.equal(cells[k].attrs.title, undefined, k);
+    }
+    assert.match(cells.f.textContent, /^just now \(/);
+  }
+  // The refresh timer: one interval, skipped while hidden, cleared on logout and on 401.
+  {
+    const env = boot((path) => path.endsWith('/login') ? json(200, { csrf: 'c1' }) : path.endsWith('/logout') ? json(204, null) : overview([row('a')]));
+    await settle(() => rowNames(env).length === 1);
+    assert.equal(env.timers.length, 1);
+    assert.equal(env.timers[0].ms, 30000);
+    const before = listCalls(env);
+    env.doc.hidden = true;
+    env.timers[0].f();
+    await tick();
+    assert.equal(listCalls(env), before);
+    env.doc.hidden = false;
+    env.timers[0].f();
+    await tick();
+    assert.equal(listCalls(env), before + 1);
+    await env.doc.fire('visibilitychange');
+    await tick();
+    assert.equal(env.timers.length, 1, 'refreshing never stacks timers');
+    await env.byId.logout.fire('click');
+    assert.deepEqual(env.cleared, [1]);
+  }
+  {
+    let lists = 0;
+    const env = boot((path) => path.endsWith('/login') ? json(200, { csrf: 'c1' }) : ++lists === 1 ? overview([row('a')]) : json(401, null));
+    await settle(() => rowNames(env).length === 1);
+    await env.byId.refresh.fire('click');
+    await tick();
+    assert.deepEqual(env.cleared, [1]);
+    assert.equal(env.timers.length, 1);
+  }
+}
+
 (async () => {
   vm.runInContext(js, context);
   await settle(() => byId.rows.children.length === 3);
@@ -313,6 +565,7 @@ const rowsText = () => byId.rows.children.map((tr) => tr.children.map((td) => td
   assert.equal(byId.signin.hidden, false);
   assert.equal(byId.main.hidden, true);
   assert.equal(byId.rows.children.length, 0);
+  await scenarios();
   console.log('ok');
 })().catch((e) => { console.error(e); process.exit(1); });
 "##;
@@ -355,4 +608,6 @@ fn admin_page_flow_runs_against_a_fake_dom_under_node() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // Node exits 0 when a promise never settles, so the harness must reach its last line.
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
 }

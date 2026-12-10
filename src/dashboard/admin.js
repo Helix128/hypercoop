@@ -5,15 +5,29 @@ function formatBytes(bytes) {
   let n = Number(bytes);
   if (!Number.isFinite(n) || n < 0) return 'unknown';
   if (n < 1024) return n + ' B';
-  for (const unit of ['KiB', 'MiB', 'GiB', 'TiB']) {
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  const text = () => n.toFixed(n < 10 ? 2 : 1);
+  let i = 0;
+  n /= 1024;
+  // Roll over when rounding reaches 1024 so 1048575 shows as 1.00 MiB.
+  while (i < units.length - 1 && Number(text()) >= 1024) {
     n /= 1024;
-    if (n < 1024 || unit === 'TiB') return n.toFixed(n < 10 ? 2 : 1) + ' ' + unit;
+    i++;
   }
+  return text() + ' ' + units[i];
+}
+
+// ISO text of a time in seconds since the epoch, or null when it is missing or outside the Date range.
+function isoTime(at) {
+  if (at === null || at === undefined || at === '') return null;
+  const ms = Number(at) * 1000;
+  if (!Number.isFinite(ms) || ms < 0 || ms > 8.64e15) return null;
+  return new Date(ms).toISOString();
 }
 
 // `at` is in seconds since the epoch, `nowMs` in milliseconds; null means unknown.
 function relativeTime(at, nowMs) {
-  if (at === null || at === undefined || !Number.isFinite(Number(at))) return 'unknown';
+  if (isoTime(at) === null) return 'unknown';
   const seconds = Math.floor(nowMs / 1000) - Number(at);
   if (seconds < 60) return 'just now';
   const plural = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's') + ' ago';
@@ -60,6 +74,9 @@ let sort = { key: 'activity', dir: -1 };
 let pending = null;
 let opener = null;
 let timer = null;
+// Bumped on logout, 401 and delete so an older in-flight refresh is ignored entirely.
+let generation = 0;
+let busy = false;
 
 function show(message, isError) {
   const box = $('message');
@@ -75,6 +92,7 @@ function view(name) {
 }
 
 function signedOut(message, isError) {
+  generation++;
   csrf = null;
   sessions = [];
   closeConfirm(false);
@@ -131,11 +149,9 @@ function render() {
     cell(row, s.tasks_integrated + ' / ' + s.tasks_total, 'num');
     cell(row, String(s.plan_revision), 'num');
     cell(row, formatBytes(s.state_bytes), 'num').setAttribute('title', s.state_bytes + ' bytes');
-    const known = s.last_activity_at !== null && s.last_activity_at !== undefined;
-    const activity = cell(row, known
-      ? relativeTime(s.last_activity_at, now) + ' (' + new Date(Number(s.last_activity_at) * 1000).toISOString() + ')'
-      : 'unknown');
-    if (known) activity.setAttribute('title', new Date(Number(s.last_activity_at) * 1000).toISOString());
+    const iso = isoTime(s.last_activity_at);
+    const activity = cell(row, iso === null ? 'unknown' : relativeTime(s.last_activity_at, now) + ' (' + iso + ')');
+    if (iso !== null) activity.setAttribute('title', iso);
     const status = ['active', 'idle', 'dormant'].includes(s.status) ? s.status : 'dormant';
     const badge = document.createElement('span');
     badge.className = 'badge ' + status;
@@ -161,8 +177,10 @@ function render() {
 }
 
 async function refresh(quiet) {
+  const mine = generation;
   try {
     const overview = await (await api('GET', '/api/v1/admin/sessions')).json();
+    if (mine !== generation) return false;
     sessions = Array.isArray(overview.sessions) ? overview.sessions : [];
     $('dbsize').textContent = formatBytes(overview.database_bytes);
     $('dbsize').setAttribute('title', overview.database_bytes + ' bytes');
@@ -173,6 +191,7 @@ async function refresh(quiet) {
     view('main');
     return true;
   } catch (error) {
+    if (mine !== generation) return false;
     if (quiet && error && error.status === 401) signedOut(null, false);
     else if (error && error.status === undefined) show('Could not reach the server.', true);
     else fail(error);
@@ -200,6 +219,8 @@ function openConfirm(name, from) {
 
 function closeConfirm(restore) {
   pending = null;
+  $('confirm-input').disabled = false;
+  $('confirm-cancel').disabled = false;
   $('overlay').hidden = true;
   $('confirm-input').value = '';
   $('confirm-go').disabled = true;
@@ -210,31 +231,49 @@ function closeConfirm(restore) {
 async function submitDelete(event) {
   event.preventDefault();
   const name = pending;
-  if (!confirmMatches($('confirm-input').value, name) || csrf === null) return;
-  $('confirm-go').disabled = true;
+  if (busy || !confirmMatches($('confirm-input').value, name) || csrf === null) return;
+  busy = true;
+  lock(true);
+  const mine = ++generation;
   try {
     await api('POST', '/api/v1/admin/sessions/' + encodeURIComponent(name) + '/delete', { confirm: name });
   } catch (error) {
+    busy = false;
+    if (mine !== generation) return;
+    lock(false);
     if (error && error.status === 401) return fail(error);
     $('confirm-error').textContent = error && error.status !== undefined ? errorMessage(error.status) : 'Could not reach the server.';
     $('confirm-error').hidden = false;
-    $('confirm-go').disabled = !confirmMatches($('confirm-input').value, name);
     return;
   }
+  busy = false;
+  if (mine !== generation) return;
+  generation++;
   closeConfirm(false);
-  await refresh();
-  show('Deleted session ' + name + '.', false);
-  $('refresh').focus();
+  if (await refresh()) {
+    show('Deleted session ' + name + '.', false);
+    $('refresh').focus();
+  }
+}
+
+// While a delete is in flight the panel ignores input, Enter, and clicks.
+function lock(on) {
+  $('confirm-input').disabled = on;
+  $('confirm-cancel').disabled = on;
+  $('confirm-go').disabled = on || !confirmMatches($('confirm-input').value, pending);
 }
 
 function keydown(event) {
   if ($('overlay').hidden) return;
-  if (event.key === 'Escape') {
+  if (busy) {
+    event.preventDefault();
+  } else if (event.key === 'Escape') {
     event.preventDefault();
     closeConfirm(true);
   } else if (event.key === 'Tab') {
     const order = [$('confirm-input'), $('confirm-cancel'), $('confirm-go')].filter((el) => !el.disabled);
     const at = order.indexOf(document.activeElement);
+    if (order.length === 0) return event.preventDefault();
     const next = order[(at + (event.shiftKey ? order.length - 1 : 1)) % order.length];
     event.preventDefault();
     next.focus();
@@ -271,9 +310,9 @@ $('sort-name').addEventListener('click', () => sortBy('name'));
 $('sort-size').addEventListener('click', () => sortBy('size'));
 $('sort-activity').addEventListener('click', () => sortBy('activity'));
 $('confirm').addEventListener('submit', submitDelete);
-$('confirm-cancel').addEventListener('click', () => closeConfirm(true));
+$('confirm-cancel').addEventListener('click', () => { if (!busy) closeConfirm(true); });
 $('confirm-input').addEventListener('input', () => {
-  $('confirm-go').disabled = !confirmMatches($('confirm-input').value, pending);
+  if (!busy) $('confirm-go').disabled = !confirmMatches($('confirm-input').value, pending);
 });
 $('logout').addEventListener('click', async () => {
   try {
