@@ -472,3 +472,96 @@ fn plan_client_child() {
     );
     assert!(SharedSession::load(&peer_root).unwrap().is_some());
 }
+
+#[test]
+fn server_error_messages_are_sanitized() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env("XDG_CONFIG_HOME", directory.path().join("config"))
+        .args(["--exact", "sanitize_child", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by server_error_messages_are_sanitized with isolated configuration"]
+fn sanitize_child() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("host");
+    repo(&root, "git@github.com:team/project.git");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let store = SessionStore::open(&directory.path().join("server.sqlite")).unwrap();
+    let admin = "d".repeat(64);
+    let server_admin = admin.clone();
+    thread::spawn(move || session_server::serve(listener, store, &server_admin).unwrap());
+    SharedSession::create(&root, &origin, PROJECT, "Host", &admin).unwrap();
+    let storage =
+        Path::new(&std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("hypercoop/sessions");
+    let binding = fs::read_dir(storage)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+
+    let messages = [
+        "bad\nline".to_owned(),
+        "esc\u{1b}[31m".to_owned(),
+        "nul\0byte".to_owned(),
+        "x".repeat(513),
+        "plan changed; live plan revision is 7".to_owned(),
+    ];
+    let fake = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fake_origin = format!("http://{}", fake.local_addr().unwrap());
+    let served = messages.clone();
+    let server = thread::spawn(move || {
+        for message in served {
+            let (mut stream, _) = fake.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let body = serde_json::json!({ "error": message }).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let saved = fs::read_to_string(&binding).unwrap();
+    fs::write(&binding, saved.replace(&origin, &fake_origin)).unwrap();
+    let session = SharedSession::load(&root).unwrap().unwrap();
+    for message in &messages[..4] {
+        let text = session.plan_check(false).unwrap_err().to_string();
+        assert!(
+            text.contains("conflicts with the session state"),
+            "{text:?}"
+        );
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+        assert!(!text.contains(&message[..3]), "{text:?}");
+        assert!(!text.contains("xxx"), "{text:?}");
+    }
+    let text = session.plan_check(false).unwrap_err().to_string();
+    assert_eq!(text, "plan changed; live plan revision is 7");
+    server.join().unwrap();
+}
