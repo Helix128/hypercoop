@@ -44,6 +44,7 @@ pub struct Task {
     pub acceptance: Vec<String>,
     pub files: Vec<String>,
     pub class: TaskClass,
+    pub subtasks: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -118,6 +119,7 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
 
     let mut files: Option<Vec<String>> = None;
     let mut class: Option<TaskClass> = None;
+    let mut subtasks: Option<Vec<String>> = None;
     for field in parts {
         let trimmed = field.trim();
         if let Some(raw) = trimmed.strip_prefix("files:") {
@@ -140,8 +142,15 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
             let parsed = TaskClass::parse(raw.trim())
                 .ok_or_else(|| error("invalid class, expected impl, research, or read-only"))?;
             class = Some(parsed);
+        } else if let Some(raw) = trimmed.strip_prefix("subtasks:") {
+            if subtasks.is_some() {
+                return Err(error("duplicate subtasks field"));
+            }
+            subtasks = Some(parse_subtasks(raw.trim()).map_err(&error)?);
         } else {
-            return Err(error("unexpected field; expected files: or class:"));
+            return Err(error(
+                "unexpected field; expected files:, class:, or subtasks:",
+            ));
         }
     }
 
@@ -153,7 +162,30 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
         acceptance: acceptance.into_iter().map(String::from).collect(),
         files: files.unwrap_or_default(),
         class: class.unwrap_or_default(),
+        subtasks: subtasks.unwrap_or_default(),
     })
+}
+
+fn parse_subtasks(raw: &str) -> Result<Vec<String>, &'static str> {
+    if raw == "-" {
+        return Ok(Vec::new());
+    }
+    let entries: Vec<_> = raw.split(';').map(str::trim).collect();
+    if entries.len() > 20 {
+        return Err("too many subtasks, at most 20");
+    }
+    for entry in &entries {
+        if entry.is_empty() {
+            return Err("empty subtask entry");
+        }
+        if entry.chars().count() > 200 {
+            return Err("subtask too long, at most 200 characters");
+        }
+        if entry.chars().any(char::is_control) {
+            return Err("subtask contains a control character");
+        }
+    }
+    Ok(entries.into_iter().map(String::from).collect())
 }
 
 fn normalize_file_path(raw: &str) -> Result<String, &'static str> {
@@ -370,6 +402,7 @@ mod tests {
             acceptance: vec!["AC-001".into()],
             files: files.iter().map(|&s| s.into()).collect(),
             class: TaskClass::Impl,
+            subtasks: Vec::new(),
         }
     }
 
@@ -389,6 +422,7 @@ mod tests {
                     acceptance: vec!["AC-001".into()],
                     files: Vec::new(),
                     class: TaskClass::Impl,
+                    subtasks: Vec::new(),
                 }
             );
         }
@@ -558,5 +592,43 @@ mod tests {
             compute_waves(&cyclic).unwrap_err(),
             vec!["T002".to_owned(), "T003".to_owned()]
         );
+    }
+
+    fn row(extra: &str) -> String {
+        format!("- [ ] T001: d | depends: - | accepts: AC-001{extra}")
+    }
+
+    #[test]
+    fn parses_subtasks_field() {
+        let t = parse_task("f", 1, &row(" | subtasks:  a ; b c ")).unwrap();
+        assert_eq!(t.subtasks, vec!["a", "b c"]);
+        let t = parse_task("f", 1, &row(" | subtasks: x | files: a.rs | class: impl")).unwrap();
+        assert_eq!((t.subtasks.len(), t.files.len()), (1, 1));
+        for extra in [" | subtasks: -", " | files: -", ""] {
+            assert!(parse_task("f", 1, &row(extra)).unwrap().subtasks.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_subtasks() {
+        let twenty_one = vec!["a"; 21].join(";");
+        let long = "x".repeat(201);
+        for bad in [
+            twenty_one.as_str(),
+            long.as_str(),
+            "a;;b",
+            "a;",
+            "",
+            "a\u{7}b",
+        ] {
+            let line = row(&format!(" | subtasks: {bad}"));
+            assert!(parse_task("f", 1, &line).is_err(), "{bad:?}");
+        }
+        let ok = vec!["a"; 20].join(";");
+        assert!(parse_task("f", 1, &row(&format!(" | subtasks: {ok}"))).is_ok());
+        assert!(parse_task("f", 1, &row(&format!(" | subtasks: {}", "x".repeat(200)))).is_ok());
+        let line = row(" | subtasks: a | subtasks: b");
+        let dup = parse_task("f", 1, &line).unwrap_err();
+        assert!(dup.message.contains("duplicate subtasks"));
     }
 }
