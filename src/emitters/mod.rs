@@ -265,6 +265,16 @@ fn tool_access<'a>(bp: &'a Blueprint<'_>) -> (&'a str, &'a str, bool, bool) {
     )
 }
 
+fn web_access(bp: &Blueprint<'_>) -> bool {
+    matches!(
+        bp.metadata,
+        Metadata::Agent {
+            web_access: true,
+            ..
+        }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +330,40 @@ mod tests {
             assert!(parsed["description"].as_str().is_some());
             assert!(parsed["model_reasoning_effort"].as_str().is_some());
             assert!(parsed["developer_instructions"].as_str().is_some());
+        }
+    }
+
+    #[test]
+    fn web_tools_appear_only_in_claude_profiles_of_web_roles() {
+        let outputs = render(Target::All).unwrap();
+        for id in ["researcher", "product-analyst"] {
+            let claude = &outputs[&format!(".claude/agents/{id}.md")].content;
+            assert!(claude.contains("tools: Read, Grep, Glob, Edit, Write, WebSearch, WebFetch"));
+            let codex = &outputs[&format!(".codex/agents/{id}.toml")].content;
+            let agy = &outputs[&format!(".agents/agents/{id}/agent.md")].content;
+            let codex: toml::Value = toml::from_str(codex).unwrap();
+            assert_eq!(codex["sandbox_mode"].as_str(), Some("workspace-write"));
+            assert!(agy.contains("tools:\n- read_file\n- edit_file\n- write_file\n"));
+            assert!(
+                agy.contains("commandExecutionPolicy: \"off\"")
+                    || agy.contains("commandExecutionPolicy: off")
+            );
+        }
+        for (path, output) in &outputs {
+            let is_web_role = path.contains("researcher") || path.contains("product-analyst");
+            let header = output.content.split("\n---\n").next().unwrap();
+            let has_web = path.starts_with(".claude/agents/") && header.contains("WebSearch");
+            assert_eq!(
+                has_web,
+                path.starts_with(".claude/agents/") && is_web_role,
+                "{path}"
+            );
+            if !path.starts_with(".claude/") {
+                assert!(
+                    !header.contains("WebSearch") && !header.contains("WebFetch"),
+                    "{path}"
+                );
+            }
         }
     }
 

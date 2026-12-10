@@ -1,4 +1,4 @@
-use super::{Blueprint, markdown, tool_access};
+use super::{Blueprint, markdown, tool_access, web_access};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -16,6 +16,9 @@ pub fn agent(bp: &Blueprint<'_>) -> Result<(String, String), String> {
     }
     if tests {
         tools.push("Bash");
+    }
+    if web_access(bp) {
+        tools.extend(["WebSearch", "WebFetch"]);
     }
     let header = Profile {
         name,
