@@ -962,6 +962,33 @@ mod secret_files {
     }
 
     #[test]
+    fn a_large_push_lists_at_most_twenty_ids() {
+        let s = setup();
+        session_with_local_change(&s);
+        let mut text = fs::read_to_string(s.host.join("docs/TASKS.md")).unwrap();
+        for n in 3..=26 {
+            text.push_str(&format!(
+                "- [ ] T{n:03}: HOSTILEDESC | depends: - | accepts: AC-001 | files: f{n}.txt\n"
+            ));
+        }
+        fs::write(s.host.join("docs/TASKS.md"), text).unwrap();
+        let (r, prompt) = plan(&s, form(), json!({"action": "push"}), None);
+        assert_eq!(r["result"]["isError"], true);
+        let message = prompt.unwrap()["params"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // T002..T026 are 25 new tasks: 20 listed, 5 counted.
+        assert!(message.contains("Added 25 [T002, T003"), "{message}");
+        assert!(message.contains("T021 +5 more]"), "{message}");
+        assert!(
+            !message.contains("T022") && !message.contains("HOSTILEDESC"),
+            "{message}"
+        );
+        assert!(message.len() < 600, "{message}");
+    }
+
+    #[test]
     fn agent_text_cannot_reach_the_prompt_and_bad_input_is_rejected() {
         let s = setup();
         session_with_local_change(&s);
