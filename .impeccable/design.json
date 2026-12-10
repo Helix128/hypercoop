@@ -1,0 +1,441 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T06:02:20+00:00",
+  "title": "Design System: Hypercoop",
+  "extensions": {
+    "colorMeta": {
+      "aubergine-ground": {
+        "role": "neutral",
+        "displayName": "Aubergine Ground",
+        "canonical": "#14111f",
+        "oklch": "oklch(18.9% 0.028 293)",
+        "tonalRamp": [
+          "oklch(15% 0.007 293)",
+          "oklch(26% 0.007 293)",
+          "oklch(38% 0.014 293)",
+          "oklch(49% 0.022 293)",
+          "oklch(61% 0.028 293)",
+          "oklch(72% 0.021 293)",
+          "oklch(84% 0.013 293)",
+          "oklch(95% 0.007 293)"
+        ]
+      },
+      "night-panel": {
+        "role": "neutral",
+        "displayName": "Night Panel",
+        "canonical": "#191526",
+        "oklch": "oklch(20.9% 0.033 294)",
+        "tonalRamp": [
+          "oklch(15% 0.008 294)",
+          "oklch(26% 0.009 294)",
+          "oklch(38% 0.017 294)",
+          "oklch(49% 0.026 294)",
+          "oklch(61% 0.033 294)",
+          "oklch(72% 0.024 294)",
+          "oklch(84% 0.016 294)",
+          "oklch(95% 0.008 294)"
+        ]
+      },
+      "raised-panel": {
+        "role": "neutral",
+        "displayName": "Raised Panel",
+        "canonical": "#211b33",
+        "oklch": "oklch(24.2% 0.045 294)",
+        "tonalRamp": [
+          "oklch(15% 0.011 294)",
+          "oklch(26% 0.012 294)",
+          "oklch(38% 0.023 294)",
+          "oklch(49% 0.035 294)",
+          "oklch(61% 0.045 294)",
+          "oklch(72% 0.033 294)",
+          "oklch(84% 0.022 294)",
+          "oklch(95% 0.011 294)"
+        ]
+      },
+      "dusk-edge": {
+        "role": "neutral",
+        "displayName": "Dusk Edge",
+        "canonical": "#594774",
+        "oklch": "oklch(43.6% 0.075 302)",
+        "tonalRamp": [
+          "oklch(15% 0.019 302)",
+          "oklch(26% 0.019 302)",
+          "oklch(38% 0.038 302)",
+          "oklch(49% 0.057 302)",
+          "oklch(61% 0.074 302)",
+          "oklch(72% 0.055 302)",
+          "oklch(84% 0.036 302)",
+          "oklch(95% 0.019 302)"
+        ]
+      },
+      "branch-violet": {
+        "role": "secondary",
+        "displayName": "Branch Violet",
+        "canonical": "#7763ad",
+        "oklch": "oklch(55.1% 0.114 295)",
+        "tonalRamp": [
+          "oklch(15% 0.028 295)",
+          "oklch(26% 0.029 295)",
+          "oklch(38% 0.058 295)",
+          "oklch(49% 0.087 295)",
+          "oklch(61% 0.112 295)",
+          "oklch(72% 0.083 295)",
+          "oklch(84% 0.054 295)",
+          "oklch(95% 0.028 295)"
+        ]
+      },
+      "claim-violet": {
+        "role": "primary",
+        "displayName": "Claim Violet",
+        "canonical": "#ab85ed",
+        "oklch": "oklch(69.5% 0.152 299)",
+        "tonalRamp": [
+          "oklch(15% 0.038 299)",
+          "oklch(26% 0.039 299)",
+          "oklch(38% 0.077 299)",
+          "oklch(49% 0.116 299)",
+          "oklch(61% 0.150 299)",
+          "oklch(72% 0.111 299)",
+          "oklch(84% 0.072 299)",
+          "oklch(95% 0.038 299)"
+        ]
+      },
+      "integrated-lilac": {
+        "role": "primary",
+        "displayName": "Integrated Lilac",
+        "canonical": "#d0b7fb",
+        "oklch": "oklch(82.4% 0.097 301)",
+        "tonalRamp": [
+          "oklch(15% 0.024 301)",
+          "oklch(26% 0.025 301)",
+          "oklch(38% 0.049 301)",
+          "oklch(49% 0.074 301)",
+          "oklch(61% 0.096 301)",
+          "oklch(72% 0.071 301)",
+          "oklch(84% 0.046 301)",
+          "oklch(95% 0.024 301)"
+        ]
+      },
+      "moon-ink": {
+        "role": "neutral",
+        "displayName": "Moon Ink",
+        "canonical": "#eee4ff",
+        "oklch": "oklch(93.5% 0.038 302)",
+        "tonalRamp": [
+          "oklch(15% 0.009 302)",
+          "oklch(26% 0.010 302)",
+          "oklch(38% 0.019 302)",
+          "oklch(49% 0.029 302)",
+          "oklch(61% 0.037 302)",
+          "oklch(72% 0.027 302)",
+          "oklch(84% 0.018 302)",
+          "oklch(95% 0.009 302)"
+        ]
+      },
+      "soft-ink": {
+        "role": "neutral",
+        "displayName": "Soft Ink",
+        "canonical": "#cbbde8",
+        "oklch": "oklch(82.4% 0.061 300)",
+        "tonalRamp": [
+          "oklch(15% 0.015 300)",
+          "oklch(26% 0.016 300)",
+          "oklch(38% 0.031 300)",
+          "oklch(49% 0.047 300)",
+          "oklch(61% 0.060 300)",
+          "oklch(72% 0.045 300)",
+          "oklch(84% 0.029 300)",
+          "oklch(95% 0.015 300)"
+        ]
+      },
+      "quiet-ink": {
+        "role": "neutral",
+        "displayName": "Quiet Ink",
+        "canonical": "#a594cc",
+        "oklch": "oklch(70.2% 0.083 298)",
+        "tonalRamp": [
+          "oklch(15% 0.021 298)",
+          "oklch(26% 0.021 298)",
+          "oklch(38% 0.042 298)",
+          "oklch(49% 0.063 298)",
+          "oklch(61% 0.081 298)",
+          "oklch(72% 0.060 298)",
+          "oklch(84% 0.039 298)",
+          "oklch(95% 0.021 298)"
+        ]
+      },
+      "attention-amber": {
+        "role": "tertiary",
+        "displayName": "Attention Amber",
+        "canonical": "#f2b35b",
+        "oklch": "oklch(80.9% 0.128 73)",
+        "tonalRamp": [
+          "oklch(15% 0.032 73)",
+          "oklch(26% 0.032 73)",
+          "oklch(38% 0.065 73)",
+          "oklch(49% 0.097 73)",
+          "oklch(61% 0.126 73)",
+          "oklch(72% 0.093 73)",
+          "oklch(84% 0.061 73)",
+          "oklch(95% 0.032 73)"
+        ]
+      },
+      "amber-ink": {
+        "role": "tertiary",
+        "displayName": "Amber Ink",
+        "canonical": "#1d1406",
+        "oklch": "oklch(19.9% 0.029 78)",
+        "tonalRamp": [
+          "oklch(15% 0.007 78)",
+          "oklch(26% 0.007 78)",
+          "oklch(38% 0.015 78)",
+          "oklch(49% 0.022 78)",
+          "oklch(61% 0.029 78)",
+          "oklch(72% 0.021 78)",
+          "oklch(84% 0.014 78)",
+          "oklch(95% 0.007 78)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Sign-in heading only."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Session name in the top bar (28px); inspector task ID (30px)."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Rail section headings; board columns at 19px, inspector subheads at 16px."
+      },
+      "task-id": {
+        "displayName": "Task ID",
+        "purpose": "Task IDs in rows and map nodes (17px), chips (16px), tags (15px)."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Default text with tabular figures."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Reason chips, meta, counts, status, buttons (12-14px, 600)."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Credentials, file paths, commits, kbd."
+      }
+    },
+    "shadows": [
+      {
+        "name": "floating-panel",
+        "value": "0 24px 64px -24px rgb(0 0 0 / 0.6)",
+        "purpose": "Centered sign-in panel."
+      },
+      {
+        "name": "overlay-inspector",
+        "value": "-18px 0 48px -12px rgb(0 0 0 / 0.65)",
+        "purpose": "Inspector overlaying the map below 1280px."
+      },
+      {
+        "name": "live-halo",
+        "value": "0 0 0 3px rgb(208 183 251 / 0.18)",
+        "purpose": "Ring on the live dot while connected; the only glow."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Single easing for every transition."
+      },
+      {
+        "name": "hover",
+        "value": "160ms",
+        "purpose": "Border and background changes on rows and buttons."
+      },
+      {
+        "name": "focus-dim",
+        "value": "220ms",
+        "purpose": "Dimming of unrelated nodes and edges; notch fade."
+      },
+      {
+        "name": "status-change",
+        "value": "400ms",
+        "purpose": "Octagon fill and stroke cross-fade when a task changes state in place."
+      },
+      {
+        "name": "map-page",
+        "value": "smooth scrollBy, one viewport minus 212px",
+        "purpose": "Map paging buttons; instant under reduced motion."
+      },
+      {
+        "name": "board-move",
+        "value": "260ms",
+        "purpose": "Scoped view transition for cards moving between board columns."
+      },
+      {
+        "name": "reconnect-pulse",
+        "value": "1.4s ease-in-out infinite",
+        "purpose": "Amber live dot while reconnecting."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "prefers-reduced-motion: reduce",
+        "purpose": "Collapses transitions, disables view transitions, map scroll jumps instead of smooth."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "overlay",
+        "value": "1279px",
+        "purpose": "At or below: inspector overlays the map; progress run hidden."
+      },
+      {
+        "name": "stack",
+        "value": "900px",
+        "purpose": "At or below: single column; inspector full screen."
+      }
+    ],
+    "grid": {
+      "construction": "24px",
+      "mapColumn": "212px",
+      "mapRow": "88px",
+      "mapPad": "48px",
+      "rail": "320px",
+      "inspector": "380px",
+      "topbar": "56px"
+    }
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Default action on a night panel: quiet violet hairline, raises on hover.",
+      "html": "<button class=\"ds-btn\" type=\"button\">Show blocked</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--edge-strong,#7763ad);background:var(--panel,#191526);color:var(--ink,#eee4ff);font:600 15px/1.5 system-ui,sans-serif;cursor:pointer;transition:background-color 160ms cubic-bezier(0.16,1,0.3,1),border-color 160ms cubic-bezier(0.16,1,0.3,1)}.ds-btn:hover{background:var(--panel-raised,#211b33);border-color:var(--violet,#ab85ed)}.ds-btn:active{background:var(--ground,#14111f)}.ds-btn:focus-visible{outline:2px solid var(--lilac,#d0b7fb);outline-offset:2px}"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The single committing action on a screen (sign-in).",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Open dashboard</button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--lilac,#d0b7fb);background:var(--lilac,#d0b7fb);color:var(--ground,#14111f);font:600 15px/1.5 system-ui,sans-serif;cursor:pointer;transition:background-color 160ms cubic-bezier(0.16,1,0.3,1)}.ds-btn-primary:hover{background:var(--ink,#eee4ff);border-color:var(--ink,#eee4ff)}.ds-btn-primary:focus-visible{outline:2px solid var(--lilac,#d0b7fb);outline-offset:2px}"
+    },
+    {
+      "name": "Credential Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Monospaced field on the ground; lilac focus, amber when invalid.",
+      "html": "<label class=\"ds-field\"><span>Session</span><input class=\"ds-input\" value=\"hack-night\" spellcheck=\"false\"></label>",
+      "css": ".ds-field{display:grid;gap:6px;font:600 14px/1.5 system-ui,sans-serif;color:var(--ink-2,#cbbde8)}.ds-input{font:15px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--ink,#eee4ff);background:var(--ground,#14111f);border:1px solid var(--edge-strong,#7763ad);border-radius:8px;padding:9px 12px;caret-color:var(--lilac,#d0b7fb)}.ds-input:hover{border-color:var(--violet,#ab85ed)}.ds-input:focus-visible{outline:2px solid var(--lilac,#d0b7fb);outline-offset:0;border-color:var(--lilac,#d0b7fb)}"
+    },
+    {
+      "name": "Map/Board Switch",
+      "kind": "nav",
+      "refersTo": "view-switch-active",
+      "description": "Segmented view switch; pressed state via aria-pressed.",
+      "html": "<div class=\"ds-switch\" role=\"group\" aria-label=\"View\"><button class=\"ds-switch-opt\" aria-pressed=\"true\">Map</button><button class=\"ds-switch-opt\" aria-pressed=\"false\">Board</button></div>",
+      "css": ".ds-switch{display:inline-flex;padding:3px;gap:2px;border:1px solid var(--edge-strong,#7763ad);border-radius:10px;background:var(--panel,#191526)}.ds-switch-opt{border:0;background:none;border-radius:7px;padding:4px 14px;font:600 14px/1.5 system-ui,sans-serif;color:var(--ink-2,#cbbde8);cursor:pointer}.ds-switch-opt:hover{color:var(--ink,#eee4ff)}.ds-switch-opt[aria-pressed=true]{background:var(--lilac,#d0b7fb);color:var(--ground,#14111f)}.ds-switch-opt:focus-visible{outline:2px solid var(--lilac,#d0b7fb);outline-offset:2px}"
+    },
+    {
+      "name": "Reason Chip",
+      "kind": "chip",
+      "refersTo": "reason-chip-alert",
+      "description": "Says why a task is in the queue; amber tone only when it needs the host.",
+      "html": "<span class=\"ds-reason\">Ready, nobody has claimed it</span> <span class=\"ds-reason\" data-tone=\"alert\">Stalled 1h 12m</span>",
+      "css": ".ds-reason{display:inline-block;padding:1px 7px;border-radius:6px;border:1px solid var(--edge-strong,#7763ad);background:var(--panel-raised,#211b33);font:600 12px/1.5 system-ui,sans-serif;color:var(--ink-2,#cbbde8)}.ds-reason[data-tone=alert]{color:var(--amber,#f2b35b);border-color:var(--amber,#f2b35b);background:rgb(242 179 91/0.1)}"
+    },
+    {
+      "name": "Queue Row",
+      "kind": "card",
+      "refersTo": "queue-row",
+      "description": "Signature unit of the Needs-you queue: octagon, reason, ID, title, holder and elapsed; amber notch while unseen.",
+      "html": "<button class=\"ds-row ds-unseen\" type=\"button\"><svg class=\"ds-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 2h8l6 6v8l-6 6H8l-6-6V8z\" fill=\"none\" stroke=\"#ab85ed\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M2 12h20v4l-6 6H8l-6-6z\" fill=\"#ab85ed\"/></svg><span class=\"ds-row-body\"><span class=\"ds-reason\">In progress on the critical path</span><span class=\"ds-row-head\"><b>T007</b><span>Wire SSE reconnect</span></span><span class=\"ds-row-meta\">ana · Claude Code · 38m</span></span></button>",
+      "css": ".ds-row{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;width:300px;padding:10px 12px;text-align:left;border-radius:10px;border:1px solid var(--edge,#594774);background:var(--ground,#14111f);color:var(--ink,#eee4ff);font:15px/1.5 system-ui,sans-serif;cursor:pointer;transition:border-color 160ms cubic-bezier(0.16,1,0.3,1),background-color 160ms cubic-bezier(0.16,1,0.3,1)}.ds-row:hover{border-color:var(--edge-strong,#7763ad);background:var(--panel-raised,#211b33)}.ds-row:focus-visible{outline:2px solid var(--lilac,#d0b7fb);outline-offset:2px}.ds-glyph{width:16px;height:16px;margin-top:3px}.ds-row-body{display:grid;gap:4px;justify-items:start;min-width:0}.ds-row-head{display:flex;gap:8px;align-items:baseline}.ds-row-head b{font:700 17px/1.1 \"Barlow Condensed\", \"Arial Narrow\", sans-serif}.ds-row-head span{font-size:14px}.ds-row-meta{font-size:13px;color:var(--ink-3,#a594cc)}.ds-reason{padding:1px 7px;border-radius:6px;border:1px solid var(--edge-strong,#7763ad);background:var(--panel-raised,#211b33);font:600 12px/1.5 system-ui,sans-serif;color:var(--ink-2,#cbbde8)}.ds-unseen::after{content:'';position:absolute;top:-1px;right:-1px;width:12px;height:12px;background:var(--amber,#f2b35b);clip-path:polygon(0 0,100% 0,100% 100%);border-top-right-radius:10px}"
+    },
+    {
+      "name": "Task Status Octagons",
+      "kind": "custom",
+      "refersTo": "task-chip",
+      "description": "The four task states as octagon forms, always with a label.",
+      "html": "<ul class=\"ds-legend\"><li><svg viewBox=\"0 0 24 24\"><path d=\"M8 2h8l6 6v8l-6 6H8l-6-6V8z\" fill=\"#d0b7fb\" stroke=\"#d0b7fb\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M7.5 12.5l3 3 6-6.5\" fill=\"none\" stroke=\"#14111f\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Integrated</li><li><svg viewBox=\"0 0 24 24\"><path d=\"M8 2h8l6 6v8l-6 6H8l-6-6V8z\" fill=\"none\" stroke=\"#ab85ed\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M2 12h20v4l-6 6H8l-6-6z\" fill=\"#ab85ed\"/></svg>In progress</li><li><svg viewBox=\"0 0 24 24\"><path d=\"M8 2h8l6 6v8l-6 6H8l-6-6V8z\" fill=\"none\" stroke=\"#eee4ff\" stroke-width=\"2\" stroke-linejoin=\"round\"/></svg>Ready</li><li><svg viewBox=\"0 0 24 24\"><path d=\"M8 2h8l6 6v8l-6 6H8l-6-6V8z\" fill=\"none\" stroke=\"#7763ad\" stroke-width=\"2\" stroke-dasharray=\"3 2.4\" stroke-linejoin=\"round\"/></svg>Blocked</li><li><span class=\"ds-trunk\"></span>Critical path</li></ul>",
+      "css": ".ds-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0;padding:12px;list-style:none;background:var(--ground,#14111f);font:13px/1.5 system-ui,sans-serif;color:var(--ink-2,#cbbde8)}.ds-legend li{display:flex;align-items:center;gap:6px}.ds-legend svg{width:16px;height:16px;overflow:visible}.ds-trunk{width:22px;height:5px;border-radius:3px;background:var(--violet,#ab85ed)}"
+    },
+    {
+      "name": "Map Paging",
+      "kind": "button",
+      "refersTo": "map-paging",
+      "description": "Floats over a map corner only while more than 48px is hidden on that side; pages one viewport minus a column.",
+      "html": "<div class=\"ds-map-demo\"><button class=\"ds-map-more ds-map-before\" type=\"button\">Earlier tasks</button><button class=\"ds-map-more ds-map-after\" type=\"button\">Later tasks</button></div>",
+      "css": ".ds-map-demo{position:relative;height:72px;width:420px;background:linear-gradient(rgb(89 71 116/0.14) 1px,transparent 1px) 0 0/24px 24px,linear-gradient(90deg,rgb(89 71 116/0.14) 1px,transparent 1px) 0 0/24px 24px,var(--ground,#14111f)}.ds-map-more{position:absolute;bottom:16px;padding:6px 14px;border-radius:8px;border:1px solid var(--edge-strong,#7763ad);background:var(--panel-raised,#211b33);color:var(--ink,#eee4ff);font:600 13px/1.5 system-ui,sans-serif;cursor:pointer}.ds-map-more:hover{border-color:var(--lilac,#d0b7fb)}.ds-map-more:focus-visible{outline:2px solid var(--lilac,#d0b7fb);outline-offset:2px}.ds-map-before{left:16px}.ds-map-before::before{content:'\\2190  '}.ds-map-after{right:16px}.ds-map-after::after{content:'  \\2192'}"
+    },
+    {
+      "name": "Changes Pill",
+      "kind": "chip",
+      "refersTo": "changes-pill",
+      "description": "Top-bar count of changes since the host last looked.",
+      "html": "<span class=\"ds-changes\">3 changes since you looked</span>",
+      "css": ".ds-changes{display:inline-block;font:700 13px/1.5 system-ui,sans-serif;color:var(--amber-ink,#1d1406);background:var(--amber,#f2b35b);border-radius:999px;padding:2px 10px;white-space:nowrap}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Integrator's Triage Desk",
+    "overview": "**Creative North Star: \"The Integrator's Triage Desk\"**\n\nThe dashboard is a desk the host returns to between prompts, not a report they read once. A ranked \"Needs you\" queue on the left says what needs them and why. A live dependency map in the center shows the graph as it really is. An inspector on the right tells one task's whole story. Every visible element answers a coordination question: what changed, who holds what, what is blocked, what unlocks next, and how long things have sat.\n\nThe world comes straight from the Hypercoop identity in `docs/assets/`. It has an aubergine night ground under a faint 24px construction grid, violet branch lines, and tasks drawn as the octagons from the Hypercoop mark. The page is dense but calm. Violet carries structure and progress, and amber is held back for the few things that need a human. The look is code-led and vector-only. The one embedded asset is the display face (Barlow Condensed 700, OFL); everything else is system UI, inline SVG, and CSS.\n\nThe world rejects the generic SaaS admin look (stat-card grids, donuts, sidebar nav), terminal cosplay, and neon glow. Dark is the only mode.",
+    "keyCharacteristics": [
+      "Dark only: aubergine ground, violet structure, one amber attention voice.",
+      "Task status is shown by octagon form (filled with a check, half-filled, hollow, dashed) and always paired with a text label. Color never carries it alone.",
+      "A condensed display face for names, headings, and task IDs; system UI with tabular figures for everything else.",
+      "Flat tonal layering with hairline violet edges; shadows only where a panel floats over the map.",
+      "Changes stay marked with a small amber notch until the host has seen them."
+    ],
+    "rules": [
+      {
+        "name": "The Amber Means You Rule",
+        "body": "Amber appears only when something needs the host: stalled, gating the finish, changed while away, or disconnected. Never use it for decoration, branding, or ordinary emphasis.",
+        "section": "colors"
+      },
+      {
+        "name": "The Violet Ladder Rule",
+        "body": "Status brightens toward done. Blocked is branch violet (dashed), claimed is claim violet (half), ready is moon ink (hollow), and integrated is integrated lilac (solid with a check). A new state takes its own rung and form, not a new hue.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Display Face Rule",
+        "body": "Barlow Condensed 700 is the only embedded font and is used for names, headings, and task IDs. Don't add weights, a second display face, or a CDN font. Body text stays on the system stack.",
+        "section": "typography"
+      },
+      {
+        "name": "The Steady Numbers Rule",
+        "body": "Tabular figures are always on. Elapsed times, counts, and progress must never reflow as they tick.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Desk Rule",
+        "body": "Docked panels and rows never cast shadows. A shadow means the surface sits over the map or the page, and nothing else.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** draw every task as the Hypercoop octagon and pair its status form with a text label (legend, status line, or column heading).",
+      "**Do** keep amber for attention only: stalled, gating the finish, changed since last seen, or disconnected.",
+      "**Do** keep the unseen-change notch until the row or node is hovered, focused, or selected.",
+      "**Do** use the display face for session names, headings, and task IDs, and the system stack with tabular figures for everything else.",
+      "**Do** express depth with the ground, panel, and raised-panel steps and 1px violet hairlines; save shadows for surfaces that float over the map.",
+      "**Do** honor reduced motion (transitions collapse, view transitions stop, map scrolling jumps) and forced colors (borders become CanvasText, notches become Highlight).",
+      "**Do** write UI copy as plain sentences that say why something is listed (\"Ready, unclaimed, and the finish waits on it\")."
+    ],
+    "donts": [
+      "**Don't** build stat-card grids, donut charts, or sidebar navigation; this is a triage desk, not an admin console.",
+      "**Don't** dress the page as a terminal (green-on-black, scanlines, prompt glyphs).",
+      "**Don't** add neon glows; the live halo is the only glow.",
+      "**Don't** convey status by color alone.",
+      "**Don't** use dusk edge (`#594774`) as the only carrier of meaningful information; it is about 2.2:1 on the ground.",
+      "**Don't** load fonts, scripts, or images from a CDN, or use inline styles or scripts; the page runs under a strict CSP.",
+      "**Don't** add a light theme."
+    ]
+  }
+}

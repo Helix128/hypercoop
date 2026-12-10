@@ -26,6 +26,6 @@ FIRST VIEWPORT: 56px top bar: session name large in Barlow Condensed, repo, "7 o
 
 SIGNATURE: Selecting a queue row or member flies the map to the node with a scoped view transition and dims everything except its upstream chain and downstream unlocks. Live changes animate in place and keep a small amber notch until hovered, focused, or selected.
 
-FORM: Attention Desk, position 2 of 7 on the ranked structure list, seed key 80d349f0.
+FORM: Attention Desk, position 2 of 7 on the ranked structure list, whose follow-up answers configure it by name (dark only, one embedded display face, stay marked until seen, inspector overlays the graph). seed: none (pinned). The world is pinned to the README and Hypercoop graphics aesthetic; the first surface is the task board, DAG graph, and members, for a host/integrator, with deep inspection and an inspector that overlays the graph.
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance

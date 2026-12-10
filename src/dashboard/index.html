@@ -3,20 +3,129 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#14111f">
 <title>Hypercoop session</title>
+<link rel="preload" href="/fonts/barlow-condensed-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
 <body>
-<main>
-<h1>Hypercoop session</h1>
-<p id="status" role="status"></p>
-<form id="login" hidden>
-<label>Session <input name="session" autocomplete="username" required></label>
-<label>Credential <input name="token" type="password" autocomplete="current-password" required></label>
-<button type="submit">Sign in</button>
-</form>
-<ul id="tasks"></ul>
-</main>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="mark" viewBox="0 0 220 178">
+    <path d="M53 95h52l30-47h24M105 95l30 47h24" fill="none" stroke="#7763ad" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M16 82l13-13h27l13 13v27l-13 13H29L16 109zM159 35l13-13h27l13 13v27l-13 13h-27l-13-13zM159 129l13-13h27l13 13v27l-13 13h-27l-13-13z" fill="#7763ad"/>
+    <path d="M49 89h52l30-47h24M101 89l30 47h24" fill="none" stroke="#d2bcfa" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 76l13-13h27l13 13v27l-13 13H25L12 103zM155 29l13-13h27l13 13v27l-13 13h-27l-13-13zM155 123l13-13h27l13 13v27l-13 13h-27l-13-13z" fill="#e4d9ff" stroke="#eee4ff" stroke-width="1.5"/>
+  </symbol>
+  <symbol id="check" viewBox="0 0 16 16"><path d="M4 8.5l2.6 2.6L12 5.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></symbol>
+</svg>
+
+<section class="signin" id="signin" hidden aria-labelledby="signin-title">
+  <form class="signin-panel" id="login" novalidate>
+    <svg class="signin-mark" aria-hidden="true"><use href="#mark"/></svg>
+    <h1 id="signin-title">Open your session</h1>
+    <p class="signin-hint">Run <kbd>hypercoop session dashboard</kbd> in your terminal. It prints the session name and your credential.</p>
+    <label class="field">
+      <span>Session</span>
+      <input name="session" autocomplete="username" spellcheck="false" autocapitalize="off" required pattern="[a-z0-9\-]{1,48}">
+    </label>
+    <label class="field">
+      <span>Credential</span>
+      <input name="token" type="password" autocomplete="current-password" spellcheck="false" required>
+    </label>
+    <p class="signin-error" id="signin-error" role="alert"></p>
+    <button class="button button-primary" type="submit">Open dashboard</button>
+    <p class="signin-note">Read-only. Your credential stays in a secure cookie on this browser for 12 hours.</p>
+  </form>
+</section>
+
+<div class="desk" id="desk" hidden>
+  <header class="topbar">
+    <svg class="topbar-mark" aria-hidden="true"><use href="#mark"/></svg>
+    <div class="topbar-title">
+      <h1 id="session-name">Session</h1>
+      <p id="session-repo" class="topbar-repo"></p>
+    </div>
+    <div class="progress" id="progress">
+      <p class="progress-label" id="progress-label"></p>
+      <ol class="progress-run" id="progress-run" aria-hidden="true"></ol>
+    </div>
+    <p class="changes" id="changes" hidden></p>
+    <p class="live" id="live" role="status" data-state="connecting"><span class="live-dot" aria-hidden="true"></span><span id="live-text">Connecting</span></p>
+    <button class="button button-quiet" id="logout" type="button">Sign out</button>
+  </header>
+
+  <aside class="rail" aria-label="Attention">
+    <section class="rail-section" aria-labelledby="queue-title">
+      <h2 id="queue-title">Needs you <span class="count" id="queue-count"></span></h2>
+      <ol class="queue" id="queue"></ol>
+      <p class="empty" id="queue-empty" hidden>Nothing is waiting on you. Every open task is either moving or blocked behind work in progress.</p>
+    </section>
+    <section class="rail-section" aria-labelledby="team-title">
+      <h2 id="team-title">Team</h2>
+      <ul class="team" id="team"></ul>
+      <details class="revoked" id="revoked" hidden>
+        <summary>Removed from session <span class="count" id="revoked-count"></span></summary>
+        <ul id="revoked-list"></ul>
+      </details>
+    </section>
+  </aside>
+
+  <main class="stage" id="stage">
+    <div class="stage-bar">
+      <div class="switch" role="group" aria-label="View">
+        <button type="button" class="switch-option" id="view-map" aria-pressed="true">Map</button>
+        <button type="button" class="switch-option" id="view-board" aria-pressed="false">Board</button>
+      </div>
+      <ul class="legend" aria-label="Legend">
+        <li><svg class="glyph" data-status="integrated" aria-hidden="true"></svg>Integrated</li>
+        <li><svg class="glyph" data-status="claimed" aria-hidden="true"></svg>In progress</li>
+        <li><svg class="glyph" data-status="ready" aria-hidden="true"></svg>Ready</li>
+        <li><svg class="glyph" data-status="blocked" aria-hidden="true"></svg>Blocked</li>
+        <li><span class="legend-trunk" aria-hidden="true"></span>Critical path</li>
+      </ul>
+    </div>
+    <div class="map" id="map" tabindex="-1">
+      <svg class="map-svg" id="map-svg" role="listbox" aria-label="Task dependency map. Use arrow keys to move between tasks, Enter to inspect."></svg>
+    </div>
+    <button class="map-more map-before" id="map-before" type="button" hidden>Earlier tasks</button>
+    <button class="map-more map-after" id="map-after" type="button" hidden>Later tasks</button>
+    <div class="board" id="board" hidden></div>
+  </main>
+
+  <aside class="inspector" id="inspector" hidden aria-labelledby="inspect-id">
+    <header class="inspector-head">
+      <svg class="glyph glyph-lg" id="inspect-glyph" aria-hidden="true"></svg>
+      <div>
+        <h2 id="inspect-id"></h2>
+        <p class="inspect-status" id="inspect-status"></p>
+      </div>
+      <button class="icon-button" id="inspect-close" type="button" aria-label="Close task details"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    </header>
+    <div class="inspector-body" id="inspector-body">
+      <p class="inspect-title" id="inspect-title"></p>
+      <p class="inspect-flag" id="inspect-flag" hidden></p>
+      <dl class="facts" id="inspect-facts"></dl>
+      <section class="relations">
+        <h3>Waits on</h3>
+        <ul class="chips" id="inspect-deps"></ul>
+        <h3>Unlocks</h3>
+        <ul class="chips" id="inspect-unlocks"></ul>
+      </section>
+      <section>
+        <h3>Acceptance criteria</h3>
+        <p class="inspect-note" id="inspect-acceptance-note"></p>
+        <ul class="tags" id="inspect-acceptance"></ul>
+      </section>
+      <section>
+        <h3>Files it touches</h3>
+        <ul class="files" id="inspect-files"></ul>
+      </section>
+    </div>
+  </aside>
+</div>
+
 </body>
 </html>
