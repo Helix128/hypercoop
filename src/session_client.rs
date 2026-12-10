@@ -1822,6 +1822,41 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_reparse_points_are_refused() {
+        use super::{
+            check_directory, create_private_directory, read_private_file, write_private_file,
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path().join("private");
+        create_private_directory(&directory).unwrap();
+        let file = write_private_file(&directory, "secret", "hunter2-key\n").unwrap();
+        assert!(check_directory(&directory).unwrap());
+        // Directory junction needs no privilege.
+        let junction = scratch.path().join("junction");
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&directory)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(check_directory(&junction).is_err());
+        assert!(read_private_file(&junction.join("secret"), 4096).is_ok());
+        // File symlink: skipped quietly when not permitted.
+        let link = scratch.path().join("link");
+        if std::os::windows::fs::symlink_file(&file, &link).is_ok() {
+            let error = read_private_file(&link, 4096).unwrap_err().to_string();
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+        let dir_link = scratch.path().join("dirlink");
+        if std::os::windows::fs::symlink_dir(&directory, &dir_link).is_ok() {
+            assert!(check_directory(&dir_link).is_err());
+        }
+    }
+
     #[test]
     fn acl_refusals_carry_no_input() {
         let secret = "S-1-5-21-SECRETSID TOKENVALUE";
