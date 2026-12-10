@@ -1646,6 +1646,9 @@ fn run_session(args: &[OsString]) -> ExitCode {
             return usage_error();
         };
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            if let Some(message) = join_key_error(cfg!(windows), action, secret_file.is_some()) {
+                return Err(message.into());
+            }
             let mut tty = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -1870,6 +1873,14 @@ fn parse_progress(
     Some((done, percent, note, json))
 }
 
+/// Windows has no private terminal prompt, so `session join` must get its key from a file.
+/// Checked before any file or network access.
+fn join_key_error(windows: bool, action: &str, has_file: bool) -> Option<&'static str> {
+    (windows && action == "join" && !has_file).then_some(
+        "on Windows the invitation key must come from --secret-file (there is no private terminal prompt)",
+    )
+}
+
 #[cfg(unix)]
 fn read_secret(tty: &mut std::fs::File, prompt: &str) -> io::Result<String> {
     use std::process::{Command, Stdio};
@@ -1955,6 +1966,15 @@ mod tests {
         assert!(ask("demo-team\n") && ask("demo-team\r\n") && ask("demo-team"));
         assert!(!ask("") && !ask("demo-team2\n") && !ask(" demo-team\n") && !ask("DEMO-TEAM\n"));
         assert_eq!(human_bytes(1536), "1.5 KiB");
+    }
+
+    #[test]
+    fn windows_join_needs_a_secret_file() {
+        let message = join_key_error(true, "join", false).unwrap();
+        assert!(message.contains("--secret-file") && message.contains("Windows"));
+        assert!(join_key_error(true, "join", true).is_none());
+        assert!(join_key_error(false, "join", false).is_none());
+        assert!(join_key_error(true, "create", false).is_none());
     }
 
     fn args(list: &[&str]) -> Vec<OsString> {

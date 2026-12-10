@@ -223,6 +223,31 @@ fn secret_commands_reject_arguments_and_require_terminal() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_join_without_secret_file_fails_before_any_request() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+        .args([
+            "session",
+            "join",
+            "--server",
+            "http://127.0.0.1:9",
+            "--name",
+            "test",
+            "--owner",
+            "me",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--secret-file") && stderr.contains("Windows"),
+        "{stderr}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn terminal_prompt_hides_immediately_pasted_key() {
