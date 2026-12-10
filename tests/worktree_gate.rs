@@ -477,6 +477,7 @@ fn research_tasks_skip_worktree_and_merge_and_require_artifact() {
         fs::write(&outside, "# Outside\n").unwrap();
         let sym_path = root.join(ARTIFACTS_DIR).join("T001.md");
         fs::remove_file(&sym_path).unwrap();
+        fs::remove_file(&outside).unwrap();
         symlink(&outside, &sym_path).unwrap();
         let sym_err = complete_task(root, "T001", true, false).unwrap_err();
         assert!(sym_err.contains("regular file"), "{sym_err}");

@@ -31,7 +31,7 @@ fn repo() -> tempfile::TempDir {
     .unwrap();
     fs::write(
         r.join("docs/TASKS.md"),
-        "## Tasks\n- [ ] T001: Research | depends: - | accepts: AC-001 | class: research\n",
+        "## Tasks\n- [ ] T001: Research | depends: - | accepts: AC-001 | class: research\n- [ ] T002: Other | depends: - | accepts: AC-001 | class: research\n",
     )
     .unwrap();
     fs::write(r.join("a.txt"), "one\n").unwrap();
@@ -153,4 +153,33 @@ fn non_git_dir_records_no_snapshot() {
     fs::remove_dir_all(r.join(".git")).unwrap();
     let out = claim_task(r, "T001", Some("w"), false, false).unwrap();
     assert!(out.snapshot_note.is_some());
+}
+
+fn tasks_md_case(edit: impl Fn(&str) -> String) -> Result<(), String> {
+    let d = repo();
+    let r = d.path();
+    claim_and_pass(r);
+    write_artifact(r);
+    let path = r.join("docs/TASKS.md");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, edit(&text)).unwrap();
+    complete_task(r, "T001", true, false).map(|_| ())
+}
+
+#[test]
+fn tasks_md_checkbox_flip_allowed() {
+    tasks_md_case(|t| t.replace("- [ ] T001", "- [X] T002")).unwrap();
+}
+
+#[test]
+fn tasks_md_description_change_rejected() {
+    let err = tasks_md_case(|t| t.replace("T002: Other", "T002: Else")).unwrap_err();
+    assert!(err.contains("docs/TASKS.md"), "{err}");
+}
+
+#[test]
+fn tasks_md_flip_plus_extra_edit_rejected() {
+    let err = tasks_md_case(|t| format!("{}\nextra\n", t.replace("- [ ] T002", "- [x] T002")))
+        .unwrap_err();
+    assert!(err.contains("docs/TASKS.md"), "{err}");
 }

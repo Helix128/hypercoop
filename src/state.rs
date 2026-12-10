@@ -1254,10 +1254,11 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
     if !status.status.success() {
         return Ok(None);
     }
-    let own = root
+    let canon = root
         .canonicalize()
-        .map_err(|err| format!("{}: {err}", root.display()))?
-        .join(".hypercoop");
+        .map_err(|err| format!("{}: {err}", root.display()))?;
+    let own = canon.join(".hypercoop");
+    let tasks_md = canon.join("docs/TASKS.md");
     let mut parts = status.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
     let mut out = BTreeMap::new();
     while let Some(part) = parts.next() {
@@ -1279,7 +1280,7 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
         }
         for (rel, status) in paths {
             let abs = top.join(&rel);
-            if abs.starts_with(&own) {
+            if abs.starts_with(&own) || abs == tasks_md {
                 continue;
             }
             let sha256 = match fs::symlink_metadata(&abs) {
@@ -1310,7 +1311,40 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
             out.insert(rel, TreeEntry { status, sha256 });
         }
     }
+    // docs/TASKS.md is always tracked, with task checkboxes normalized, because
+    // Hypercoop checks off other tasks while research tasks are in flight.
+    let sha256 = match fs::symlink_metadata(&tasks_md) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => "absent".to_owned(),
+        Err(err) => return Err(format!("snapshot: cannot stat docs/TASKS.md: {err}")),
+        Ok(meta) if meta.is_file() && !is_link(&meta) => {
+            let bytes = fs::read(&tasks_md)
+                .map_err(|err| format!("snapshot: cannot read docs/TASKS.md: {err}"))?;
+            hex(&Sha256::digest(normalize_checkboxes(&bytes)))
+        }
+        Ok(_) => "non-regular".to_owned(),
+    };
+    out.insert(
+        "docs/TASKS.md".to_owned(),
+        TreeEntry {
+            status: "tasks".to_owned(),
+            sha256,
+        },
+    );
     Ok(Some(out))
+}
+
+/// Reads `- [x]` and `- [X]` as `- [ ]`, only at the start of a line.
+fn normalize_checkboxes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"- [x]") || line.starts_with(b"- [X]") {
+            out.extend_from_slice(b"- [ ]");
+            out.extend_from_slice(&line[5..]);
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    out
 }
 
 fn hex(bytes: &[u8]) -> String {
