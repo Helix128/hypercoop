@@ -1,0 +1,99 @@
+:root {
+  color-scheme: light dark;
+  --ground: #f6f5fa;
+  --panel: #ffffff;
+  --ink: #1b1830;
+  --muted: #5d5873;
+  --edge: #c9c4da;
+  --accent: #5a45a0;
+  --danger: #a3182f;
+  --danger-ink: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #14111f;
+    --panel: #1e1a2e;
+    --ink: #eee9fb;
+    --muted: #aaa2c4;
+    --edge: #3d3659;
+    --accent: #c5b1f5;
+    --danger: #ff8a9b;
+    --danger-ink: #2a0610;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 1rem;
+  background: var(--ground);
+  color: var(--ink);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+h1, h2 { margin: 0; line-height: 1.2; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.15rem; margin-bottom: 0.5rem; }
+p { margin: 0 0 0.75rem; }
+kbd { font: 0.9em ui-monospace, Menlo, Consolas, monospace; border: 1px solid var(--edge); border-radius: 4px; padding: 0 0.3em; }
+[hidden] { display: none !important; }
+.muted { color: var(--muted); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between; margin-bottom: 1rem; }
+.actions { display: flex; gap: 0.5rem; }
+
+button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 0.35rem 0.8rem;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+button.danger { background: var(--danger); color: var(--danger-ink); border-color: var(--danger); font-weight: 600; }
+th button { border: 0; background: none; padding: 0; font-weight: 700; }
+th button::after { content: " \2195"; color: var(--muted); }
+th[aria-sort="ascending"] button::after { content: " \2191"; color: var(--accent); }
+th[aria-sort="descending"] button::after { content: " \2193"; color: var(--accent); }
+
+#message { padding: 0.6rem 0.8rem; border: 1px solid var(--edge); border-left-width: 6px; border-radius: 6px; background: var(--panel); }
+#message.error { border-left-color: var(--danger); }
+#signin, #confirm { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 1rem; max-width: 40rem; }
+#note { padding: 0.6rem 0.8rem; border: 1px dashed var(--edge); border-radius: 6px; }
+
+.totals { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0 0 1rem; }
+.totals div { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 0.5rem 1rem; }
+.totals dt { color: var(--muted); font-size: 0.85rem; }
+.totals dd { margin: 0; font-size: 1.4rem; font-weight: 700; }
+
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--panel); }
+th, td { text-align: left; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--edge); vertical-align: top; }
+td.num { text-align: right; }
+
+.badge { display: inline-block; padding: 0 0.5em; border-radius: 999px; border: 2px solid var(--edge); font-size: 0.85rem; white-space: nowrap; }
+.badge.active { border-style: solid; border-color: var(--accent); font-weight: 700; }
+.badge.idle { border-style: dashed; }
+.badge.dormant { border-style: dotted; color: var(--muted); }
+
+#overlay { position: fixed; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgba(0, 0, 0, 0.55); }
+#confirm { width: 100%; }
+#confirm input { display: block; width: 100%; margin: 0.4rem 0 0.75rem; padding: 0.4rem 0.6rem; font: inherit; color: var(--ink); background: var(--ground); border: 1px solid var(--edge); border-radius: 6px; }
+#confirm-error { color: var(--danger); }
+#confirm .actions { justify-content: flex-end; }
+
+@media (prefers-reduced-motion: no-preference) {
+  button { transition: border-color 0.15s ease; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
