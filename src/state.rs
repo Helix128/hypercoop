@@ -1239,7 +1239,6 @@ fn select_ready_batch_adaptive(
 /// Returns `Ok(None)` when git is unavailable or `root` is not in a git repo.
 /// Ignored paths and commits are not covered.
 fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, String> {
-    use sha2::{Digest, Sha256};
     let git = |args: &[&str]| Command::new("git").current_dir(root).args(args).output();
     let Ok(top) = git(&["rev-parse", "--show-toplevel"]) else {
         return Ok(None);
@@ -1247,7 +1246,8 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
     if !top.status.success() {
         return Ok(None);
     }
-    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim_end_matches('\n'));
+    let out = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+    let top = path_from_bytes(out);
     let Ok(status) = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]) else {
         return Ok(None);
     };
@@ -1266,63 +1266,25 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
             return Err("unexpected git status output".into());
         }
         let code = String::from_utf8_lossy(&part[..2]).into_owned();
-        let mut paths = vec![(
-            String::from_utf8_lossy(&part[3..]).into_owned(),
-            code.clone(),
-        )];
+        let mut paths = vec![(&part[3..], code.clone())];
         if code.contains('R') || code.contains('C') {
             // Rename/copy entries are followed by the original path.
             let orig = parts.next().ok_or("unexpected git status output")?;
-            paths.push((
-                String::from_utf8_lossy(orig).into_owned(),
-                "orig".to_owned(),
-            ));
+            paths.push((orig, "orig".to_owned()));
         }
-        for (rel, status) in paths {
-            let abs = top.join(&rel);
+        for (raw, status) in paths {
+            let abs = top.join(path_from_bytes(raw));
             if abs.starts_with(&own) || abs == tasks_md {
                 continue;
             }
-            let sha256 = match fs::symlink_metadata(&abs) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => "absent".to_owned(),
-                Err(err) => return Err(format!("snapshot: cannot stat {rel}: {err}")),
-                Ok(meta) if is_link(&meta) => {
-                    let target = fs::read_link(&abs)
-                        .map_err(|err| format!("snapshot: cannot read link {rel}: {err}"))?;
-                    hex(&Sha256::digest(target.to_string_lossy().as_bytes()))
-                }
-                Ok(meta) if meta.is_file() => {
-                    let mut file = fs::File::open(&abs)
-                        .map_err(|err| format!("snapshot: cannot read {rel}: {err}"))?;
-                    let mut hasher = Sha256::new();
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        let n = io::Read::read(&mut file, &mut buf)
-                            .map_err(|err| format!("snapshot: cannot read {rel}: {err}"))?;
-                        if n == 0 {
-                            break;
-                        }
-                        hasher.update(&buf[..n]);
-                    }
-                    hex(&hasher.finalize())
-                }
-                Ok(_) => "non-regular".to_owned(),
-            };
-            out.insert(rel, TreeEntry { status, sha256 });
+            let key = tree_key(raw);
+            let sha256 = hash_path(&abs, &key, false)?;
+            out.insert(key, TreeEntry { status, sha256 });
         }
     }
     // docs/TASKS.md is always tracked, with task checkboxes normalized, because
     // Hypercoop checks off other tasks while research tasks are in flight.
-    let sha256 = match fs::symlink_metadata(&tasks_md) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => "absent".to_owned(),
-        Err(err) => return Err(format!("snapshot: cannot stat docs/TASKS.md: {err}")),
-        Ok(meta) if meta.is_file() && !is_link(&meta) => {
-            let bytes = fs::read(&tasks_md)
-                .map_err(|err| format!("snapshot: cannot read docs/TASKS.md: {err}"))?;
-            hex(&Sha256::digest(normalize_checkboxes(&bytes)))
-        }
-        Ok(_) => "non-regular".to_owned(),
-    };
+    let sha256 = hash_path(&tasks_md, "docs/TASKS.md", true)?;
     out.insert(
         "docs/TASKS.md".to_owned(),
         TreeEntry {
@@ -1331,6 +1293,82 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
         },
     );
     Ok(Some(out))
+}
+
+#[cfg(unix)]
+fn path_from_bytes(raw: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(std::ffi::OsStr::from_bytes(raw))
+}
+
+#[cfg(not(unix))]
+fn path_from_bytes(raw: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(raw).into_owned())
+}
+
+/// Lossless, injective map key: UTF-8 paths as is, others as NUL plus hex of the raw bytes
+/// (NUL cannot occur in a path, so keys never collide).
+fn tree_key(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(text) => text.to_owned(),
+        Err(_) => format!("\0{}", hex(raw)),
+    }
+}
+
+/// Readable form of a map key for messages.
+fn display_key(key: &str) -> String {
+    match key.strip_prefix('\0') {
+        Some(hexed) => format!("<non-utf8:{hexed}>"),
+        None => key.to_owned(),
+    }
+}
+
+fn link_target_bytes(target: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        target.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    target.to_string_lossy().into_owned().into_bytes()
+}
+
+/// SHA-256 of a path without following symlinks (link target text is hashed).
+/// Missing paths give "absent"; unreadable paths are errors. Never reports contents.
+fn hash_path(abs: &Path, key: &str, normalize: bool) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let shown = display_key(key);
+    match fs::symlink_metadata(abs) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok("absent".to_owned()),
+        Err(err) => Err(format!("snapshot: cannot stat {shown}: {err}")),
+        Ok(meta) if is_link(&meta) => {
+            let target = fs::read_link(abs)
+                .map_err(|err| format!("snapshot: cannot read link {shown}: {err}"))?;
+            Ok(hex(&Sha256::digest(link_target_bytes(&target))))
+        }
+        Ok(meta) if meta.is_file() => {
+            let mut file = fs::File::open(abs)
+                .map_err(|err| format!("snapshot: cannot read {shown}: {err}"))?;
+            if normalize {
+                let mut bytes = Vec::new();
+                io::Read::read_to_end(&mut file, &mut bytes)
+                    .map_err(|err| format!("snapshot: cannot read {shown}: {err}"))?;
+                return Ok(hex(&Sha256::digest(normalize_checkboxes(&bytes))));
+            }
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = io::Read::read(&mut file, &mut buf)
+                    .map_err(|err| format!("snapshot: cannot read {shown}: {err}"))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(hex(&hasher.finalize()))
+        }
+        Ok(_) => Ok("non-regular".to_owned()),
+    }
 }
 
 /// Reads `- [x]` and `- [X]` as `- [ ]`, only at the start of a line.
@@ -1370,7 +1408,7 @@ fn verify_tree_unchanged(
     let listed = differing
         .iter()
         .take(20)
-        .map(|p| p.as_str())
+        .map(|p| display_key(p))
         .collect::<Vec<_>>()
         .join(", ");
     let more = differing.len().saturating_sub(20);
