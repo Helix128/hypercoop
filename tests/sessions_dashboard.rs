@@ -530,3 +530,145 @@ fn tickets_share_the_join_and_credential_limits() {
     }
     assert_eq!(mint(&setup, &setup.member).0, 429);
 }
+
+fn asset(setup: &Setup, path: &str) -> String {
+    let (status, head, body) = raw(setup.address, "GET", path, &[], "");
+    assert_eq!(status, 200, "{path}");
+    assert!(head.contains(&CSP.to_lowercase()), "{path}");
+    String::from_utf8(body).unwrap()
+}
+
+#[test]
+fn dashboard_assets_have_progress_revision_and_free_moving_graph() {
+    let setup = start();
+    let html = asset(&setup, "/");
+    let js = asset(&setup, "/app.js");
+    let css = asset(&setup, "/app.css");
+
+    // No inline script, style, or event-handler attributes; no way to turn data into markup.
+    assert!(!html.contains("<style") && !html.contains("<script>"));
+    assert!(!html.contains(" style=") && !html.contains(" onclick=") && !html.contains(" onload="));
+    for banned in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+    ] {
+        assert!(!js.contains(banned), "app.js uses {banned}");
+    }
+
+    // Layout persistence, validation, zoom bounds, drag threshold, reduced motion.
+    assert!(js.contains("`hc.layout.${session}`"));
+    for needle in [
+        "parseLayout",
+        "Number.isFinite",
+        "LAYOUT_LIMIT",
+        "JSON.parse",
+        "ZOOM_MIN = 0.25",
+        "ZOOM_MAX = 4",
+        "DRAG_PX = 4",
+        "prefers-reduced-motion",
+        "'wheel'",
+        "ArrowLeft",
+    ] {
+        assert!(js.contains(needle), "app.js lacks {needle}");
+    }
+    assert!(css.contains("prefers-reduced-motion"));
+    for id in ["map-fit", "map-reset", "revision", "history", "zoom-level"] {
+        assert!(
+            html.contains(&format!("id=\"{id}\"")),
+            "index.html lacks {id}"
+        );
+    }
+
+    // Progress labels, state fields, and the revision marker.
+    for needle in [
+        "'integrated'",
+        "`subtasks ${",
+        "'self-reported'",
+        "progress_percent",
+        "progress_kind",
+        "progress_note",
+        "subtasks_done",
+        "progress_updated_at",
+        "changed_in_revision",
+        "plan_revision",
+        "plan_history",
+    ] {
+        assert!(js.contains(needle), "app.js lacks {needle}");
+    }
+
+    // Nothing external: assets load only from this origin.
+    for asset in [&html, &js, &css] {
+        assert!(!asset.contains("http://") || asset.matches("http://").count() == 1);
+        assert!(!asset.contains("https://") && !asset.contains("//cdn"));
+    }
+    assert!(js.matches("http://").count() == 1 && js.contains("http://www.w3.org/2000/svg"));
+    assert!(!css.contains("@import") && !css.contains("url(http"));
+}
+
+/// Runs the pure helpers (percent label, layout validation, zoom clamp) under Node when present.
+#[test]
+fn dashboard_pure_helpers_behave_under_node() {
+    let node = std::process::Command::new("node").arg("--version").output();
+    if node.map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("node not found: skipping the helper harness");
+        return;
+    }
+    let setup = start();
+    let js = asset(&setup, "/app.js");
+    let begin = js.find("// pure helpers begin").unwrap();
+    let end = js.find("// pure helpers end").unwrap();
+    let script = format!(
+        r#"{}
+const assert = require('node:assert');
+assert.equal(clampZoom(0.01), 0.25);
+assert.equal(clampZoom(99), 4);
+assert.equal(clampZoom(NaN), 1);
+assert.equal(clampZoom(2), 2);
+assert.equal(progressPercent({{}}), null);
+assert.equal(progressPercent({{ progress_percent: null, progress_kind: null }}), null);
+assert.equal(progressPercent({{ progress_percent: 40, progress_kind: 'reported' }}), 40);
+assert.equal(progressPercent({{ progress_percent: 40 }}), null);
+assert.equal(progressLabel({{ progress_percent: 100, progress_kind: 'integrated' }}), 'integrated');
+assert.equal(progressLabel({{ progress_percent: 40, progress_kind: 'subtasks', subtasks: ['a','b','c','d','e'], subtasks_done: [0, 3] }}), 'subtasks 2/5');
+assert.equal(progressLabel({{ progress_percent: 10, progress_kind: 'reported' }}), 'self-reported');
+assert.equal(progressLabel({{ subtasks: ['a'] }}), null);
+assert.equal(layoutKey('abc'), 'hc.layout.abc');
+const ids = ['T001', 'T002', 'T003', 'T004', '__proto__'];
+assert.equal(parseLayout('{{oops', ids).size, 0);
+assert.equal(parseLayout(null, ids).size, 0);
+assert.equal(parseLayout('[1,2]', ids).size, 0);
+assert.equal(parseLayout('"x"', ids).size, 0);
+const good = parseLayout(JSON.stringify({{
+  T001: {{ x: 10, y: -20 }}, T002: {{ x: 1e9, y: 0 }}, T003: {{ x: '5', y: 5 }},
+  T999: {{ x: 1, y: 1 }}, T004: null, __proto__: {{ x: 1, y: 1 }},
+}}), ids);
+assert.deepEqual([...good.keys()], ['T001']);
+assert.deepEqual(good.get('T001'), {{ x: 10, y: -20 }});
+assert.equal(parseLayout('{{"T001":{{"x":1,"y":1e999}}}}', ids).size, 0);
+"#,
+        &js[begin..end]
+    );
+    let mut child = std::process::Command::new("node")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

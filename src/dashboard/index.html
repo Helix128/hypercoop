@@ -52,12 +52,18 @@
       <p class="progress-label" id="progress-label"></p>
       <ol class="progress-run" id="progress-run" aria-hidden="true"></ol>
     </div>
+    <button class="revision" id="revision" type="button" aria-expanded="false" aria-controls="history" hidden></button>
     <p class="changes" id="changes" hidden></p>
     <p class="live" id="live" role="status" data-state="connecting"><span class="live-dot" aria-hidden="true"></span><span id="live-text">Connecting</span></p>
     <button class="button button-quiet" id="logout" type="button">Sign out</button>
   </header>
 
   <aside class="rail" aria-label="Attention">
+    <section class="rail-section" id="history" hidden aria-labelledby="history-title">
+      <h2 id="history-title">Plan history</h2>
+      <ol class="history" id="history-list"></ol>
+      <p class="empty" id="history-empty" hidden>No plan revisions recorded.</p>
+    </section>
     <section class="rail-section" aria-labelledby="queue-title">
       <h2 id="queue-title">Needs you <span class="count" id="queue-count"></span></h2>
       <ol class="queue" id="queue"></ol>
@@ -85,13 +91,17 @@
         <li><svg class="glyph" data-status="ready" aria-hidden="true"></svg>Ready</li>
         <li><svg class="glyph" data-status="blocked" aria-hidden="true"></svg>Blocked</li>
         <li><span class="legend-trunk" aria-hidden="true"></span>Critical path</li>
+        <li><span class="legend-rev" aria-hidden="true"></span>Changed in latest revision</li>
       </ul>
+      <div class="map-tools" id="map-tools" role="group" aria-label="Map view">
+        <button type="button" class="button button-quiet" id="map-fit">Fit</button>
+        <button type="button" class="button button-quiet" id="map-reset">Reset layout</button>
+        <span class="zoom-level" id="zoom-level">100%</span>
+      </div>
     </div>
-    <div class="map" id="map" tabindex="-1">
+    <div class="map" id="map" tabindex="0" role="group" aria-label="Task map. Drag to pan, scroll to zoom, drag a task to move it. Arrow keys pan, plus and minus zoom, 0 fits.">
       <svg class="map-svg" id="map-svg" role="listbox" aria-label="Task dependency map. Use arrow keys to move between tasks, Enter to inspect."></svg>
     </div>
-    <button class="map-more map-before" id="map-before" type="button" hidden>Earlier tasks</button>
-    <button class="map-more map-after" id="map-after" type="button" hidden>Later tasks</button>
     <div class="board" id="board" hidden></div>
   </main>
 
@@ -108,6 +118,14 @@
       <p class="inspect-title" id="inspect-title"></p>
       <p class="inspect-flag" id="inspect-flag" hidden></p>
       <dl class="facts" id="inspect-facts"></dl>
+      <section id="inspect-progress-section" hidden>
+        <h3>Progress</h3>
+        <progress class="bar" id="inspect-progress" max="100"></progress>
+        <p class="inspect-progress-text" id="inspect-progress-text"></p>
+        <p class="inspect-note" id="inspect-progress-note"></p>
+        <p class="inspect-note" id="inspect-progress-time"></p>
+        <ul class="checklist" id="inspect-subtasks"></ul>
+      </section>
       <section class="relations">
         <h3>Waits on</h3>
         <ul class="chips" id="inspect-deps"></ul>
