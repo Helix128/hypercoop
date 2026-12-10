@@ -911,6 +911,24 @@ mod secret_files {
         let data = &r["result"]["structuredContent"];
         assert_eq!(data["added"], json!(["T002"]), "{r}");
         assert_eq!(data["changed"], json!(["T001"]), "{r}");
+        // Real secrets: every member token bound in this config, and the invitation key.
+        let mut secrets: Vec<String> = fs::read_dir(s.config.join("hypercoop/sessions"))
+            .unwrap()
+            .map(|e| {
+                let binding: Value =
+                    serde_json::from_slice(&fs::read(e.unwrap().path()).unwrap()).unwrap();
+                binding["token"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        let invitation = fs::read_to_string(s.config.join("hypercoop/last-invitation")).unwrap();
+        secrets.push(
+            invitation
+                .lines()
+                .find_map(|l| l.strip_prefix("key: "))
+                .unwrap()
+                .to_owned(),
+        );
+        assert!(secrets.len() >= 3 && secrets.iter().all(|x| !x.is_empty()));
         // A non-host release_claims request is a tool error with the exact command.
         for (action, hint) in [
             ("check", "hypercoop session plan check --release-claims"),
@@ -920,6 +938,10 @@ mod secret_files {
             assert!(prompt.is_none(), "{r}");
             assert_refused_with_hint(&r, hint);
             assert!(r.to_string().contains("only the host"), "{r}");
+            let out = r.to_string();
+            for secret in &secrets {
+                assert!(!out.contains(secret.as_str()), "secret leaked: {out}");
+            }
         }
         let accept = json!({"jsonrpc":"2.0", "result": {"action": "accept"}});
         let (r, prompt) = peer(json!({"action": "push"}), Some(accept.clone()));
