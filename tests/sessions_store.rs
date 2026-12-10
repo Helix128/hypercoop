@@ -437,3 +437,479 @@ fn loads_state_written_before_dashboard_fields() {
         .unwrap();
     assert_eq!(store.version(NAME).unwrap(), 1);
 }
+
+// ---- plan revisions ----
+
+fn row(id: &str, deps: &str, files: &str) -> hypercoop::session_store::SessionTask {
+    parse_task(
+        "TASKS.md",
+        1,
+        &format!("- [ ] {id}: Task {id} | depends: {deps} | accepts: AC-001 | files: {files}"),
+    )
+    .unwrap()
+    .into()
+}
+
+/// The base plan with edits applied to a copy.
+fn candidate(edit: impl FnOnce(&mut SessionPlan)) -> SessionPlan {
+    let mut plan = plan();
+    edit(&mut plan);
+    plan
+}
+
+fn setup() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    SessionStore,
+    Credentials,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("sessions.sqlite");
+    let store = SessionStore::open(&database).unwrap();
+    let host = store.create(NAME, "Diego", plan()).unwrap();
+    (directory, database, store, host)
+}
+
+fn raw_state(database: &std::path::Path, name: &str) -> String {
+    rusqlite::Connection::open(database)
+        .unwrap()
+        .query_row("SELECT state FROM sessions WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+fn rejected(store: &SessionStore, host: &Credentials, plan: &SessionPlan, release: bool) -> String {
+    let error = store
+        .check_plan(NAME, &host.token, plan, release)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        StoreError::Invalid(_) | StoreError::Conflict(_)
+    ));
+    let message = error.to_string();
+    // revise rejects the same candidate and changes nothing
+    let version = store.version(NAME).unwrap();
+    assert!(
+        store
+            .revise_plan(NAME, &host.token, plan, release, 1)
+            .is_err()
+    );
+    assert_eq!(store.version(NAME).unwrap(), version);
+    message
+}
+
+#[test]
+fn check_is_read_only_and_revise_applies_everything() {
+    let (_dir, database, store, host) = setup();
+    let edit = |p: &mut SessionPlan| {
+        p.tasks.push(row("T004", "T001", "docs"));
+        p.tasks[1].description = "Verify more".into();
+        p.tasks.remove(2);
+        p.hashes.tasks = "d".repeat(64);
+    };
+    let before = raw_state(&database, NAME);
+    let diff = store
+        .check_plan(NAME, &host.token, &candidate(edit), false)
+        .unwrap();
+    assert_eq!(diff.added, ["T004"]);
+    assert_eq!(diff.changed, ["T002"]);
+    assert_eq!(diff.removed, ["T003"]);
+    assert!(diff.released.is_empty());
+    assert_eq!(diff.warnings.critical_path_before, 2);
+    assert_eq!(diff.warnings.critical_path_after, 2);
+    assert_eq!(store.version(NAME).unwrap(), 0);
+    assert_eq!(raw_state(&database, NAME), before);
+
+    let applied = store
+        .revise_plan(NAME, &host.token, &candidate(edit), false, 1)
+        .unwrap();
+    assert_eq!(applied, diff);
+    assert_eq!(store.version(NAME).unwrap(), 1);
+    let dashboard = store.dashboard(NAME, &host.token).unwrap();
+    assert_eq!(dashboard.plan_revision, 2);
+    assert_eq!(dashboard.plan_history.len(), 1);
+    let summary = &dashboard.plan_history[0];
+    assert_eq!(summary.revision, 2);
+    assert_eq!(summary.host, host.member_id);
+    assert!(summary.time > 0);
+    assert_eq!(summary.added, ["T004"]);
+    assert_eq!(summary.removed, ["T003"]);
+    let revisions: Vec<_> = dashboard
+        .tasks
+        .iter()
+        .map(|t| (t.id.as_str(), t.changed_in_revision))
+        .collect();
+    assert_eq!(
+        revisions,
+        [("T001", None), ("T002", Some(2)), ("T004", Some(2))]
+    );
+    let view = store.view(NAME, &host.token).unwrap();
+    assert_eq!(view.hashes.tasks, "d".repeat(64));
+    // identical now: no-op
+    assert!(
+        store
+            .revise_plan(NAME, &host.token, &candidate(edit), false, 2)
+            .is_err()
+    );
+}
+
+#[test]
+fn structural_rules_are_rejected_without_changes() {
+    let (_dir, database, store, host) = setup();
+    let before = raw_state(&database, NAME);
+    let mut cases: Vec<SessionPlan> = Vec::new();
+    cases.push(candidate(|p| p.repository = "other/repo".into()));
+    cases.push(candidate(|p| p.tasks.push(row("T001", "-", "x"))));
+    cases.push(candidate(|p| p.tasks.push(row("T004", "T099", "x"))));
+    cases.push(candidate(|p| p.tasks.push(row("T004", "T004", "x"))));
+    cases.push(candidate(|p| {
+        p.tasks.push(row("T004", "T005", "x"));
+        p.tasks.push(row("T005", "T004", "y"));
+    }));
+    cases.push(candidate(|p| p.hashes.prd = "XYZ".into()));
+    cases.push(candidate(|p| p.tasks[2].completed = true));
+    cases.push(candidate(|_| {})); // identical
+    cases.push(candidate(|p| {
+        p.tasks = (1..=201)
+            .map(|n| row(&format!("T{n:03}"), "-", "-"))
+            .collect()
+    }));
+    cases.push(candidate(|p| p.tasks[0].id = "Tevil".into()));
+    for case in &cases {
+        rejected(&store, &host, case, true);
+    }
+    assert_eq!(raw_state(&database, NAME), before);
+    // exactly 200 tasks is fine
+    let big = candidate(|p| {
+        p.tasks = (1..=200)
+            .map(|n| row(&format!("T{n:03}"), "-", "-"))
+            .collect()
+    });
+    store.check_plan(NAME, &host.token, &big, false).unwrap();
+}
+
+#[test]
+fn integrated_tasks_are_frozen_and_marks_follow_the_server() {
+    let (_dir, _db, store, host) = setup();
+    store
+        .complete(NAME, &host.token, "T001", &"a".repeat(40))
+        .unwrap();
+    // The candidate drops the completed mark: ignored, so this is a no-op.
+    let message = rejected(&store, &host, &plan(), false);
+    assert!(message.contains("identical"));
+    // Marking an unintegrated task completed is rejected.
+    let message = rejected(
+        &store,
+        &host,
+        &candidate(|p| p.tasks[2].completed = true),
+        false,
+    );
+    assert!(message.contains("T003"));
+    let frozen = [
+        candidate(|p| p.tasks[0].description = "other".into()),
+        candidate(|p| p.tasks[0].files = vec!["x".into()]),
+        candidate(|p| p.tasks[0].dependencies = vec!["T003".into()]), // gains unfinished dep
+    ];
+    for case in &frozen {
+        assert!(rejected(&store, &host, case, true).contains("T001"));
+    }
+    let removal = candidate(|p| {
+        p.tasks.remove(1);
+        p.tasks.remove(0);
+    });
+    assert!(rejected(&store, &host, &removal, true).contains("T001"));
+    // A valid revision rewrites persisted marks from the server.
+    let mut ok = candidate(|p| p.tasks.push(row("T004", "-", "docs")));
+    ok.tasks[0].completed = true;
+    store.revise_plan(NAME, &host.token, &ok, false, 1).unwrap();
+    let view = store.view(NAME, &host.token).unwrap();
+    assert!(view.completed.contains_key("T001"));
+    assert!(!view.completed.contains_key("T004"));
+    assert_eq!(
+        status(&store, &host.token)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect::<Vec<_>>(),
+        ["integrated", "ready", "ready", "ready"]
+    );
+}
+
+#[test]
+fn removing_a_task_names_dependents_but_no_descriptions() {
+    let (_dir, _db, store, host) = setup();
+    let mut p = candidate(|p| {
+        p.tasks.remove(0);
+    });
+    p.tasks[0].description = "SECRET-DESCRIPTION".into();
+    let message = rejected(&store, &host, &p, true);
+    assert!(message.contains("T002") && message.contains("T001"));
+    assert!(!message.contains("SECRET"));
+    assert!(!message.contains(&host.token));
+    // Bad IDs are never echoed.
+    let message = rejected(
+        &store,
+        &host,
+        &candidate(|p| p.tasks[0].id = "Tsecret-id".into()),
+        true,
+    );
+    assert!(!message.contains("secret"));
+}
+
+#[test]
+fn claimed_tasks_are_protected_unless_claims_are_released() {
+    let (_dir, _db, store, host) = setup();
+    let worker = join(&store, &host, "Camila");
+    let claim = store.claim(NAME, &worker.token, "T001", None).unwrap();
+
+    // Description-only change is allowed and keeps the claim.
+    let described = candidate(|p| p.tasks[0].description = "Reworded".into());
+    let diff = store
+        .revise_plan(NAME, &host.token, &described, false, 1)
+        .unwrap();
+    assert_eq!(diff.changed, ["T001"]);
+    assert!(diff.released.is_empty());
+    assert_eq!(
+        store.view(NAME, &host.token).unwrap().reservations,
+        std::slice::from_ref(&claim)
+    );
+
+    let protected = [
+        candidate(|p| p.tasks[0].files = vec!["src/other.rs".into()]),
+        candidate(|p| p.tasks[0].acceptance = vec!["AC-002".into()]),
+        candidate(|p| p.tasks[0].dependencies = vec!["T003".into()]),
+        candidate(|p| p.tasks[0].class = hypercoop::specs::TaskClass::Research),
+    ];
+    for case in &protected {
+        let mut case = case.clone();
+        case.tasks[0].description = "Reworded".into();
+        let message = store
+            .check_plan(NAME, &host.token, &case, false)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("T001"), "{message}");
+        let diff = store.check_plan(NAME, &host.token, &case, true).unwrap();
+        assert_eq!(diff.released, ["T001"]);
+    }
+    // A removed claimed task needs release too (T002 depends on it, so drop both).
+    let removal = candidate(|p| {
+        p.tasks.remove(1);
+        p.tasks.remove(0);
+    });
+    assert!(
+        store
+            .check_plan(NAME, &host.token, &removal, false)
+            .is_err()
+    );
+
+    let mut moved = protected[0].clone();
+    moved.tasks[0].description = "Reworded".into();
+    let diff = store
+        .revise_plan(NAME, &host.token, &moved, true, 2)
+        .unwrap();
+    assert_eq!(diff.released, ["T001"]);
+    assert!(
+        store
+            .view(NAME, &host.token)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
+    assert!(matches!(
+        store.release(NAME, &worker.token, "T001", &claim.id),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
+fn new_file_scopes_must_not_overlap_active_claims() {
+    let (_dir, _db, store, host) = setup();
+    store.claim(NAME, &host.token, "T001", None).unwrap(); // src/feature.rs
+    let overlap = candidate(|p| p.tasks.push(row("T004", "-", "src")));
+    assert!(rejected(&store, &host, &overlap, true).contains("T004"));
+    let moved = candidate(|p| p.tasks[2].files = vec!["src/feature.rs/x".into()]);
+    assert!(rejected(&store, &host, &moved, true).contains("T003"));
+    let fine = candidate(|p| {
+        p.tasks.push(row("T004", "-", "docs"));
+        p.tasks.push(row("T005", "-", "-"));
+    });
+    let diff = store
+        .revise_plan(NAME, &host.token, &fine, false, 1)
+        .unwrap();
+    assert_eq!(diff.warnings.tasks_without_files, ["T005"]);
+}
+
+#[test]
+fn failed_revision_leaves_state_byte_identical() {
+    let (_dir, database, store, host) = setup();
+    let worker = join(&store, &host, "Camila");
+    store.claim(NAME, &worker.token, "T001", None).unwrap();
+    let before = raw_state(&database, NAME);
+    let bad = candidate(|p| {
+        p.tasks[0].files = vec!["z".into()];
+        p.tasks.push(row("T004", "T777", "-"));
+    });
+    assert!(store.revise_plan(NAME, &host.token, &bad, true, 1).is_err());
+    assert!(
+        store
+            .revise_plan(
+                NAME,
+                &host.token,
+                &candidate(|p| p.tasks[0].files = vec!["z".into()]),
+                false,
+                1
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .revise_plan(
+                NAME,
+                &host.token,
+                &candidate(|p| p.tasks[0].files = vec!["z".into()]),
+                true,
+                9
+            )
+            .is_err()
+    );
+    assert_eq!(raw_state(&database, NAME), before);
+}
+
+#[test]
+fn stale_base_revision_and_roles_are_enforced() {
+    let (_dir, _db, store, host) = setup();
+    let member = join(&store, &host, "Camila");
+    let first = candidate(|p| p.tasks.push(row("T004", "-", "docs")));
+    let second = candidate(|p| p.tasks.push(row("T005", "-", "docs")));
+    assert!(matches!(
+        store.check_plan(NAME, &member.token, &first, false),
+        Err(StoreError::Forbidden)
+    ));
+    assert!(matches!(
+        store.revise_plan(NAME, &member.token, &first, false, 1),
+        Err(StoreError::Forbidden)
+    ));
+    assert!(matches!(
+        store.check_plan(NAME, &"0".repeat(64), &first, false),
+        Err(StoreError::Unauthorized)
+    ));
+    store
+        .revise_plan(NAME, &host.token, &first, false, 1)
+        .unwrap();
+    match store.revise_plan(NAME, &host.token, &second, false, 1) {
+        Err(StoreError::Conflict(message)) => assert!(message.contains('2'), "{message}"),
+        other => panic!("expected conflict, got {other:?}"),
+    }
+    store
+        .revise_plan(NAME, &host.token, &second, false, 2)
+        .unwrap();
+    assert_eq!(store.dashboard(NAME, &host.token).unwrap().plan_revision, 3);
+}
+
+#[test]
+fn plan_revisions_do_not_cross_sessions() {
+    let (_dir, database, store, host) = setup();
+    let other = store.create("other-team", "Fran", plan()).unwrap();
+    let before = raw_state(&database, "other-team");
+    let edit = candidate(|p| p.tasks.push(row("T004", "-", "docs")));
+    assert!(matches!(
+        store.revise_plan("other-team", &host.token, &edit, false, 1),
+        Err(StoreError::Unauthorized)
+    ));
+    store
+        .revise_plan(NAME, &host.token, &edit, false, 1)
+        .unwrap();
+    assert_eq!(raw_state(&database, "other-team"), before);
+    let view = store.dashboard("other-team", &other.token).unwrap();
+    assert_eq!(view.plan_revision, 1);
+    assert_eq!(view.tasks.len(), 3);
+}
+
+#[test]
+fn history_is_capped_and_changed_revision_survives_truncation() {
+    let (_dir, _db, store, host) = setup();
+    let many = candidate(|p| {
+        for n in 100..160 {
+            p.tasks.push(row(&format!("T{n}"), "-", "-"));
+        }
+    });
+    let diff = store
+        .revise_plan(NAME, &host.token, &many, false, 1)
+        .unwrap();
+    assert_eq!(diff.added.len(), 60);
+    assert_eq!(diff.warnings.tasks_without_files.len(), 60);
+    let history = store.dashboard(NAME, &host.token).unwrap().plan_history;
+    assert_eq!(history[0].added.len(), 50);
+    let mut current = many;
+    for revision in 2..=60 {
+        current.tasks[2].description = format!("edit {revision}");
+        store
+            .revise_plan(NAME, &host.token, &current, false, revision)
+            .unwrap();
+    }
+    let dashboard = store.dashboard(NAME, &host.token).unwrap();
+    assert_eq!(dashboard.plan_revision, 61);
+    assert_eq!(dashboard.plan_history.len(), 50);
+    assert_eq!(dashboard.plan_history[0].revision, 12);
+    let t100 = dashboard.tasks.iter().find(|t| t.id == "T100").unwrap();
+    assert_eq!(t100.changed_in_revision, Some(2));
+}
+
+#[test]
+fn loads_state_written_before_plan_revisions() {
+    let (_dir, database, store, host) = setup();
+    assert!(!raw_state(&database, NAME).contains("plan_history"));
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET state = json_remove(state, '$.plan_revision', \
+             '$.plan_history', '$.task_revisions') WHERE name = ?1",
+            [NAME],
+        )
+        .unwrap();
+    let dashboard = store.dashboard(NAME, &host.token).unwrap();
+    assert_eq!(dashboard.plan_revision, 1);
+    assert!(dashboard.plan_history.is_empty());
+    assert!(
+        dashboard
+            .tasks
+            .iter()
+            .all(|t| t.changed_in_revision.is_none())
+    );
+    let edit = candidate(|p| p.tasks.push(row("T004", "-", "docs")));
+    store
+        .revise_plan(NAME, &host.token, &edit, false, 1)
+        .unwrap();
+    assert_eq!(store.dashboard(NAME, &host.token).unwrap().plan_revision, 2);
+}
+
+#[test]
+fn claim_and_revision_race_is_serialized() {
+    for _ in 0..10 {
+        let (_dir, _db, store, host) = setup();
+        let member = join(&store, &host, "Camila");
+        let barrier = Arc::new(Barrier::new(2));
+        let claimer = {
+            let (store, barrier, token) = (store.clone(), barrier.clone(), member.token.clone());
+            thread::spawn(move || {
+                barrier.wait();
+                store.claim(NAME, &token, "T001", None)
+            })
+        };
+        let reviser = {
+            let (store, barrier, token) = (store.clone(), barrier.clone(), host.token.clone());
+            thread::spawn(move || {
+                barrier.wait();
+                let edit = candidate(|p| p.tasks[0].files = vec!["src/moved.rs".into()]);
+                store.revise_plan(NAME, &token, &edit, true, 1)
+            })
+        };
+        claimer.join().unwrap().unwrap();
+        let diff = reviser.join().unwrap().unwrap();
+        let view = store.view(NAME, &host.token).unwrap();
+        // Claim first: the revision released it. Revision first: the claim stands.
+        assert_eq!(diff.released.is_empty(), view.reservations.len() == 1);
+        assert_eq!(store.version(NAME).unwrap(), 3); // join, claim, revision
+        assert_eq!(store.dashboard(NAME, &host.token).unwrap().plan_revision, 2);
+    }
+}
