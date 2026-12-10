@@ -158,4 +158,6 @@ hypercoop session dashboard                                  # prints the addres
 
 After `session create` or `session join`, the CLI opens the dashboard in your browser already signed in through a single-use, 60-second ticket; pass `--no-browser` to skip it.
 
-See [shared sessions](docs/sessions.md) for solo and team setup, the dashboard, upgrades, recovery, and the deployment checklist.
+A session is a long-lived workspace for one repository and one team, not a snapshot of one plan. When the plan changes, the host edits `docs/TASKS.md` and runs `hypercoop session plan check` to preview and `hypercoop session plan push` to apply a new plan revision; the same works from the agent chat through the `session_plan` tool, with the human approving the push. Create a new session only for a different repository or a different team. Claim holders report progress with `hypercoop session progress` or the `session_progress` tool, using the optional `subtasks:` field on task lines, and the dashboard labels each bar as integrated, derived from subtasks, or self-reported.
+
+See [shared sessions](docs/sessions.md) for solo and team setup, plan revisions, progress, the dashboard, upgrades, recovery, and the deployment checklist.
