@@ -1558,7 +1558,10 @@ mod acl {
                 return Err(REFUSED);
             }
             let sid = fields[5];
+            // Windows writes the built-in local Administrator (RID 500) as "LA".
+            let local_admin = sid == "LA" && user.ends_with("-500");
             if !sid.eq_ignore_ascii_case(user)
+                && !local_admin
                 && !ALLOWED.iter().any(|a| a.eq_ignore_ascii_case(sid))
             {
                 return Err(REFUSED);
@@ -1635,10 +1638,11 @@ mod windows {
         command
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg(
-                "(Get-Acl -LiteralPath $env:HYPERCOOP_ACL_PATH).GetOwner([System.Security.Principal.SecurityIdentifier]).Value; \
-                 [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+                "$p=$env:HYPERCOOP_ACL_PATH; if ([System.IO.Directory]::Exists($p)) { $a=[System.IO.Directory]::GetAccessControl($p) } else { $a=[System.IO.File]::GetAccessControl($p) }; $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
             )
-            .env("HYPERCOOP_ACL_PATH", path);
+            .env("HYPERCOOP_ACL_PATH", path)
+            // A pwsh parent leaves a PSModulePath that breaks module loading in 5.1.
+            .env_remove("PSModulePath");
         let text = run(command)?;
         let mut lines = text.lines().map(str::trim);
         match (lines.next(), lines.next(), lines.next()) {
@@ -1723,6 +1727,12 @@ mod tests {
         );
         // inherited entries are judged like any other
         assert!(ok(&sddl(ME, "(A;ID;FA;;;BA)(A;ID;0x1301ff;;;IU)")).is_err());
+        // "LA" is the current user only for the built-in Administrator (RID 500)
+        let admin = "S-1-5-21-1-2-3-500";
+        let la =
+            |owner: &str| acl::check_sddl(&sddl(owner, "(A;OICI;FA;;;SY)(A;OICI;FA;;;LA)"), admin);
+        assert!(la(admin).is_ok());
+        assert!(ok(&sddl(ME, "(A;OICI;FA;;;LA)")).is_err());
         // owner mismatch, including a trusted alias
         assert!(ok(&sddl("S-1-5-21-9-9-9-500", &format!("(A;;FA;;;{ME})"))).is_err());
         assert!(ok(&sddl("BA", &format!("(A;;FA;;;{ME})"))).is_err());
