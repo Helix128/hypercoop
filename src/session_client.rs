@@ -1055,6 +1055,21 @@ fn send(
     body: Option<Value>,
     expected: u16,
 ) -> Result<Vec<u8>, ClientError> {
+    exchange(server, method, route, token, cookie, &[], body, expected).map(|(bytes, _)| bytes)
+}
+
+/// Like `send`, with extra headers (all sensitive) and the response `Set-Cookie`, if any.
+#[allow(clippy::too_many_arguments)]
+fn exchange(
+    server: &str,
+    method: Method,
+    route: &str,
+    token: Option<&str>,
+    cookie: Option<&str>,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+    expected: u16,
+) -> Result<(Vec<u8>, Option<String>), ClientError> {
     let config = ureq::Agent::config_builder()
         .max_redirects(0)
         .max_response_header_size(16 * 1024)
@@ -1079,6 +1094,12 @@ fn send(
         value.set_sensitive(true);
         request = request.header("Cookie", value);
     }
+    for (name, value) in headers {
+        let mut value = HeaderValue::from_str(value)
+            .map_err(|_| ClientError::local("invalid session key format"))?;
+        value.set_sensitive(true);
+        request = request.header(*name, value);
+    }
     let mut bytes = Vec::new();
     if let Some(body) = body {
         request = request.header("Content-Type", "application/json");
@@ -1095,9 +1116,15 @@ fn send(
         )
     })?;
     let status = response.status().as_u16();
+    let set_cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let plan_route = ["/plan-check", "/plan", "/progress"]
         .iter()
-        .any(|suffix| route.ends_with(suffix));
+        .any(|suffix| route.ends_with(suffix))
+        || route.starts_with("/api/v1/admin/");
     if status != expected && !(status == 409 && route.ends_with("/claim")) && !plan_route {
         return Err(http_error(status, None));
     }
@@ -1116,7 +1143,9 @@ fn send(
         });
         return Err(http_error(status, details));
     }
-    bytes.map_err(|_| invalid_response())
+    bytes
+        .map(|bytes| (bytes, set_cookie))
+        .map_err(|_| invalid_response())
 }
 
 /// The server's error text for plan and progress calls. It carries only validated task IDs and
@@ -1202,7 +1231,7 @@ fn server_origin(raw: &str) -> Result<String, ClientError> {
     Ok(format!("{scheme}://{host}{port}"))
 }
 
-fn validate_name(name: &str) -> Result<(), ClientError> {
+pub fn validate_name(name: &str) -> Result<(), ClientError> {
     if name.is_empty()
         || name.len() > 48
         || name.split('-').any(|part| {
@@ -1262,6 +1291,158 @@ fn no_repo() -> ClientError {
 
 fn invalid_response() -> ClientError {
     ClientError::local("the shared session server returned an invalid or incomplete response")
+}
+
+/// An admin sign-in held in memory: the cookie jar and CSRF token never leave this struct and
+/// are never printed. Dropping it signs out (best effort).
+pub struct AdminSession {
+    server: String,
+    cookie: String,
+    csrf: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AdminSessionRow {
+    pub name: String,
+    pub repository: String,
+    pub members: usize,
+    pub tasks_total: usize,
+    pub tasks_integrated: usize,
+    pub plan_revision: u64,
+    #[serde(default)]
+    pub version: u64,
+    pub last_activity_at: Option<u64>,
+    pub status: String,
+    pub state_bytes: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AdminOverview {
+    pub sessions: Vec<AdminSessionRow>,
+    pub session_count: usize,
+    pub database_bytes: u64,
+}
+
+/// Replaces the generic text with an admin-specific hint; other statuses keep the server text.
+fn admin_error(error: ClientError, deleting: bool) -> ClientError {
+    let hint = match (error.status, deleting) {
+        (Some(401), _) => "the admin secret was rejected or the admin sign-in expired",
+        (Some(403), _) => "the server refused the admin request (CSRF or origin check)",
+        (Some(404), true) => "the server has no session with that name",
+        (Some(404), false) => "server does not support admin; upgrade it",
+        (Some(429), _) => "the server is limiting admin requests; retry later",
+        _ => return error,
+    };
+    ClientError {
+        status: error.status,
+        message: hint.into(),
+    }
+}
+
+/// Reads the admin secret through the secret-file checks and mints a ticket for `server`.
+fn admin_ticket(server: &str, file: &Path) -> Result<(String, String), ClientError> {
+    let secret = load_secret_file(server, file)?
+        .ok_or_else(|| ClientError::local("the admin secret file does not exist"))?;
+    let origin = server_origin(server)?;
+    let body = request(
+        &origin,
+        Method::POST,
+        "/api/v1/admin/ticket",
+        Some(&secret),
+        Some(json!({})),
+        200,
+    )
+    .map_err(|e| admin_error(e, false))?;
+    let ticket: Ticket = decode(&body)?;
+    validate_secret(&ticket.ticket).map_err(|_| invalid_response())?;
+    Ok((origin, ticket.ticket))
+}
+
+/// The admin dashboard URL; the ticket is only in the fragment.
+pub fn admin_dashboard_url(server: &str, file: &Path) -> Result<String, ClientError> {
+    let (origin, ticket) = admin_ticket(server, file)?;
+    Ok(format!("{origin}/admin#ticket={ticket}"))
+}
+
+impl AdminSession {
+    pub fn open(server: &str, file: &Path) -> Result<Self, ClientError> {
+        let (origin, ticket) = admin_ticket(server, file)?;
+        let (body, set_cookie) = exchange(
+            &origin,
+            Method::POST,
+            "/api/v1/admin/login",
+            None,
+            None,
+            &[],
+            Some(json!({ "ticket": ticket })),
+            200,
+        )
+        .map_err(|e| admin_error(e, false))?;
+        #[derive(Deserialize)]
+        struct Login {
+            csrf: String,
+        }
+        let csrf = decode::<Login>(&body)?.csrf;
+        validate_secret(&csrf).map_err(|_| invalid_response())?;
+        let cookie = set_cookie
+            .and_then(|c| c.split(';').next().map(str::to_owned))
+            .filter(|c| {
+                c.strip_prefix("hc_admin=").is_some_and(|id| {
+                    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+            })
+            .ok_or_else(invalid_response)?;
+        Ok(Self {
+            server: origin,
+            cookie,
+            csrf,
+        })
+    }
+
+    pub fn overview(&self) -> Result<AdminOverview, ClientError> {
+        let body = send(
+            &self.server,
+            Method::GET,
+            "/api/v1/admin/sessions",
+            None,
+            Some(&self.cookie),
+            None,
+            200,
+        )
+        .map_err(|e| admin_error(e, false))?;
+        decode(&body)
+    }
+
+    /// Deletes `name`; the caller has already had the human type the name.
+    pub fn delete(&self, name: &str) -> Result<(), ClientError> {
+        validate_name(name)?;
+        exchange(
+            &self.server,
+            Method::POST,
+            &format!("/api/v1/admin/sessions/{name}/delete"),
+            None,
+            Some(&self.cookie),
+            &[("X-HC-CSRF", &self.csrf), ("Origin", &self.server)],
+            Some(json!({ "confirm": name })),
+            204,
+        )
+        .map(|_| ())
+        .map_err(|e| admin_error(e, true))
+    }
+}
+
+impl Drop for AdminSession {
+    fn drop(&mut self) {
+        let _ = send(
+            &self.server,
+            Method::POST,
+            "/api/v1/admin/logout",
+            None,
+            Some(&self.cookie),
+            None,
+            204,
+        );
+    }
 }
 
 #[cfg(test)]

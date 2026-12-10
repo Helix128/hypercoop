@@ -10,8 +10,8 @@ mod update;
 
 use std::{
     ffi::OsString,
-    io::{self, Read, Write},
-    path::Path,
+    io::{self, BufRead, Read, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -46,6 +46,7 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <path>
      hypercoop session create|join --server <origin> --name <name> --owner <owner> [--secret-file <path>] [--no-browser]
      hypercoop session trust <origin>
+     hypercoop admin list [--json] | delete <name> | dashboard  [--server <origin>] [--secret-file <path>]
      hypercoop session leave|rotate|dashboard
      hypercoop session revoke <MEMBER_ID>
      hypercoop session plan check|push [--release-claims] [--json]
@@ -58,9 +59,10 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
 
 --qa-passed attests that QA passed for the integrated task commit.";
 
-const SUBCOMMANDS: [&str; 21] = [
+const SUBCOMMANDS: [&str; 22] = [
     "serve",
     "session",
+    "admin",
     "init",
     "validate",
     "status",
@@ -109,6 +111,7 @@ fn main() -> ExitCode {
     match cmd {
         "serve" => run_serve(rest),
         "session" => run_session(rest),
+        "admin" => run_admin(rest),
         "setup" => {
             let Some(options) = parse_setup(rest) else {
                 return usage_error();
@@ -1410,6 +1413,168 @@ fn parse_join_args(mut args: &[OsString]) -> Option<JoinArgs<'_>> {
     Some((server?, name?, owner?, no_browser, file))
 }
 
+/// Asks the human to type `name` and reports whether the line matches it exactly.
+fn confirm_name(input: &mut impl BufRead, output: &mut impl Write, name: &str) -> io::Result<bool> {
+    write!(output, "Type the session name to confirm deletion: ")?;
+    output.flush()?;
+    let mut line = String::new();
+    input.take(256).read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']) == name)
+}
+
+fn human_bytes(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < 4 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{bytes} B"),
+        _ => format!("{value:.1} {}", ["", "KiB", "MiB", "GiB", "TiB"][unit]),
+    }
+}
+
+/// Server text is trusted but still shown without control characters.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+fn print_overview(overview: &hypercoop::session_client::AdminOverview) {
+    println!(
+        "{:<24} {:<32} {:>7} {:>9} {:>4} {:>10} {:>12} STATUS",
+        "NAME", "REPOSITORY", "MEMBERS", "TASKS", "REV", "SIZE", "LAST ACTIVITY"
+    );
+    for s in &overview.sessions {
+        let last = s
+            .last_activity_at
+            .map_or("unknown".to_owned(), |t| format!("unix {t}"));
+        println!(
+            "{:<24} {:<32} {:>7} {:>9} {:>4} {:>10} {:>12} {}",
+            plain(&s.name),
+            plain(&s.repository),
+            s.members,
+            format!("{}/{}", s.tasks_integrated, s.tasks_total),
+            s.plan_revision,
+            human_bytes(s.state_bytes),
+            last,
+            plain(&s.status)
+        );
+    }
+    println!(
+        "{} sessions, database {}",
+        overview.session_count,
+        human_bytes(overview.database_bytes)
+    );
+}
+
+fn run_admin(args: &[OsString]) -> ExitCode {
+    use hypercoop::session_client::{AdminSession, admin_dashboard_url, validate_name};
+    let Some((action, mut rest)) = args.split_first() else {
+        return usage_error();
+    };
+    let Some(action) = action.to_str() else {
+        return usage_error();
+    };
+    let (mut server, mut file, mut json, mut name) = (None, None, false, None);
+    while let Some((arg, tail)) = rest.split_first() {
+        let Some(arg) = arg.to_str() else {
+            return usage_error();
+        };
+        rest = tail;
+        match arg {
+            "--json" if action == "list" && !json => json = true,
+            "--server" | "--secret-file" => {
+                let Some((value, tail)) = rest.split_first() else {
+                    return usage_error();
+                };
+                let slot = if arg == "--server" {
+                    &mut server
+                } else {
+                    &mut file
+                };
+                let Some(value) = value.to_str().filter(|_| slot.is_none()) else {
+                    return usage_error();
+                };
+                *slot = Some(value.to_owned());
+                rest = tail;
+            }
+            _ if action == "delete" && !arg.starts_with('-') && name.is_none() => {
+                name = Some(arg.to_owned());
+            }
+            _ => return usage_error(),
+        }
+    }
+    if !matches!(action, "list" | "delete" | "dashboard") || (action == "delete") != name.is_some()
+    {
+        return usage_error();
+    }
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let server = match server {
+            Some(server) => server,
+            None => SharedSession::credentials(Path::new("."))?
+                .map(|(server, _, _)| server)
+                .ok_or("--server is required when no shared session is linked")?,
+        };
+        let file = match file {
+            Some(file) => PathBuf::from(file),
+            None => hypercoop::session_client::default_secret_path("admin-token")
+                .ok_or("no config directory; use --secret-file")?,
+        };
+        match action {
+            "dashboard" => {
+                open_or_print(&admin_dashboard_url(&server, &file)?);
+            }
+            "list" => {
+                let overview = AdminSession::open(&server, &file)?.overview()?;
+                if json {
+                    println!("{}", serde_json::to_string(&overview)?);
+                } else {
+                    print_overview(&overview);
+                }
+            }
+            _ => {
+                let name = name.unwrap_or_default();
+                validate_name(&name)?;
+                // Fail closed before any request: only a person at a terminal may confirm.
+                let mut tty = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open("/dev/tty")
+                    .map_err(|_| "no terminal available; admin delete needs a person to confirm")?;
+                let session = AdminSession::open(&server, &file)?;
+                let overview = session.overview()?;
+                let row = overview
+                    .sessions
+                    .iter()
+                    .find(|s| s.name == name)
+                    .ok_or("the server has no session with that name")?;
+                writeln!(
+                    tty,
+                    "This permanently deletes session {} ({} members, {}/{} tasks integrated, {}).",
+                    plain(&row.name),
+                    row.members,
+                    row.tasks_integrated,
+                    row.tasks_total,
+                    human_bytes(row.state_bytes)
+                )?;
+                if !confirm_name(&mut io::BufReader::new(tty.try_clone()?), &mut tty, &name)? {
+                    return Err("the typed name did not match; nothing was deleted".into());
+                }
+                session.delete(&name)?;
+                println!("deleted session {name}");
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => shared_error(error),
+    }
+}
+
 fn run_session(args: &[OsString]) -> ExitCode {
     let Some((action, args)) = args.split_first() else {
         return usage_error();
@@ -1762,6 +1927,17 @@ fn read_secret(_: &mut std::fs::File, _: &str) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmation_needs_the_exact_name() {
+        let ask = |typed: &str| {
+            let mut out = Vec::new();
+            confirm_name(&mut typed.as_bytes(), &mut out, "demo-team").unwrap()
+        };
+        assert!(ask("demo-team\n") && ask("demo-team\r\n") && ask("demo-team"));
+        assert!(!ask("") && !ask("demo-team2\n") && !ask(" demo-team\n") && !ask("DEMO-TEAM\n"));
+        assert_eq!(human_bytes(1536), "1.5 KiB");
+    }
 
     fn args(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()
