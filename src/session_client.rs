@@ -1,0 +1,739 @@
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use ureq::http::{HeaderValue, Method, Request, Uri, uri::Authority};
+
+use crate::config::{self, WorkflowMode};
+use crate::contracts::{self, Hashes};
+use crate::session_store::{Credentials, Invitation, Reservation, SessionPlan, SessionView};
+
+const REQUEST_LIMIT: usize = 256 * 1024;
+const RESPONSE_LIMIT: u64 = 1024 * 1024;
+const BINDING_LIMIT: u64 = 4096;
+
+#[derive(Debug)]
+pub struct ClientError {
+    status: Option<u16>,
+    message: String,
+}
+
+impl ClientError {
+    fn local(message: &str) -> Self {
+        Self {
+            status: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        self.status
+    }
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    server: String,
+    name: String,
+    token: String,
+    repository: String,
+    hashes: Hashes,
+}
+
+struct Repository {
+    worktree: PathBuf,
+    common_dir: PathBuf,
+}
+
+pub struct SharedSession {
+    repository: Repository,
+    binding: Binding,
+}
+
+impl SharedSession {
+    pub fn load(root: &Path) -> Result<Option<Self>, ClientError> {
+        let Some(repository) = Repository::find(root)? else {
+            return Ok(None);
+        };
+        let Some(path) = repository.binding_path()? else {
+            return Ok(None);
+        };
+        let Some(binding) = read_binding(&path)? else {
+            return Ok(None);
+        };
+        let plan = repository.plan()?;
+        if plan.repository != binding.repository || plan.hashes != binding.hashes {
+            return Err(ClientError::local(
+                "the repository or contract version differs from the shared session",
+            ));
+        }
+        Ok(Some(Self {
+            repository,
+            binding,
+        }))
+    }
+
+    pub fn create(
+        root: &Path,
+        server: &str,
+        name: &str,
+        owner: &str,
+        admin_token: &str,
+    ) -> Result<Invitation, ClientError> {
+        let (path, mut binding, plan) = prepare(root, server, name)?;
+        validate_secret(admin_token)?;
+        let response = request(
+            &binding.server,
+            Method::POST,
+            "/v1/sessions",
+            Some(admin_token),
+            Some(json!({ "name": name, "owner": owner, "plan": plan })),
+            201,
+        )?;
+        let mut credentials: Credentials = decode(&response)?;
+        let invitation = credentials.invitation.take().ok_or_else(invalid_response)?;
+        validate_secret(&invitation.key).map_err(|_| invalid_response())?;
+        binding.token = credentials.token;
+        save_binding(&path, &binding)?;
+        Ok(invitation)
+    }
+
+    pub fn join(
+        root: &Path,
+        server: &str,
+        name: &str,
+        owner: &str,
+        invitation: &str,
+    ) -> Result<(), ClientError> {
+        let (path, mut binding, _) = prepare(root, server, name)?;
+        validate_secret(invitation)?;
+        let response = request(
+            &binding.server,
+            Method::POST,
+            &binding.route("/join"),
+            None,
+            Some(json!({
+                "invitation": invitation,
+                "owner": owner,
+                "repository": binding.repository,
+                "hashes": binding.hashes
+            })),
+            201,
+        )?;
+        let credentials: Credentials = decode(&response)?;
+        binding.token = credentials.token;
+        save_binding(&path, &binding)
+    }
+
+    pub fn leave(root: &Path) -> Result<bool, ClientError> {
+        let repository = Repository::find(root)?.ok_or_else(no_repo)?;
+        let Some(path) = repository.binding_path()? else {
+            return Ok(false);
+        };
+        match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(storage_error()),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.binding.name
+    }
+
+    pub fn server(&self) -> &str {
+        &self.binding.server
+    }
+
+    pub fn view(&self) -> Result<SessionView, ClientError> {
+        let body = request(
+            &self.binding.server,
+            Method::GET,
+            &self.binding.route(""),
+            Some(&self.binding.token),
+            None,
+            200,
+        )?;
+        let view: SessionView = decode(&body)?;
+        if view.repository != self.binding.repository || view.hashes != self.binding.hashes {
+            return Err(ClientError::local(
+                "the server returned a different repository or contract version",
+            ));
+        }
+        Ok(view)
+    }
+
+    pub fn claim(&self, task_id: &str) -> Result<Reservation, ClientError> {
+        let body = self.post("/claim", json!({ "task_id": task_id }), 200)?;
+        decode(&body)
+    }
+
+    pub fn release(&self, task_id: &str, reservation_id: &str) -> Result<(), ClientError> {
+        self.post(
+            "/release",
+            json!({ "task_id": task_id, "reservation_id": reservation_id }),
+            204,
+        )?;
+        Ok(())
+    }
+
+    pub fn complete(
+        &self,
+        task_id: &str,
+        commit: &str,
+        integration_ref: &str,
+    ) -> Result<(), ClientError> {
+        let commit = self.repository.integrated_commit(commit, integration_ref)?;
+        self.post(
+            "/complete",
+            json!({ "task_id": task_id, "commit": commit }),
+            204,
+        )?;
+        Ok(())
+    }
+
+    pub fn rotate_invitation(&self) -> Result<Invitation, ClientError> {
+        let body = self.post("/rotate-invitation", json!({}), 200)?;
+        let invitation: Invitation = decode(&body)?;
+        validate_secret(&invitation.key).map_err(|_| invalid_response())?;
+        Ok(invitation)
+    }
+
+    pub fn revoke(&self, member_id: &str) -> Result<(), ClientError> {
+        self.post("/revoke", json!({ "member_id": member_id }), 204)?;
+        Ok(())
+    }
+
+    fn post(&self, route: &str, body: Value, status: u16) -> Result<Vec<u8>, ClientError> {
+        request(
+            &self.binding.server,
+            Method::POST,
+            &self.binding.route(route),
+            Some(&self.binding.token),
+            Some(body),
+            status,
+        )
+    }
+}
+
+fn prepare(
+    root: &Path,
+    server: &str,
+    name: &str,
+) -> Result<(PathBuf, Binding, SessionPlan), ClientError> {
+    let server = server_origin(server)?;
+    validate_name(name)?;
+    let repository = Repository::find(root)?.ok_or_else(no_repo)?;
+    let plan = repository.plan()?;
+    let path = repository.binding_path()?.ok_or_else(storage_error)?;
+    if read_binding(&path)?.is_some() {
+        return Err(ClientError::local(
+            "this clone already has a session; leave it before connecting to another",
+        ));
+    }
+    let directory = path.parent().ok_or_else(storage_error)?;
+    create_private_directory(directory)?;
+    let binding = Binding {
+        server,
+        name: name.into(),
+        token: String::new(),
+        repository: plan.repository.clone(),
+        hashes: plan.hashes.clone(),
+    };
+    Ok((path, binding, plan))
+}
+
+impl Binding {
+    fn route(&self, suffix: &str) -> String {
+        format!("/v1/sessions/{}{suffix}", self.name)
+    }
+}
+
+impl Repository {
+    fn find(root: &Path) -> Result<Option<Self>, ClientError> {
+        let output = match git(root, &["rev-parse", "--show-toplevel"]) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result.map_err(|_| no_repo())?,
+        };
+        if !output.status.success()
+            && (output.stderr.starts_with(b"fatal: not a git repository")
+                || output
+                    .stderr
+                    .starts_with(b"fatal: this operation must be run in a work tree"))
+        {
+            return Ok(None);
+        }
+        let worktree = git_path(output)?;
+        let common_dir = git_path(
+            git(
+                &worktree,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+            .map_err(|_| no_repo())?,
+        )?;
+        Ok(Some(Self {
+            worktree,
+            common_dir,
+        }))
+    }
+
+    fn plan(&self) -> Result<SessionPlan, ClientError> {
+        let config = config::load(&self.worktree).map_err(|_| {
+            ClientError::local("could not read the repository workflow configuration")
+        })?;
+        if config.mode != WorkflowMode::Auto {
+            return Err(ClientError::local(
+                "shared sessions require the repository to use auto mode",
+            ));
+        }
+        let inspection = contracts::inspect_project(&self.worktree);
+        let hashes = inspection.hashes.ok_or_else(|| {
+            ClientError::local("the repository must have valid Hypercoop contracts")
+        })?;
+        let remote = git(&self.worktree, &["remote", "get-url", "origin"])
+            .ok()
+            .filter(|output| output.status.success())
+            .ok_or_else(invalid_origin)?;
+        let raw = std::str::from_utf8(&remote.stdout).map_err(|_| invalid_origin())?;
+        Ok(SessionPlan {
+            repository: repository_identity(raw.trim_end_matches(['\r', '\n']))?,
+            hashes,
+            tasks: inspection.tasks.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    fn binding_path(&self) -> Result<Option<PathBuf>, ClientError> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|p| PathBuf::from(p).join(".config"))
+            });
+        let Some(config) = config else {
+            return Ok(None);
+        };
+        if !config.is_absolute() {
+            return Err(storage_error());
+        }
+        let directory = resolved_path(&config.join("hypercoop/sessions"))?;
+        if directory.starts_with(&self.worktree)
+            || self
+                .common_dir
+                .parent()
+                .is_some_and(|parent| directory.starts_with(parent))
+        {
+            return Err(ClientError::local(
+                "session credentials must be stored outside the repository",
+            ));
+        }
+        let key = Sha256::digest(self.common_dir.as_os_str().as_encoded_bytes());
+        let name = key
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Ok(Some(directory.join(format!("{name}.json"))))
+    }
+
+    fn integrated_commit(
+        &self,
+        commit: &str,
+        integration_ref: &str,
+    ) -> Result<String, ClientError> {
+        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ClientError::local("expected a full Git commit hash"));
+        }
+        let commit = commit.to_ascii_lowercase();
+        if !integration_ref.starts_with("refs/heads/")
+            && !integration_ref.starts_with("refs/remotes/")
+        {
+            return Err(ClientError::local(
+                "the integration ref must be a full local or remote-tracking branch ref",
+            ));
+        }
+        let ref_valid = git(&self.worktree, &["check-ref-format", integration_ref])
+            .is_ok_and(|output| output.status.success());
+        if !ref_valid {
+            return Err(ClientError::local("invalid integration branch ref"));
+        }
+        let is_commit = git(&self.worktree, &["cat-file", "-t", &commit])
+            .is_ok_and(|output| output.status.success() && output.stdout == b"commit\n");
+        let integrated = is_commit
+            && git(
+                &self.worktree,
+                &["merge-base", "--is-ancestor", &commit, integration_ref],
+            )
+            .is_ok_and(|output| output.status.success());
+        if !integrated {
+            return Err(ClientError::local(
+                "the commit is not on the designated integration branch",
+            ));
+        }
+        Ok(commit)
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
+    Command::new("git")
+        .current_dir(root)
+        .env("LC_ALL", "C")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .args(args)
+        .output()
+}
+
+fn git_path(output: Output) -> Result<PathBuf, ClientError> {
+    if !output.status.success() {
+        return Err(no_repo());
+    }
+    let raw = output.stdout.strip_suffix(b"\n").ok_or_else(no_repo)?;
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(raw))
+    };
+    #[cfg(not(unix))]
+    let path = Path::new(
+        std::str::from_utf8(raw)
+            .map_err(|_| no_repo())?
+            .trim_end_matches('\r'),
+    );
+    fs::canonicalize(path).map_err(|_| no_repo())
+}
+
+fn repository_identity(raw: &str) -> Result<String, ClientError> {
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#'))
+    {
+        return Err(invalid_origin());
+    }
+    let (host, path) = if raw.contains("://") {
+        let uri: Uri = raw.parse().map_err(|_| invalid_origin())?;
+        let default_port = match uri.scheme_str() {
+            Some("http") => 80,
+            Some("https") => 443,
+            Some("ssh") => 22,
+            Some("git") => 9418,
+            _ => return Err(invalid_origin()),
+        };
+        let authority = uri.authority().ok_or_else(invalid_origin)?;
+        let host = authority.host().to_ascii_lowercase();
+        let host = match authority.port() {
+            Some(port) if port.as_u16() != default_port => format!("{host}:{port}"),
+            _ => host,
+        };
+        (host, uri.path().trim_start_matches('/').to_owned())
+    } else {
+        let (host, path) = raw.split_once(':').ok_or_else(invalid_origin)?;
+        let host = host.rsplit('@').next().ok_or_else(invalid_origin)?;
+        let authority: Authority = host.parse().map_err(|_| invalid_origin())?;
+        (
+            authority.host().to_ascii_lowercase(),
+            path.trim_start_matches('/').to_owned(),
+        )
+    };
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if host.is_empty() || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        return Err(invalid_origin());
+    }
+    Ok(format!("{host}/{path}"))
+}
+
+fn resolved_path(path: &Path) -> Result<PathBuf, ClientError> {
+    match fs::canonicalize(path) {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let name = path.file_name().ok_or_else(storage_error)?;
+            let parent = path.parent().ok_or_else(storage_error)?;
+            Ok(resolved_path(parent)?.join(name))
+        }
+        Err(_) => Err(storage_error()),
+    }
+}
+
+fn create_private_directory(directory: &Path) -> Result<(), ClientError> {
+    let parent = directory.parent().ok_or_else(storage_error)?;
+    fs::create_dir_all(parent).map_err(|_| storage_error())?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err(storage_error()),
+    }
+    check_directory(directory)?;
+    Ok(())
+}
+
+fn check_directory(path: &Path) -> Result<bool, ClientError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(storage_error()),
+    };
+    if !metadata.is_dir() || !private(&metadata) {
+        return Err(ClientError::local(
+            "the session configuration directory must be private",
+        ));
+    }
+    Ok(true)
+}
+
+fn private(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o077 == 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
+fn read_binding(path: &Path) -> Result<Option<Binding>, ClientError> {
+    let directory = path.parent().ok_or_else(storage_error)?;
+    if !check_directory(directory)? {
+        return Ok(None);
+    }
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(storage_error()),
+    };
+    if !metadata.is_file() || !private(&metadata) || metadata.len() > BINDING_LIMIT {
+        return Err(ClientError::local(
+            "the session credential file must be a private regular file",
+        ));
+    }
+    let file = File::open(path).map_err(|_| storage_error())?;
+    let mut bytes = Vec::new();
+    file.take(BINDING_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| storage_error())?;
+    if bytes.len() as u64 > BINDING_LIMIT {
+        return Err(storage_error());
+    }
+    let binding: Binding = serde_json::from_slice(&bytes).map_err(|_| storage_error())?;
+    validate_secret(&binding.token)?;
+    validate_name(&binding.name)?;
+    if server_origin(&binding.server)? != binding.server {
+        return Err(storage_error());
+    }
+    Ok(Some(binding))
+}
+
+fn save_binding(path: &Path, binding: &Binding) -> Result<(), ClientError> {
+    validate_secret(&binding.token).map_err(|_| invalid_response())?;
+    let directory = path.parent().ok_or_else(storage_error)?;
+    if !check_directory(directory)? {
+        return Err(storage_error());
+    }
+    let temporary = tempfile::NamedTempFile::new_in(directory).map_err(|_| storage_error())?;
+    serde_json::to_writer(temporary.as_file(), binding).map_err(|_| storage_error())?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| storage_error())?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|_| storage_error())?;
+    Ok(())
+}
+
+fn request(
+    server: &str,
+    method: Method,
+    route: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+    expected: u16,
+) -> Result<Vec<u8>, ClientError> {
+    let config = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .max_response_header_size(16 * 1024)
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("{server}{route}"))
+        .header("Accept", "application/json");
+    if let Some(token) = token {
+        let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| ClientError::local("invalid session key format"))?;
+        value.set_sensitive(true);
+        request = request.header("Authorization", value);
+    }
+    let mut bytes = Vec::new();
+    if let Some(body) = body {
+        request = request.header("Content-Type", "application/json");
+        bytes = serde_json::to_vec(&body)
+            .map_err(|_| ClientError::local("could not encode the session request"))?;
+        if bytes.len() > REQUEST_LIMIT {
+            return Err(ClientError::local("session request exceeds the size limit"));
+        }
+    }
+    let request = request.body(bytes).map_err(|_| invalid_server())?;
+    let mut response = agent.run(request).map_err(|_| {
+        ClientError::local(
+            "could not reach the shared session server; no local operation was performed",
+        )
+    })?;
+    let status = response.status().as_u16();
+    if status != expected && !(status == 409 && route.ends_with("/claim")) {
+        return Err(http_error(status, None));
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(RESPONSE_LIMIT)
+        .read_to_vec();
+    if status != expected {
+        let details = bytes.ok().and_then(|body| claim_conflict(&body, token));
+        return Err(http_error(status, details));
+    }
+    bytes.map_err(|_| invalid_response())
+}
+
+fn claim_conflict(body: &[u8], token: Option<&str>) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let message = value.get("error")?.as_str()?;
+    let (task, owner) = message
+        .strip_prefix("task ")?
+        .split_once(" is claimed by ")?;
+    if !crate::specs::numbered_id(task, "T")
+        || owner.is_empty()
+        || owner.len() > 64
+        || owner.chars().any(char::is_control)
+        || token.is_some_and(|token| message.contains(token))
+    {
+        return None;
+    }
+    Some(message.into())
+}
+
+fn http_error(status: u16, details: Option<String>) -> ClientError {
+    let message = details.unwrap_or_else(|| {
+        match status {
+            301..=308 => "the session server redirected the request",
+            400 => "the session server rejected the request",
+            401 => "the session credentials were rejected or expired",
+            403 => "the operation requires a different session role",
+            404 => "the session resource was not found",
+            409 => "the request conflicts with the session state, repository or contract version",
+            429 => "the session server is limiting requests; retry later",
+            _ => "the session server returned an unexpected status",
+        }
+        .into()
+    });
+    ClientError {
+        status: Some(status),
+        message,
+    }
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ClientError> {
+    serde_json::from_slice(bytes).map_err(|_| invalid_response())
+}
+
+fn server_origin(raw: &str) -> Result<String, ClientError> {
+    if raw.len() > 512 || raw.contains(['#', '?']) {
+        return Err(invalid_server());
+    }
+    let uri: Uri = raw.parse().map_err(|_| invalid_server())?;
+    let authority = uri.authority().ok_or_else(invalid_server)?;
+    if authority.as_str().contains('@')
+        || authority.host().is_empty()
+        || !matches!(uri.path(), "" | "/")
+    {
+        return Err(invalid_server());
+    }
+    let loopback = authority
+        .host()
+        .trim_matches(['[', ']'])
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback());
+    let scheme = match uri.scheme_str() {
+        Some("https") => "https",
+        Some("http") if loopback => "http",
+        _ => return Err(invalid_server()),
+    };
+    Ok(format!("{scheme}://{authority}"))
+}
+
+fn validate_name(name: &str) -> Result<(), ClientError> {
+    if name.is_empty()
+        || name.len() > 48
+        || name.split('-').any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+    {
+        return Err(ClientError::local(
+            "use a lowercase session name with letters, digits or hyphens",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_secret(secret: &str) -> Result<(), ClientError> {
+    if secret.len() != 64
+        || !secret
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(ClientError::local("invalid session key format"));
+    }
+    Ok(())
+}
+
+fn storage_error() -> ClientError {
+    ClientError::local("could not access the private session configuration")
+}
+
+fn invalid_server() -> ClientError {
+    ClientError::local("expected an HTTPS session server or a loopback HTTP origin")
+}
+
+fn invalid_origin() -> ClientError {
+    ClientError::local("the repository needs an SSH or HTTP(S) remote named origin")
+}
+
+fn no_repo() -> ClientError {
+    ClientError::local("could not resolve a local Git worktree")
+}
+
+fn invalid_response() -> ClientError {
+    ClientError::local("the shared session server returned an invalid or incomplete response")
+}
