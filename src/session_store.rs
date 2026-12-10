@@ -115,6 +115,9 @@ pub struct SessionPlan {
 
 impl SessionPlan {
     fn validate(&self) -> Result<(), StoreError> {
+        if self.tasks.len() > MAX_PLAN_TASKS {
+            return Err(StoreError::Invalid("plan has more than 200 tasks"));
+        }
         if !valid_text(&self.repository, 512) {
             return Err(StoreError::Invalid("invalid repository identity"));
         }
@@ -878,10 +881,6 @@ impl SessionStore {
     }
 }
 
-fn is_task_id(id: &str) -> bool {
-    id.len() == 4 && id.starts_with('T') && id[1..].bytes().all(|b| b.is_ascii_digit())
-}
-
 fn id_list<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
     ids.into_iter().collect::<Vec<_>>().join(", ")
 }
@@ -897,11 +896,12 @@ fn plan_diff(
     if candidate.repository != live.plan.repository {
         return Err(StoreError::Invalid("repository differs from the session"));
     }
-    if candidate.tasks.len() > MAX_PLAN_TASKS {
-        return Err(StoreError::Invalid("plan has more than 200 tasks"));
-    }
     // Only validated IDs may appear in error messages.
-    if candidate.tasks.iter().any(|task| !is_task_id(&task.id)) {
+    if candidate
+        .tasks
+        .iter()
+        .any(|task| !specs::numbered_id(&task.id, "T"))
+    {
         return Err(StoreError::Invalid("invalid task"));
     }
     let mut normalized = candidate.clone();

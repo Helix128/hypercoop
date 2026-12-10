@@ -913,3 +913,60 @@ fn claim_and_revision_race_is_serialized() {
         assert_eq!(store.dashboard(NAME, &host.token).unwrap().plan_revision, 2);
     }
 }
+
+#[test]
+fn create_enforces_the_task_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(&directory.path().join("s.sqlite")).unwrap();
+    let sized = |n: usize| {
+        candidate(|p| {
+            p.tasks = (1..=n)
+                .map(|i| row(&format!("T{i:03}"), "-", "-"))
+                .collect()
+        })
+    };
+    assert!(matches!(
+        store.create("big-team", "Diego", sized(201)),
+        Err(StoreError::Invalid(_))
+    ));
+    store.create("big-team", "Diego", sized(200)).unwrap();
+}
+
+#[test]
+fn plan_operations_reject_foreign_revoked_and_participant_credentials() {
+    let (_dir, _db, store, host) = setup();
+    let member = join(&store, &host, "Camila");
+    let other = store.create("other-team", "Fran", plan()).unwrap();
+    let edit = candidate(|p| p.tasks.push(row("T004", "-", "docs")));
+    // different repository
+    let foreign = candidate(|p| {
+        p.repository = "other/repo".into();
+        p.tasks.push(row("T004", "-", "docs"));
+    });
+    assert!(
+        store
+            .check_plan(NAME, &host.token, &foreign, false)
+            .is_err()
+    );
+    assert!(
+        store
+            .revise_plan(NAME, &host.token, &foreign, false, 1)
+            .is_err()
+    );
+    // participant and another session's host
+    for token in [&member.token, &other.token] {
+        assert!(store.check_plan(NAME, token, &edit, false).is_err());
+        assert!(store.revise_plan(NAME, token, &edit, false, 1).is_err());
+    }
+    // revoked member
+    store.revoke(NAME, &host.token, &member.member_id).unwrap();
+    assert!(matches!(
+        store.check_plan(NAME, &member.token, &edit, false),
+        Err(StoreError::Unauthorized)
+    ));
+    assert!(matches!(
+        store.revise_plan(NAME, &member.token, &edit, false, 1),
+        Err(StoreError::Unauthorized)
+    ));
+    assert_eq!(store.dashboard(NAME, &host.token).unwrap().plan_revision, 1);
+}
