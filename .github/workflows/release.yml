@@ -25,6 +25,7 @@ jobs:
         include:
           - {runner: ubuntu-24.04, name: linux_amd64, ext: tar.gz}
           - {runner: ubuntu-24.04-arm, name: linux_arm64, ext: tar.gz}
+          - {runner: windows-latest, name: windows_amd64, ext: zip}
     steps:
       - name: Validate release tag
         shell: bash
@@ -39,11 +40,18 @@ jobs:
           persist-credentials: false
       - run: cargo test --locked --release
       - run: cargo build --locked --release
-      - name: Package
+      - name: Package (tar.gz)
+        if: matrix.ext == 'tar.gz'
         shell: bash
         run: |
           mkdir dist
           tar -czf "dist/hypercoop_${{ matrix.name }}.tar.gz" -C target/release hypercoop
+      - name: Package (zip)
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Compress-Archive -LiteralPath target/release/hypercoop.exe -DestinationPath "dist/hypercoop_${{ matrix.name }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.name }}
