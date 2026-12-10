@@ -100,6 +100,14 @@ Each client gets its own files. `hypercoop setup` leaves existing Hypercompact c
 - [Agent instructions](AGENTS.md) — Repository rules for coding agents
 - [License](LICENSE) — GNU General Public License v3.0
 
-## Shared sessions
+## Shared sessions and dashboard
 
-Teams can coordinate task reservations across independent clones with a shared server and retain Git integration locally. See [shared sessions](docs/sessions.md) for setup, recovery, and the deployment checklist.
+`hypercoop serve` runs an HTTP server with a live, read-only dashboard. Run it locally to follow your own work in the browser: the task graph and its critical path, what needs you, and what is ready next. Or host it for a team so independent clones share task reservations over HTTPS, while Git integration stays local:
+
+```sh
+hypercoop serve --admin-token-file /path/to/admin-token      # listens on 127.0.0.1:8787
+hypercoop session create --server http://127.0.0.1:8787 --name my-project --owner Me
+hypercoop session dashboard                                  # prints the address and your sign-in
+```
+
+See [shared sessions](docs/sessions.md) for solo and team setup, the dashboard, upgrades, recovery, and the deployment checklist.
