@@ -1,0 +1,658 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::contracts::Hashes;
+use crate::specs::{self, Task, TaskClass};
+
+const INVITATION_TTL: u64 = 24 * 60 * 60;
+
+#[derive(Debug)]
+pub enum StoreError {
+    Invalid(&'static str),
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Conflict(String),
+    Unavailable,
+    Internal,
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) => f.write_str(message),
+            Self::Unauthorized => f.write_str("invalid or expired credentials"),
+            Self::Forbidden => f.write_str("operation is not permitted"),
+            Self::NotFound => f.write_str("unknown task or member"),
+            Self::Conflict(message) => f.write_str(message),
+            Self::Unavailable => f.write_str("session store is busy; retry later"),
+            Self::Internal => f.write_str("session store error"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Self::Unavailable
+            }
+            _ => Self::Internal,
+        }
+    }
+}
+
+impl From<serde_json::Error> for StoreError {
+    fn from(_: serde_json::Error) -> Self {
+        Self::Internal
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTask {
+    pub id: String,
+    pub description: String,
+    pub completed: bool,
+    pub dependencies: Vec<String>,
+    pub acceptance: Vec<String>,
+    pub files: Vec<String>,
+    pub class: TaskClass,
+}
+
+impl From<Task> for SessionTask {
+    fn from(task: Task) -> Self {
+        Self {
+            id: task.id,
+            description: task.description,
+            completed: task.completed,
+            dependencies: task.dependencies,
+            acceptance: task.acceptance,
+            files: task.files,
+            class: task.class,
+        }
+    }
+}
+
+impl From<SessionTask> for Task {
+    fn from(task: SessionTask) -> Self {
+        Self {
+            id: task.id,
+            description: task.description,
+            completed: task.completed,
+            dependencies: task.dependencies,
+            acceptance: task.acceptance,
+            files: task.files,
+            class: task.class,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPlan {
+    pub repository: String,
+    pub hashes: Hashes,
+    pub tasks: Vec<SessionTask>,
+}
+
+impl SessionPlan {
+    fn validate(&self) -> Result<(), StoreError> {
+        if !valid_text(&self.repository, 512) {
+            return Err(StoreError::Invalid("invalid repository identity"));
+        }
+        if [
+            &self.hashes.prd,
+            &self.hashes.architecture,
+            &self.hashes.tasks,
+        ]
+        .into_iter()
+        .any(|hash| !hex_value(hash, 64))
+        {
+            return Err(StoreError::Invalid("invalid contract hashes"));
+        }
+
+        let mut ids = HashSet::new();
+        for task in &self.tasks {
+            if !valid_text(&task.description, 4096) || !ids.insert(task.id.as_str()) {
+                return Err(StoreError::Invalid("invalid or duplicate task"));
+            }
+            let checkbox = if task.completed { 'x' } else { ' ' };
+            let dependencies = join_task_field(&task.dependencies);
+            let acceptance = task.acceptance.join(", ");
+            let files = join_task_field(&task.files);
+            let row = format!(
+                "- [{checkbox}] {}: {} | depends: {dependencies} | accepts: {acceptance} | files: {files} | class: {}",
+                task.id, task.description, task.class
+            );
+            let parsed = specs::parse_task("session.tasks", 1, &row)
+                .map_err(|_| StoreError::Invalid("invalid task"))?;
+            if &SessionTask::from(parsed) != task || task.files.iter().any(|p| !valid_text(p, 4096))
+            {
+                return Err(StoreError::Invalid("invalid task"));
+            }
+        }
+        if self.tasks.iter().any(|task| {
+            task.dependencies
+                .iter()
+                .any(|dep| !ids.contains(dep.as_str()))
+        }) {
+            return Err(StoreError::Invalid("unknown task dependency"));
+        }
+        let tasks: Vec<Task> = self.tasks.iter().cloned().map(Task::from).collect();
+        specs::compute_waves(&tasks)
+            .map_err(|_| StoreError::Invalid("cyclic task dependencies"))?;
+        if tasks.iter().filter(|task| task.completed).any(|task| {
+            task.dependencies.iter().any(|dependency| {
+                tasks
+                    .iter()
+                    .any(|dep| dep.id == *dependency && !dep.completed)
+            })
+        }) {
+            return Err(StoreError::Invalid(
+                "completed task has incomplete dependencies",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn join_task_field(values: &[String]) -> String {
+    if values.is_empty() {
+        "-".into()
+    } else {
+        values.join(", ")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRole {
+    Host,
+    Participant,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SessionMember {
+    pub id: String,
+    pub owner: String,
+    pub role: SessionRole,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Invitation {
+    pub key: String,
+    pub expires_at: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Credentials {
+    pub member_id: String,
+    pub token: String,
+    pub invitation: Option<Invitation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Reservation {
+    pub id: String,
+    pub task_id: String,
+    pub member_id: String,
+    pub owner: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SessionView {
+    pub repository: String,
+    pub hashes: Hashes,
+    pub member_id: String,
+    pub role: SessionRole,
+    pub members: Vec<SessionMember>,
+    pub ready: Vec<SessionTask>,
+    pub reservations: Vec<Reservation>,
+    pub completed: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct MemberRecord {
+    member: SessionMember,
+    token_hash: [u8; 32],
+}
+
+#[derive(Deserialize, Serialize)]
+struct Session {
+    plan: SessionPlan,
+    invitation_hash: [u8; 32],
+    invitation_expires_at: u64,
+    members: Vec<MemberRecord>,
+    reservations: BTreeMap<String, Reservation>,
+    completed: BTreeMap<String, Option<String>>,
+}
+
+impl Session {
+    fn issue_member(&mut self, owner: &str, role: SessionRole) -> Result<Credentials, StoreError> {
+        let credentials = Credentials {
+            member_id: random_hex::<16>()?,
+            token: random_hex::<32>()?,
+            invitation: None,
+        };
+        self.members.push(MemberRecord {
+            member: SessionMember {
+                id: credentials.member_id.clone(),
+                owner: owner.into(),
+                role,
+            },
+            token_hash: digest(&credentials.token),
+        });
+        Ok(credentials)
+    }
+
+    fn rotate_invitation(&mut self) -> Result<Invitation, StoreError> {
+        let invitation = Invitation {
+            key: random_hex::<32>()?,
+            expires_at: now()? + INVITATION_TTL,
+        };
+        self.invitation_hash = digest(&invitation.key);
+        self.invitation_expires_at = invitation.expires_at;
+        Ok(invitation)
+    }
+
+    fn member(&self, token: &str) -> Result<&SessionMember, StoreError> {
+        if !hex_value(token, 64) {
+            return Err(StoreError::Unauthorized);
+        }
+        let hash = digest(token);
+        self.members
+            .iter()
+            .find(|record| record.token_hash == hash)
+            .map(|record| &record.member)
+            .ok_or(StoreError::Unauthorized)
+    }
+
+    fn tasks(&self) -> Vec<Task> {
+        self.plan
+            .tasks
+            .iter()
+            .cloned()
+            .map(|task| {
+                let mut task = Task::from(task);
+                task.completed = self.completed.contains_key(&task.id);
+                task
+            })
+            .collect()
+    }
+
+    fn active_ids(&self) -> HashSet<&str> {
+        self.reservations.keys().map(String::as_str).collect()
+    }
+
+    fn overlapping_task<'a>(&self, task: &Task, tasks: &'a [Task]) -> Option<&'a Task> {
+        tasks.iter().find(|other| {
+            self.reservations.contains_key(&other.id)
+                && specs::tasks_conflict_for_class(task, other)
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct SessionStore {
+    path: PathBuf,
+}
+
+impl SessionStore {
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        // SQLite derives journal permissions from the database file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(StoreError::Internal),
+            }
+        }
+        let store = Self { path: path.into() };
+        // shortcut: one JSON row per session, normalize if session snapshots outgrow whole-row updates.
+        store.connect()?.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sessions (name TEXT PRIMARY KEY, state TEXT NOT NULL);",
+        )?;
+        Ok(store)
+    }
+
+    fn connect(&self) -> Result<Connection, StoreError> {
+        let connection = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        Ok(connection)
+    }
+
+    /// The HTTP boundary authenticates the server administrator before calling this method.
+    pub fn create(
+        &self,
+        name: &str,
+        owner: &str,
+        plan: SessionPlan,
+    ) -> Result<Credentials, StoreError> {
+        if name.is_empty()
+            || name.len() > 48
+            || name.split('-').any(|part| {
+                part.is_empty()
+                    || !part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            })
+        {
+            return Err(StoreError::Invalid(
+                "use a lowercase name with letters, digits or hyphens",
+            ));
+        }
+        validate_owner(owner)?;
+        plan.validate()?;
+        let completed = plan
+            .tasks
+            .iter()
+            .filter(|task| task.completed)
+            .map(|task| (task.id.clone(), None))
+            .collect();
+        let mut session = Session {
+            plan,
+            invitation_hash: [0; 32],
+            invitation_expires_at: 0,
+            members: Vec::new(),
+            reservations: BTreeMap::new(),
+            completed,
+        };
+        let mut credentials = session.issue_member(owner, SessionRole::Host)?;
+        credentials.invitation = Some(session.rotate_invitation()?);
+        let inserted = self.connect()?.execute(
+            "INSERT INTO sessions (name, state) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING",
+            params![name, serde_json::to_string(&session)?],
+        )?;
+        if inserted == 0 {
+            return Err(StoreError::Conflict(
+                "session name is already in use".into(),
+            ));
+        }
+        Ok(credentials)
+    }
+
+    pub fn join(
+        &self,
+        name: &str,
+        invitation: &str,
+        owner: &str,
+        repository: &str,
+        hashes: &Hashes,
+    ) -> Result<Credentials, StoreError> {
+        validate_owner(owner)?;
+        self.update(name, |session| {
+            if !hex_value(invitation, 64)
+                || digest(invitation) != session.invitation_hash
+                || now()? >= session.invitation_expires_at
+            {
+                return Err(StoreError::Unauthorized);
+            }
+            if repository != session.plan.repository || *hashes != session.plan.hashes {
+                return Err(StoreError::Conflict(
+                    "repository or contract version differs".into(),
+                ));
+            }
+            session.issue_member(owner, SessionRole::Participant)
+        })
+    }
+
+    pub fn view(&self, name: &str, token: &str) -> Result<SessionView, StoreError> {
+        let session = load(&self.connect()?, name)?;
+        let member = session.member(token)?;
+        let tasks = session.tasks();
+        let ready = specs::ready_tasks(&tasks, &session.active_ids())
+            .into_iter()
+            .filter(|task| session.overlapping_task(task, &tasks).is_none())
+            .map(|task| SessionTask::from(task.clone()))
+            .collect();
+        Ok(SessionView {
+            repository: session.plan.repository.clone(),
+            hashes: session.plan.hashes.clone(),
+            member_id: member.id.clone(),
+            role: member.role,
+            members: session
+                .members
+                .into_iter()
+                .map(|record| record.member)
+                .collect(),
+            ready,
+            reservations: session.reservations.into_values().collect(),
+            completed: session.completed,
+        })
+    }
+
+    pub fn claim(&self, name: &str, token: &str, task_id: &str) -> Result<Reservation, StoreError> {
+        self.update(name, |session| {
+            let member = session.member(token)?;
+            if let Some(reservation) = session.reservations.get(task_id) {
+                return if reservation.member_id == member.id {
+                    Ok(reservation.clone())
+                } else {
+                    Err(StoreError::Conflict(format!(
+                        "task {task_id} is claimed by {}",
+                        reservation.owner
+                    )))
+                };
+            }
+            let tasks = session.tasks();
+            let task = find_task(&tasks, task_id)?;
+            if !specs::ready_tasks(&tasks, &session.active_ids()).contains(&task) {
+                return Err(StoreError::Conflict("task is not ready".into()));
+            }
+            if let Some(other) = session.overlapping_task(task, &tasks) {
+                return Err(StoreError::Conflict(format!(
+                    "task overlaps with {}",
+                    other.id
+                )));
+            }
+            let reservation = Reservation {
+                id: random_hex::<16>()?,
+                task_id: task_id.into(),
+                member_id: member.id.clone(),
+                owner: member.owner.clone(),
+            };
+            session
+                .reservations
+                .insert(task_id.into(), reservation.clone());
+            Ok(reservation)
+        })
+    }
+
+    pub fn release(
+        &self,
+        name: &str,
+        token: &str,
+        task_id: &str,
+        reservation_id: &str,
+    ) -> Result<(), StoreError> {
+        self.update(name, |session| {
+            let member = session.member(token)?;
+            let reservation = session
+                .reservations
+                .get(task_id)
+                .ok_or(StoreError::NotFound)?;
+            if member.role != SessionRole::Host && reservation.member_id != member.id {
+                return Err(StoreError::Forbidden);
+            }
+            if reservation.id != reservation_id {
+                return Err(StoreError::Conflict("reservation has changed".into()));
+            }
+            session.reservations.remove(task_id);
+            Ok(())
+        })
+    }
+
+    pub fn complete(
+        &self,
+        name: &str,
+        token: &str,
+        task_id: &str,
+        commit: &str,
+    ) -> Result<(), StoreError> {
+        self.update(name, |session| {
+            require_host(session, token)?;
+            if !hex_value(commit, 40) && !hex_value(commit, 64) {
+                return Err(StoreError::Invalid("expected a full Git commit hash"));
+            }
+            if let Some(existing) = session.completed.get(task_id) {
+                return if existing.as_deref() == Some(commit) {
+                    Ok(())
+                } else {
+                    Err(StoreError::Conflict("task was already completed".into()))
+                };
+            }
+            let tasks = session.tasks();
+            let task = find_task(&tasks, task_id)?;
+            if task
+                .dependencies
+                .iter()
+                .any(|dep| !session.completed.contains_key(dep))
+            {
+                return Err(StoreError::Conflict(
+                    "task has incomplete dependencies".into(),
+                ));
+            }
+            session
+                .completed
+                .insert(task_id.into(), Some(commit.into()));
+            session.reservations.remove(task_id);
+            Ok(())
+        })
+    }
+
+    pub fn rotate_invitation(&self, name: &str, token: &str) -> Result<Invitation, StoreError> {
+        self.update(name, |session| {
+            require_host(session, token)?;
+            session.rotate_invitation()
+        })
+    }
+
+    pub fn revoke(&self, name: &str, token: &str, member_id: &str) -> Result<(), StoreError> {
+        self.update(name, |session| {
+            let host = require_host(session, token)?;
+            if host.id == member_id {
+                return Err(StoreError::Forbidden);
+            }
+            let index = session
+                .members
+                .iter()
+                .position(|record| record.member.id == member_id)
+                .ok_or(StoreError::NotFound)?;
+            session.members.remove(index);
+            session
+                .reservations
+                .retain(|_, reservation| reservation.member_id != member_id);
+            Ok(())
+        })
+    }
+
+    fn update<T>(
+        &self,
+        name: &str,
+        operation: impl FnOnce(&mut Session) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut session = load(&transaction, name)?;
+        let result = operation(&mut session)?;
+        transaction.execute(
+            "UPDATE sessions SET state = ?2 WHERE name = ?1",
+            params![name, serde_json::to_string(&session)?],
+        )?;
+        transaction.commit()?;
+        Ok(result)
+    }
+}
+
+fn load(connection: &Connection, name: &str) -> Result<Session, StoreError> {
+    let state: String = connection
+        .query_row(
+            "SELECT state FROM sessions WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::Unauthorized)?;
+    Ok(serde_json::from_str(&state)?)
+}
+
+fn require_host<'a>(session: &'a Session, token: &str) -> Result<&'a SessionMember, StoreError> {
+    let member = session.member(token)?;
+    if member.role == SessionRole::Host {
+        Ok(member)
+    } else {
+        Err(StoreError::Forbidden)
+    }
+}
+
+fn find_task<'a>(tasks: &'a [Task], id: &str) -> Result<&'a Task, StoreError> {
+    tasks
+        .iter()
+        .find(|task| task.id == id)
+        .ok_or(StoreError::NotFound)
+}
+
+fn validate_owner(owner: &str) -> Result<(), StoreError> {
+    if valid_text(owner, 64) {
+        Ok(())
+    } else {
+        Err(StoreError::Invalid("invalid member name"))
+    }
+}
+
+fn valid_text(value: &str, maximum: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= maximum
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+fn now() -> Result<u64, StoreError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .map_err(|_| StoreError::Internal)
+}
+
+fn hex_value(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn digest(secret: &str) -> [u8; 32] {
+    Sha256::digest(secret.as_bytes()).into()
+}
+
+fn random_hex<const N: usize>() -> Result<String, StoreError> {
+    let mut random = [0_u8; N];
+    getrandom::fill(&mut random).map_err(|_| StoreError::Internal)?;
+    use std::fmt::Write;
+    let mut output = String::with_capacity(N * 2);
+    for byte in random {
+        write!(&mut output, "{byte:02x}").map_err(|_| StoreError::Internal)?;
+    }
+    Ok(output)
+}
