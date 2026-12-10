@@ -113,6 +113,16 @@ pub struct TaskRecord {
     pub updated_at: u64,
     pub qa_reports: Vec<QaReport>,
     pub escalation_reason: Option<String>,
+    /// Working tree snapshot (outside `.hypercoop/`) taken at claim of a research task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_snapshot: Option<BTreeMap<String, TreeEntry>>,
+}
+
+/// One path from `git status` with its status code and content SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TreeEntry {
+    pub status: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -147,6 +157,8 @@ pub struct ClaimOutcome {
     pub attempts: u32,
     pub resumed: bool,
     pub task: TaskSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -524,6 +536,7 @@ pub fn claim_task(
                 updated_at: now,
                 qa_reports: Vec::new(),
                 escalation_reason: None,
+                tree_snapshot: None,
             },
             false,
         ),
@@ -559,6 +572,16 @@ pub fn claim_task(
         record.base_commit = Some(info.base_commit);
     }
 
+    let mut snapshot_note = None;
+    if task.class == TaskClass::Research && record.tree_snapshot.is_none() {
+        record.tree_snapshot = tree_snapshot(root)?;
+        if record.tree_snapshot.is_none() {
+            snapshot_note = Some(
+                "no working tree snapshot recorded (not a git repository or git unavailable)"
+                    .to_owned(),
+            );
+        }
+    }
     save_record(root, &record)?;
 
     Ok(ClaimOutcome {
@@ -569,6 +592,7 @@ pub fn claim_task(
         attempts: record.attempts,
         resumed,
         task: TaskSnapshot::from(task),
+        snapshot_note,
     })
 }
 
@@ -794,6 +818,9 @@ pub fn complete_task_with_gate(
     let mut merged = false;
     let mut merge_commit = None;
     if task.class == TaskClass::Research {
+        if let Some(before) = record_opt.as_ref().and_then(|r| r.tree_snapshot.as_ref()) {
+            verify_tree_unchanged(root, task_id, before)?;
+        }
         if !skip_qa {
             verify_research_artifact(root, task_id)?;
         }
@@ -868,6 +895,7 @@ pub fn complete_task_with_gate(
             updated_at: now,
             qa_reports: Vec::new(),
             escalation_reason: None,
+            tree_snapshot: None,
         },
     };
     save_record(root, &final_record)?;
@@ -1205,6 +1233,121 @@ fn select_ready_batch_adaptive(
         .map(TaskSnapshot::from)
         .collect();
     (ready, deferred)
+}
+
+/// Snapshot of paths reported by `git status` outside `.hypercoop/`.
+/// Returns `Ok(None)` when git is unavailable or `root` is not in a git repo.
+/// Ignored paths and commits are not covered.
+fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, String> {
+    use sha2::{Digest, Sha256};
+    let git = |args: &[&str]| Command::new("git").current_dir(root).args(args).output();
+    let Ok(top) = git(&["rev-parse", "--show-toplevel"]) else {
+        return Ok(None);
+    };
+    if !top.status.success() {
+        return Ok(None);
+    }
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim_end_matches('\n'));
+    let Ok(status) = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]) else {
+        return Ok(None);
+    };
+    if !status.status.success() {
+        return Ok(None);
+    }
+    let own = root
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", root.display()))?
+        .join(".hypercoop");
+    let mut parts = status.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
+    let mut out = BTreeMap::new();
+    while let Some(part) = parts.next() {
+        if part.len() < 4 {
+            return Err("unexpected git status output".into());
+        }
+        let code = String::from_utf8_lossy(&part[..2]).into_owned();
+        let mut paths = vec![(
+            String::from_utf8_lossy(&part[3..]).into_owned(),
+            code.clone(),
+        )];
+        if code.contains('R') || code.contains('C') {
+            // Rename/copy entries are followed by the original path.
+            let orig = parts.next().ok_or("unexpected git status output")?;
+            paths.push((
+                String::from_utf8_lossy(orig).into_owned(),
+                "orig".to_owned(),
+            ));
+        }
+        for (rel, status) in paths {
+            let abs = top.join(&rel);
+            if abs.starts_with(&own) {
+                continue;
+            }
+            let sha256 = match fs::symlink_metadata(&abs) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => "absent".to_owned(),
+                Err(err) => return Err(format!("snapshot: cannot stat {rel}: {err}")),
+                Ok(meta) if is_link(&meta) => {
+                    let target = fs::read_link(&abs)
+                        .map_err(|err| format!("snapshot: cannot read link {rel}: {err}"))?;
+                    hex(&Sha256::digest(target.to_string_lossy().as_bytes()))
+                }
+                Ok(meta) if meta.is_file() => {
+                    let mut file = fs::File::open(&abs)
+                        .map_err(|err| format!("snapshot: cannot read {rel}: {err}"))?;
+                    let mut hasher = Sha256::new();
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        let n = io::Read::read(&mut file, &mut buf)
+                            .map_err(|err| format!("snapshot: cannot read {rel}: {err}"))?;
+                        if n == 0 {
+                            break;
+                        }
+                        hasher.update(&buf[..n]);
+                    }
+                    hex(&hasher.finalize())
+                }
+                Ok(_) => "non-regular".to_owned(),
+            };
+            out.insert(rel, TreeEntry { status, sha256 });
+        }
+    }
+    Ok(Some(out))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn verify_tree_unchanged(
+    root: &Path,
+    task_id: &str,
+    before: &BTreeMap<String, TreeEntry>,
+) -> Result<(), String> {
+    let after = tree_snapshot(root)?.ok_or_else(|| {
+        format!("research task {task_id}: cannot recompute working tree snapshot (git unavailable)")
+    })?;
+    let differing: Vec<&String> = before
+        .keys()
+        .chain(after.keys().filter(|k| !before.contains_key(*k)))
+        .filter(|k| before.get(*k) != after.get(*k))
+        .collect();
+    if differing.is_empty() {
+        return Ok(());
+    }
+    let listed = differing
+        .iter()
+        .take(20)
+        .map(|p| p.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = differing.len().saturating_sub(20);
+    let tail = if more > 0 {
+        format!(" (and {more} more)")
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "research task {task_id} changed the working tree outside .hypercoop/: {listed}{tail}"
+    ))
 }
 
 fn verify_research_artifact(root: &Path, task_id: &str) -> Result<(), String> {
