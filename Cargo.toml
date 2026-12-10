@@ -20,3 +20,6 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "syn
 toml = "1.2.3"
 toml_edit = "0.25.21"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

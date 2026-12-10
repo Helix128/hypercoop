@@ -354,20 +354,9 @@ impl Repository {
     }
 
     fn binding_path(&self) -> Result<Option<PathBuf>, ClientError> {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(|p| PathBuf::from(p).join(".config"))
-            });
-        let Some(config) = config else {
+        let Some(config) = config_root()? else {
             return Ok(None);
         };
-        if !config.is_absolute() {
-            return Err(storage_error());
-        }
         let directory = resolved_path(&config.join("hypercoop/sessions"))?;
         if directory.starts_with(&self.worktree)
             || self
@@ -423,6 +412,26 @@ impl Repository {
         }
         Ok(commit)
     }
+}
+
+fn config_root() -> Result<Option<PathBuf>, ClientError> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|p| PathBuf::from(p).join(".config"))
+        });
+    match config {
+        Some(config) if !config.is_absolute() => Err(storage_error()),
+        config => Ok(config),
+    }
+}
+
+/// `<config>/hypercoop`, the home of the default secret files and the trusted-server list.
+fn hypercoop_dir() -> Result<PathBuf, ClientError> {
+    Ok(config_root()?.ok_or_else(storage_error)?.join("hypercoop"))
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
@@ -509,13 +518,17 @@ fn resolved_path(path: &Path) -> Result<PathBuf, ClientError> {
 
 fn create_private_directory(directory: &Path) -> Result<(), ClientError> {
     let parent = directory.parent().ok_or_else(storage_error)?;
-    fs::create_dir_all(parent).map_err(|_| storage_error())?;
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
+    builder
+        .recursive(true)
+        .create(parent)
+        .map_err(|_| storage_error())?;
+    builder.recursive(false);
     match builder.create(directory) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -532,9 +545,10 @@ fn check_directory(path: &Path) -> Result<bool, ClientError> {
         Err(_) => return Err(storage_error()),
     };
     if !metadata.is_dir() || !private(&metadata) {
-        return Err(ClientError::local(
-            "the session configuration directory must be private",
-        ));
+        return Err(ClientError::local(&format!(
+            "{} must be a directory only you can access (chmod 700)",
+            path.display()
+        )));
     }
     Ok(true)
 }
@@ -607,25 +621,231 @@ struct Ticket {
     ticket: String,
 }
 
-/// Starts the first available browser launcher on `url` and returns whether one started.
-/// `HYPERCOOP_BROWSER`, when set, is the only launcher tried. The URL is one argument, no
-/// shell is involved, and the launcher is never awaited so a hung one cannot block the CLI.
+const SECRET_FILE_LIMIT: u64 = 4096;
+const TRUSTED_LIMIT: u64 = 64 * 1024;
+
+/// Opens `url` with the first launcher that works: `HYPERCOOP_BROWSER` alone when set, else
+/// `wslview`, `explorer.exe` (only under WSL), `xdg-open`, `open`. Each launcher is spawned with
+/// null stdio and watched for up to 3 s: still running or exit 0 is success (exit 1 too for
+/// `explorer.exe`), any other exit moves on. The URL is one argument and no shell is involved.
 pub fn open_browser(url: &str) -> bool {
     let launchers: Vec<std::ffi::OsString> = match std::env::var_os("HYPERCOOP_BROWSER") {
         Some(program) if !program.is_empty() => vec![program],
-        _ => ["xdg-open", "wslview", "explorer.exe", "open"]
-            .map(Into::into)
-            .into(),
+        _ => {
+            let wsl = fs::read_to_string("/proc/version")
+                .is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"));
+            ["wslview", "explorer.exe", "xdg-open", "open"]
+                .into_iter()
+                .filter(|p| wsl || *p != "explorer.exe")
+                .map(Into::into)
+                .collect()
+        }
     };
-    launchers.iter().any(|program| {
-        std::process::Command::new(program)
-            .arg(url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .is_ok()
-    })
+    launchers.iter().any(|program| launch(program, url))
+}
+
+fn launch(program: &std::ffi::OsStr, url: &str) -> bool {
+    use std::process::Stdio;
+    let Ok(mut child) = Command::new(program)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let explorer = Path::new(program)
+        .file_name()
+        .is_some_and(|n| n == "explorer.exe");
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success() || (explorer && status.code() == Some(1)),
+            Ok(None) if std::time::Instant::now() >= deadline => return true,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Opens the dashboard link; when no launcher works writes it to `/dev/tty` if that opens, else
+/// to standard error. Returns whether a browser was opened. Never fails the caller.
+pub fn open_or_print(url: &str) -> bool {
+    if open_browser(url) {
+        return true;
+    }
+    let line = format!("Open the dashboard: {url}\n");
+    let wrote = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/tty")
+        .and_then(|mut tty| io::Write::write_all(&mut tty, line.as_bytes()))
+        .is_ok();
+    if !wrote {
+        eprint!("{line}");
+    }
+    false
+}
+
+/// Default secret file `<config>/hypercoop/<name>`; `None` when no config directory is known.
+pub fn default_secret_path(name: &str) -> Option<PathBuf> {
+    hypercoop_dir().ok().map(|dir| dir.join(name))
+}
+
+/// Reads the secret in `path` for use against `server`. `Ok(None)` means the file does not
+/// exist. Any failed file check, malformed content, or an origin the human has not trusted
+/// is an error; the secret is never returned for an untrusted origin.
+pub fn load_secret_file(server: &str, path: &Path) -> Result<Option<String>, ClientError> {
+    let origin = server_origin(server)?;
+    let Some(text) = read_private_file(path, SECRET_FILE_LIMIT)? else {
+        return Ok(None);
+    };
+    let secret = text.strip_suffix('\n').unwrap_or(&text);
+    let secret = secret.strip_suffix('\r').unwrap_or(secret);
+    validate_secret(secret)?;
+    require_trusted(&origin)?;
+    Ok(Some(secret.to_owned()))
+}
+
+#[cfg(unix)]
+fn read_private_file(path: &Path, limit: u64) -> Result<Option<String>, ClientError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // O_NONBLOCK keeps a FIFO from blocking the open; fstat then rejects it.
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            return Err(ClientError::local(
+                "the file could not be opened (symbolic links are refused)",
+            ));
+        }
+    };
+    let metadata = file.metadata().map_err(|_| storage_error())?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+        || metadata.len() > limit
+    {
+        return Err(ClientError::local(
+            "the file must be a regular file owned by you, readable only by you (mode 600), and small",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| storage_error())?;
+    if bytes.len() as u64 > limit {
+        return Err(storage_error());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| ClientError::local("the file is not valid UTF-8 text"))
+}
+
+#[cfg(not(unix))]
+fn read_private_file(_: &Path, _: u64) -> Result<Option<String>, ClientError> {
+    Err(ClientError::local(
+        "secret files are not supported on this platform",
+    ))
+}
+
+fn loopback_literal(origin: &str) -> bool {
+    let host = origin.split_once("://").map_or("", |(_, rest)| rest);
+    let host = match host.rfind(':') {
+        Some(i) if !host.ends_with(']') => &host[..i],
+        _ => host,
+    };
+    matches!(host, "127.0.0.1" | "[::1]" | "localhost")
+}
+
+fn trusted_servers_path() -> Result<PathBuf, ClientError> {
+    Ok(hypercoop_dir()?.join("trusted-servers"))
+}
+
+/// Returns the raw text and parsed origins of `trusted-servers`; a bad line rejects the file.
+fn read_trusted() -> Result<(String, Vec<String>), ClientError> {
+    let Some(text) = read_private_file(&trusted_servers_path()?, TRUSTED_LIMIT)? else {
+        return Ok((String::new(), Vec::new()));
+    };
+    let mut origins = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with("https://") || server_origin(line).ok().as_deref() != Some(line) {
+            return Err(ClientError::local(
+                "the trusted-servers file has a malformed line; fix or remove it",
+            ));
+        }
+        origins.push(line.to_owned());
+    }
+    Ok((text, origins))
+}
+
+fn require_trusted(origin: &str) -> Result<(), ClientError> {
+    if loopback_literal(origin) {
+        return Ok(());
+    }
+    if origin.starts_with("https://") && read_trusted()?.1.iter().any(|o| o == origin) {
+        return Ok(());
+    }
+    Err(ClientError::local(&format!(
+        "{origin} is not a trusted server for secret files; ask the human to run `hypercoop session trust {origin}`"
+    )))
+}
+
+/// Adds the normalized HTTPS origin to `<config>/hypercoop/trusted-servers` and returns it.
+pub fn trust_server(raw: &str) -> Result<String, ClientError> {
+    let origin = server_origin(raw)?;
+    if !origin.starts_with("https://") {
+        return Err(ClientError::local(
+            "only HTTPS origins can be trusted; loopback origins are always trusted",
+        ));
+    }
+    let directory = hypercoop_dir()?;
+    create_private_directory(&directory)?;
+    let (mut text, origins) = read_trusted()?;
+    if !origins.contains(&origin) {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&origin);
+        text.push('\n');
+        write_private_file(&directory, "trusted-servers", &text)?;
+    }
+    Ok(origin)
+}
+
+/// Writes the invitation to `<config>/hypercoop/last-invitation` through a fresh 0600 temporary
+/// file renamed over the target, so a planted symlink is replaced, not followed.
+pub fn write_invitation(
+    server: &str,
+    name: &str,
+    invitation: &Invitation,
+) -> Result<PathBuf, ClientError> {
+    let directory = hypercoop_dir()?;
+    create_private_directory(&directory)?;
+    let text = format!(
+        "server: {server}\nname: {name}\nkey: {}\nexpires: {}\n",
+        invitation.key, invitation.expires_at
+    );
+    write_private_file(&directory, "last-invitation", &text)
+}
+
+fn write_private_file(directory: &Path, name: &str, text: &str) -> Result<PathBuf, ClientError> {
+    // NamedTempFile creates with O_EXCL and mode 0600.
+    let temporary = tempfile::NamedTempFile::new_in(directory).map_err(|_| storage_error())?;
+    io::Write::write_all(&mut temporary.as_file(), text.as_bytes())
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|_| storage_error())?;
+    let path = directory.join(name);
+    temporary.persist(&path).map_err(|_| storage_error())?;
+    Ok(path)
 }
 
 fn request(
@@ -738,17 +958,22 @@ fn server_origin(raw: &str) -> Result<String, ClientError> {
     {
         return Err(invalid_server());
     }
-    let loopback = authority
-        .host()
-        .trim_matches(['[', ']'])
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback());
+    let host = authority.host().to_ascii_lowercase();
+    let loopback = host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
     let scheme = match uri.scheme_str() {
         Some("https") => "https",
         Some("http") if loopback => "http",
         _ => return Err(invalid_server()),
     };
-    Ok(format!("{scheme}://{authority}"))
+    let port = match (scheme, authority.port_u16()) {
+        (_, None) | ("https", Some(443)) | ("http", Some(80)) => String::new(),
+        (_, Some(port)) => format!(":{port}"),
+    };
+    Ok(format!("{scheme}://{host}{port}"))
 }
 
 fn validate_name(name: &str) -> Result<(), ClientError> {
@@ -815,7 +1040,33 @@ fn invalid_response() -> ClientError {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_client;
+    use super::{loopback_literal, normalize_client, server_origin};
+
+    #[test]
+    fn origins_are_normalized_and_loopback_is_literal() {
+        let ok = |raw: &str| server_origin(raw).unwrap();
+        assert_eq!(ok("HTTPS://Host.Example:443/"), "https://host.example");
+        assert_eq!(ok("https://host.example:8443"), "https://host.example:8443");
+        assert_eq!(ok("http://LOCALHOST:80"), "http://localhost");
+        assert!(server_origin("http://host.example").is_err());
+        assert!(server_origin("https://u@host.example").is_err());
+        assert!(server_origin("https://host.example/path").is_err());
+        for origin in [
+            "http://127.0.0.1:8787",
+            "http://[::1]:1",
+            "https://localhost",
+        ] {
+            assert!(loopback_literal(&ok(origin)), "{origin}");
+        }
+        for origin in [
+            "http://127.0.0.2",
+            "https://localhost.example",
+            "https://host.example",
+        ] {
+            let normalized = server_origin(origin).unwrap_or_else(|_| origin.into());
+            assert!(!loopback_literal(&normalized), "{origin}");
+        }
+    }
 
     #[test]
     fn normalize_client_bounds_names() {

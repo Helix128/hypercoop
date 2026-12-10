@@ -231,3 +231,199 @@ fn shared_child() {
     assert_eq!(mismatch["result"]["isError"], true);
     assert!(!peer.join(".hypercoop/state.json").exists());
 }
+
+#[cfg(unix)]
+mod secret_files {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn private(path: &Path, content: &str) {
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn call_in(cwd: &Path, config: &Path, browser: &Path, name: &str, args: Value) -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .arg("mcp")
+            .current_dir(cwd)
+            .env("XDG_CONFIG_HOME", config)
+            .env("HYPERCOOP_BROWSER", browser)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{}", json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name, "arguments":args}})).unwrap();
+        let output = child.wait_with_output().unwrap();
+        // Logs on stderr must be clean too; callers check the secrets against both.
+        let mut value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        value["stderr"] = json!(String::from_utf8_lossy(&output.stderr));
+        value
+    }
+
+    struct Setup {
+        _dir: tempfile::TempDir,
+        host: std::path::PathBuf,
+        peer: std::path::PathBuf,
+        config: std::path::PathBuf,
+        browser: std::path::PathBuf,
+        log: std::path::PathBuf,
+        origin: String,
+        admin: String,
+    }
+
+    fn setup() -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("host");
+        let peer = dir.path().join("peer");
+        repo(&host);
+        repo(&peer);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let store = SessionStore::open(&dir.path().join("db.sqlite")).unwrap();
+        let admin = "e".repeat(64);
+        let server_admin = admin.clone();
+        thread::spawn(move || session_server::serve(listener, store, &server_admin).unwrap());
+        let log = dir.path().join("browser.log");
+        let browser = dir.path().join("browser.sh");
+        fs::write(
+            &browser,
+            format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&browser, fs::Permissions::from_mode(0o700)).unwrap();
+        Setup {
+            config: dir.path().join("config"),
+            _dir: dir,
+            host,
+            peer,
+            browser,
+            log,
+            origin,
+            admin,
+        }
+    }
+
+    #[test]
+    fn default_files_drive_create_and_join_without_exposing_secrets() {
+        let s = setup();
+        private(
+            &s.config.join("hypercoop/admin-token"),
+            &format!("{}\n", s.admin),
+        );
+        let created = call_in(
+            &s.host,
+            &s.config,
+            &s.browser,
+            "session_create",
+            json!({"server": s.origin, "name": "team", "owner": "Host"}),
+        );
+        let data = &created["result"]["structuredContent"];
+        assert_eq!(data["session"], "team");
+        assert_eq!(data["dashboard_opened"], true);
+        let path = Path::new(data["invitation_file"].as_str().unwrap());
+        assert_eq!(path, s.config.join("hypercoop/last-invitation"));
+        assert_eq!(data.as_object().unwrap().len(), 3);
+        let invitation = fs::read_to_string(path).unwrap();
+        let key = invitation
+            .lines()
+            .find_map(|l| l.strip_prefix("key: "))
+            .unwrap();
+        let ticket = fs::read_to_string(&s.log).unwrap();
+        let ticket = ticket.trim().split("#ticket=").nth(1).unwrap().to_owned();
+        let text = created.to_string();
+        for secret in [key, s.admin.as_str(), ticket.as_str()] {
+            assert!(!text.contains(secret), "leaked in {text}");
+        }
+        // The peer saves the key as its default invitation file and asks the agent to join.
+        private(&s.config.join("hypercoop/invitation"), key);
+        let joined = call_in(
+            &s.peer,
+            &s.config,
+            &s.browser,
+            "session_join",
+            json!({"server": s.origin, "name": "team", "owner": "Peer"}),
+        );
+        let data = &joined["result"]["structuredContent"];
+        assert_eq!(data["session"], "team");
+        assert!(data.get("invitation_file").is_none());
+        assert!(!joined.to_string().contains(key));
+        assert_eq!(
+            fs::read_dir(s.config.join("hypercoop/sessions"))
+                .unwrap()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn failed_checks_return_tool_errors_never_the_argv_fallback() {
+        let s = setup();
+        let secret = "f".repeat(64);
+        let default = s.config.join("hypercoop/admin-token");
+        let args = |extra: Value| {
+            let mut a = json!({"server": s.origin, "name": "team", "owner": "Host"});
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            a
+        };
+        let run = |extra: Value| {
+            let r = call_in(
+                &s.host,
+                &s.config,
+                &s.browser,
+                "session_create",
+                args(extra),
+            );
+            assert_eq!(r["result"]["isError"], true, "{r}");
+            assert!(!r.to_string().contains("argv"));
+            assert!(!r.to_string().contains(&secret));
+            r.to_string()
+        };
+        // Default file with loose mode.
+        private(&default, &secret);
+        fs::set_permissions(&default, fs::Permissions::from_mode(0o644)).unwrap();
+        run(json!({}));
+        // Default file with bad content.
+        private(&default, "not-a-key");
+        run(json!({}));
+        // Default file is a symlink.
+        fs::remove_file(&default).unwrap();
+        let real = s.config.join("real");
+        private(&real, &secret);
+        symlink(&real, &default).unwrap();
+        run(json!({}));
+        fs::remove_file(&default).unwrap();
+        // Explicit files: missing, relative traversal to nothing, oversize.
+        run(json!({"secret_file": s.config.join("nope").to_str().unwrap()}));
+        let big = s.config.join("big");
+        private(&big, &format!("{secret}{}", "\n".repeat(5000)));
+        run(json!({"secret_file": big.to_str().unwrap()}));
+        // Untrusted origin: valid file, https host not in the allowlist.
+        private(&real, &secret);
+        let r = call_in(
+            &s.host,
+            &s.config,
+            &s.browser,
+            "session_create",
+            json!({"server": "https://sessions.example", "name": "team", "owner": "Host", "secret_file": real.to_str().unwrap()}),
+        );
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r.to_string().contains("session trust"));
+        assert!(!r.to_string().contains("argv") && !r.to_string().contains(&secret));
+        // secret_file must be a string.
+        let r = call_in(
+            &s.host,
+            &s.config,
+            &s.browser,
+            "session_create",
+            args(json!({"secret_file": 7})),
+        );
+        assert_eq!(r["error"]["code"], -32602);
+        assert!(!s.config.join("hypercoop/sessions").exists());
+    }
+}

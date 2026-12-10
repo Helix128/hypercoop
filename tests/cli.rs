@@ -705,14 +705,17 @@ struct McpClient {
     child: std::process::Child,
     input: Option<std::process::ChildStdin>,
     output: std::io::BufReader<std::process::ChildStdout>,
+    _config: tempfile::TempDir,
 }
 
 impl McpClient {
     fn start(root: &Path) -> Self {
         use std::process::Stdio;
+        let config = tempfile::tempdir().unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
             .current_dir(root)
             .arg("mcp")
+            .env("XDG_CONFIG_HOME", config.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -722,6 +725,7 @@ impl McpClient {
             input: child.stdin.take(),
             output: std::io::BufReader::new(child.stdout.take().unwrap()),
             child,
+            _config: config,
         }
     }
 
@@ -853,14 +857,23 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
     for name in ["session_create", "session_join"] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        assert_eq!(
+            tool["inputSchema"]["properties"]["secret_file"]["type"],
+            "string"
+        );
         assert_eq!(tool["outputSchema"]["type"], "object");
+        let choices = tool["outputSchema"]["oneOf"].as_array().unwrap();
+        assert_eq!(choices.len(), 2);
         assert!(
-            tool["outputSchema"]["required"]
+            choices[0]["required"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("argv"))
         );
+        let result = choices[1]["required"].as_array().unwrap();
+        assert!(result.contains(&json!("session")) && result.contains(&json!("dashboard_opened")));
+        assert!(!choices[1]["properties"].to_string().contains("key"));
     }
     client.send("{broken");
     let invalid = client.response();

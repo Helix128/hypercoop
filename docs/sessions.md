@@ -7,14 +7,30 @@
 
 Shared sessions coordinate task state, not source files or remote execution. Each participant needs a separate clone of the same repository, matching validated contracts and an `origin` remote identifying that repository. The session snapshots the plan; create a new session if the plan changes. Existing local mode continues when no session is linked.
 
-## Do it from your agent chat
+## Ask your agent
 
-Serving, creating or joining a session, and the task loop can all be driven from your agent chat, so you only touch a terminal for the secret prompts:
+The easiest way to create or join a session is to ask your agent: "create a shared session called my-project on https://<your-server>" or "join the session my-project". The agent calls the `session_create` or `session_join` MCP tool, which does the work itself and tells you only the session name, whether the dashboard opened, and, for create, the path of the file that holds the invitation. No secret passes through the chat.
+
+That works once you have done a one-time setup, which keeps secrets in files only you can read:
+
+1. **Create:** save the admin token in `<config>/hypercoop/admin-token`, where `<config>` is `$XDG_CONFIG_HOME` or `~/.config`. Make the directory and file private: `mkdir -p -m 700 ~/.config/hypercoop`, then `umask 077` and write the token there (mode 600). Run `hypercoop session trust <your-server>` once so Hypercoop is allowed to send the token to that server.
+2. **Join:** save the invitation key you received in `<config>/hypercoop/invitation` (mode 600) and, if the server is not on your machine, run `hypercoop session trust <your-server>` once.
+
+Loopback servers (`127.0.0.1`, `[::1]`, `localhost`) are always trusted. Any other server must use HTTPS and be listed in `<config>/hypercoop/trusted-servers`, one origin per line. Blank lines and `#` comments are allowed; one malformed line makes Hypercoop ignore the whole file and refuse. Instead of the default file you can also tell the agent a path: both tools accept a `secret_file` argument, and the CLI accepts `--secret-file <path>`.
+
+Hypercoop refuses a secret file, or a `trusted-servers` file, that is a symbolic link, is not a regular file, is not owned by you, is readable by anyone else, is larger than 4096 bytes (64 KiB for `trusted-servers`), or does not contain only the secret. On these failures the tool returns an error that names the problem, never the content; it does not fall back to asking for the secret in chat. It falls back to returning the terminal command only when no secret file exists at all. Secret files are not supported on Windows.
+
+The invitation created by the tool is written to `<config>/hypercoop/last-invitation` (mode 600) and only the path is shown. Open the file yourself and share its contents privately; invitations expire. After the action succeeds, the browser opens on your dashboard already signed in.
+
+Be clear about what this protects. The trusted-servers list stops a tool call or a prompt injection that reaches the agent through MCP from making Hypercoop send your token to a server of its choosing. It does not stop an agent that can write files: an agent with file-write access can edit `trusted-servers`, or read your secret files directly. Only give file-write access to an agent you trust with those secrets.
+
+Serving and the task loop can be driven the same way:
 
 - **Serve.** Ask the agent to start the server. It can create the admin token file without printing it (`umask 077; openssl rand -hex 32 > <file>`), run `hypercoop serve` in the background, and check `/api/health`.
-- **Create or join.** Ask the agent to create or join a session. It calls the `session_create` or `session_join` MCP tool, which returns the exact command and never handles a secret. Run that command in a terminal, then type the admin token or invitation key at the hidden prompt. The prompt and the invitation key use the terminal device directly rather than standard output, so they never enter the conversation. The command needs a real terminal; a shell without one, including an agent's background shell, fails with "No such device or address".
 - **Work.** Once the clone is linked, ask the agent to claim, release, and list ready tasks; the `get_ready_tasks`, `claim_task`, and `release_task` MCP tools use the session.
 - **Dashboard.** `hypercoop session dashboard` prints your credential to standard output, so run it yourself in a terminal rather than through the agent.
+
+Without a secret file, the tools return the exact `hypercoop session create|join` command. Run it in a terminal and type the secret at the hidden prompt. The prompt uses the terminal device directly, so the secret never enters the conversation. With no terminal and no `--secret-file`, the command fails.
 
 The sections below show the underlying commands.
 
@@ -37,13 +53,13 @@ hypercoop session create --server http://127.0.0.1:8787 --name my-project --owne
 hypercoop session dashboard
 ```
 
-Enter the admin token at the hidden prompt. After a successful `create` or `join`, the CLI opens your browser on the dashboard already signed in, using a single-use ticket that expires after 60 seconds. The ticket travels in the URL fragment, so the server never receives it in a request, and the page removes it from the address bar immediately. Your credential never appears in that URL or in the command's output. If no browser can be opened, the link is written to the terminal only. Pass `--no-browser` to skip this step. To sign in manually, `session dashboard` prints the dashboard address, the session name, and your credential. Open the address, `http://127.0.0.1:8787/`, and sign in with the session name and credential. From then on, `ready`, `claim`, `release`, and the MCP tools in this clone go through the session, and the dashboard updates as you work. You can ignore the invitation key unless you later invite someone.
+Enter the admin token at the hidden prompt, or pass `--secret-file <path>` to read it from a private file. After a successful `create` or `join`, the CLI opens your browser on the dashboard already signed in, using a single-use ticket that expires after 60 seconds. The ticket travels in the URL fragment, so the server never receives it in a request, and the page removes it from the address bar immediately. Your credential never appears in that URL or in the command's output. The CLI tries `wslview`, `explorer.exe` (under WSL only), `xdg-open`, and `open` in turn (or only the program named in `HYPERCOOP_BROWSER`), waiting up to 3 seconds for each and moving on when one fails. If none works, the link is written to your terminal when there is one and to standard error otherwise, and the command still succeeds. Pass `--no-browser` to skip this step. To sign in manually, `session dashboard` prints the dashboard address, the session name, and your credential. Open the address, `http://127.0.0.1:8787/`, and sign in with the session name and credential. From then on, `ready`, `claim`, `release`, and the MCP tools in this clone go through the session, and the dashboard updates as you work. You can ignore the invitation key unless you later invite someone.
 
 ## Collaborate with a team
 
 To share a session, the server must be reachable by everyone over HTTPS. Plain HTTP is accepted only from loopback clients. The recommended setup is a Cloudflare Tunnel whose origin is `http://127.0.0.1:8787` on the server itself; see the [systemd service example](#systemd-service-example). Restrict local access to the origin: it trusts the tunnel and does not authenticate the proxy separately. Configure the tunnel hostname to route to that origin and test `/api/health` through HTTPS. Never expose the origin directly to the network.
 
-From the host's clone, run the following in a terminal. Enter the admin token at the hidden prompt, then share the displayed server, name and invitation key privately with participants; invitations expire.
+From the host's clone, run the following in a terminal. Enter the admin token at the hidden prompt (or use `--secret-file`; run `hypercoop session trust https://<your-server>` first). Share the server, name and invitation key privately with participants; invitations expire. In a terminal the invitation is printed there; without one it is saved to `<config>/hypercoop/last-invitation` and only the path is printed.
 
 ```sh
 hypercoop session create --server https://<your-server> --name <session-name> --owner Host
@@ -60,7 +76,7 @@ hypercoop release T001
 
 After `join`, the browser opens on your dashboard signed in, as described above; add `--no-browser` to `create` or `join` to prevent it. An expired or reused ticket fails like a wrong credential, and you can still sign in with the credential from `session dashboard`.
 
-`ready`, `claim`, and `release` now use shared state. MCP tools use the same linked session; MCP create and join return a terminal command so secrets stay outside agent conversations. Credentials are stored in private user configuration outside the repo. `hypercoop session leave` removes the local link; it does not release a server reservation. Release first or ask the host to recover it.
+`ready`, `claim`, and `release` now use shared state. MCP tools use the same linked session; MCP create and join read private secret files, or else return a terminal command, so secrets stay outside agent conversations. Credentials are stored in private user configuration outside the repo. `hypercoop session leave` removes the local link; it does not release a server reservation. Release first or ask the host to recover it.
 
 The host can run `hypercoop session rotate` to invalidate the previous invitation and display a new one privately. To revoke a member, run `hypercoop session revoke MEMBER_ID`; this invalidates the member credential and releases their reservations. A participant can obtain their member ID via `hypercoop ready --json` and provide it to the host. Revocation and invitation rotation are distinct operations.
 
