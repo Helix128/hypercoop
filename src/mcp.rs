@@ -183,10 +183,14 @@ fn elicit_trust(context: &mut Context, origin: &str) -> bool {
     }
     let end = Instant::now() + context.deadline;
     loop {
-        let line = match context
-            .input
-            .recv_timeout(end.saturating_duration_since(Instant::now()))
-        {
+        let left = end.saturating_duration_since(Instant::now());
+        // A zero timeout still drains queued lines, so a flood cannot outlast the deadline.
+        let received = if left.is_zero() {
+            Err(RecvTimeoutError::Timeout)
+        } else {
+            context.input.recv_timeout(left)
+        };
+        let line = match received {
             Ok(Ok(line)) => line,
             Err(RecvTimeoutError::Timeout) => {
                 let _ = context.send(
