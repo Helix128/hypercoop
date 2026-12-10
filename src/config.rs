@@ -1,10 +1,13 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, Metadata},
     io::{self, Write},
     path::Path,
 };
 
 use serde::{Deserialize, Serialize};
+
+use crate::blueprints;
 
 pub const CONFIG_PATH: &str = ".hypercoop/config.toml";
 
@@ -80,6 +83,61 @@ const fn default_research_max_parallel() -> usize {
     12
 }
 
+/// Reasoning effort accepted by the native Claude and Codex profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+/// Optional model and effort for one role on one client. Shape is validated, not availability.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleSetting {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+}
+
+/// Per-client settings for one role (`[roles.<id>.claude]`, `[roles.<id>.codex]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleClients {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude: Option<RoleSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<RoleSetting>,
+}
+
+impl Config {
+    /// Configured setting for a role on `client` ("claude" or "codex"); `None` when unset.
+    pub fn role_setting(&self, role: &str, client: &str) -> Option<&RoleSetting> {
+        let clients = self.roles.get(role)?;
+        match client {
+            "claude" => clients.claude.as_ref(),
+            "codex" => clients.codex.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -98,6 +156,8 @@ pub struct Config {
     pub client_concurrency_limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integration_test_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, RoleClients>,
 }
 
 impl Default for Config {
@@ -113,6 +173,7 @@ impl Default for Config {
             dispatch_priority: DispatchPriority::Balanced,
             client_concurrency_limit: None,
             integration_test_cmd: None,
+            roles: BTreeMap::new(),
         }
     }
 }
@@ -229,6 +290,47 @@ fn validate_config(config: &Config) -> Result<(), String> {
         ));
     }
     validate_worktree_dir(&config.worktree_dir)?;
+    validate_roles(&config.roles)
+}
+
+fn agent_ids() -> Vec<String> {
+    blueprints::EMBEDDED
+        .iter()
+        .filter_map(|(path, source)| blueprints::parse(path, source).ok())
+        .filter_map(|bp| match bp.metadata {
+            blueprints::Metadata::Agent { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn validate_roles(roles: &BTreeMap<String, RoleClients>) -> Result<(), String> {
+    if roles.is_empty() {
+        return Ok(());
+    }
+    let known = agent_ids();
+    for (id, clients) in roles {
+        if !known.contains(id) {
+            return Err(format!(
+                "{CONFIG_PATH}: roles.{id}: unknown role; expected one of {}",
+                known.join(", ")
+            ));
+        }
+        for (client, setting) in [("claude", &clients.claude), ("codex", &clients.codex)] {
+            let Some(model) = setting.as_ref().and_then(|s| s.model.as_deref()) else {
+                continue;
+            };
+            let valid = (1..=64).contains(&model.len())
+                && model
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+            if !valid {
+                return Err(format!(
+                    "{CONFIG_PATH}: roles.{id}.{client}.model must be 1-64 characters of ASCII letters, digits, '.', '-' or '_'"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -348,6 +450,7 @@ mod tests {
             dispatch_priority: DispatchPriority::Time,
             client_concurrency_limit: Some(8),
             integration_test_cmd: Some("cargo test".to_owned()),
+            roles: BTreeMap::new(),
         };
         save(dir.path(), &custom).unwrap();
         assert_eq!(load(dir.path()).unwrap(), custom);
@@ -409,5 +512,80 @@ mod tests {
         symlink(&real_dir, dir_parent.path().join(".hypercoop")).unwrap();
         assert!(save(dir_parent.path(), &Config::default()).is_err());
         assert!(load(dir_parent.path()).is_err());
+    }
+
+    fn load_str(source: &str) -> Result<Config, String> {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".hypercoop")).unwrap();
+        fs::write(
+            dir.path().join(CONFIG_PATH),
+            format!("{}{source}", render_default(WorkflowMode::Auto)),
+        )
+        .unwrap();
+        load(dir.path())
+    }
+
+    #[test]
+    fn roles_load_roundtrip_and_stay_out_of_defaults() {
+        assert!(!render_default(WorkflowMode::Auto).contains("[roles"));
+        let config = load_str(
+            "[roles.architect.claude]\nmodel = \"opus\"\neffort = \"medium\"\n[roles.researcher.codex]\neffort = \"low\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .role_setting("architect", "claude")
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("opus")
+        );
+        assert_eq!(
+            config.role_setting("researcher", "codex").unwrap().effort,
+            Some(Effort::Low)
+        );
+        assert!(config.role_setting("worker", "claude").is_none());
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &config).unwrap();
+        assert_eq!(load(dir.path()).unwrap(), config);
+    }
+
+    #[test]
+    fn roles_reject_unknown_roles_clients_fields_and_values() {
+        let cases = [
+            ("[roles.designer.claude]\nmodel = \"opus\"\n", "designer"),
+            ("[roles.worker.agy]\nmodel = \"x\"\n", "agy"),
+            ("[roles.worker.claude]\ntemperature = 1\n", "temperature"),
+            ("[roles.worker.claude]\neffort = \"ultra\"\n", "ultra"),
+            ("[roles.worker.claude]\neffort = \"High\"\n", "High"),
+            (
+                "[roles.worker.claude]\nmodel = \"\"\n",
+                "roles.worker.claude.model",
+            ),
+            (
+                "[roles.worker.codex]\nmodel = \"has space\"\n",
+                "roles.worker.codex.model",
+            ),
+            (
+                "[roles.worker.codex]\nmodel = \"a/b\"\n",
+                "roles.worker.codex.model",
+            ),
+            (
+                "[roles.worker.codex]\nmodel = \"café\"\n",
+                "roles.worker.codex.model",
+            ),
+        ];
+        for (source, key) in cases {
+            let err = load_str(source).unwrap_err();
+            assert!(err.contains(key), "{source}: {err}");
+        }
+        let long = format!("[roles.worker.codex]\nmodel = \"{}\"\n", "a".repeat(65));
+        assert!(load_str(&long).unwrap_err().contains("model"));
+        let max = format!("[roles.worker.codex]\nmodel = \"{}\"\n", "a".repeat(64));
+        load_str(&max).unwrap();
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            load_str(&format!("[roles.worker.codex]\neffort = \"{effort}\"\n")).unwrap();
+        }
+        load_str("[roles.worker.codex]\nmodel = \"gpt-6.2-sol_1\"\n").unwrap();
     }
 }

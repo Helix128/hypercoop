@@ -91,6 +91,49 @@ Each client gets its own files. `hypercoop setup` leaves existing Hypercompact c
 | Claude Code | `CLAUDE.md`, `.claude/rules/workflow.md`, `.claude/skills/discovery/SKILL.md`, `.claude/agents/*.md`, `.mcp.json`, `.claude/settings.json` | Preserves `mcpServers.hypercompact-skills` and `hooks` (`PreToolUse`, `PostToolUse`, `SessionStart`) |
 | Antigravity (`agy`) | `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/discovery/SKILL.md`, `.agents/agents/*/agent.md`, `~/.gemini/config/mcp_config.json` (`--global`) | Coexists with `.agents/plugins/hypercompact/` and `~/.gemini/config/plugins/hypercompact/` |
 
+### Model and effort per role
+
+By default every role keeps the model and effort of its shipped profile. A project can set them per role and per client in `.hypercoop/config.toml`. Claude and Codex are configured independently, and Antigravity keeps its Orchestrator. This example is only an illustration, not a default or a rule: architect and qa-auditor on the strongest tier at medium effort, product-analyst and worker on a mid tier at medium, researcher on the cheapest tier at low.
+
+```toml
+[roles.architect.claude]
+model = "opus"
+effort = "medium"
+[roles.architect.codex]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[roles.qa-auditor.claude]
+model = "opus"
+effort = "medium"
+[roles.qa-auditor.codex]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[roles.product-analyst.claude]
+model = "sonnet"
+effort = "medium"
+[roles.product-analyst.codex]
+model = "gpt-6.1-terra"
+effort = "medium"
+
+[roles.worker.claude]
+model = "sonnet"
+effort = "medium"
+[roles.worker.codex]
+model = "gpt-6.1-terra"
+effort = "medium"
+
+[roles.researcher.claude]
+model = "haiku"
+effort = "low"
+[roles.researcher.codex]
+model = "gpt-6-luna"
+effort = "low"
+```
+
+Both keys are optional. `model` is 1 to 64 ASCII letters, digits, `.`, `-` or `_`; `effort` is `low`, `medium`, `high`, `xhigh` or `max`. Role ids are the shipped agents (`architect`, `worker`, `qa-auditor`, `researcher`, `product-analyst`); unknown roles, clients, fields or values are rejected, and `init` and `status` then fail without changing any file. Model availability depends on the client and your plan: Hypercoop validates only the shape, not that the client can run the model. `hypercoop init` writes the values into the Claude profile (`model`, `effort`) and the Codex profile (`model`, `model_reasoning_effort`), and `hypercoop status` reports `modified` when the files drift from the config. `init --global` ignores project config. `dispatch_plan` shows the configured values as `configured_role_selection`; they are what the config says, not verified against the client.
+
 <h2 id="documentation"><img alt="Documentation" src="docs/assets/headings/h2-documentation.svg" height="44"></h2>
 
 - [Architecture](ARCHITECTURE.md) — Rust crate boundaries, state directory, security invariants, and Layer 0 integration

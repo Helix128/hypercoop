@@ -190,7 +190,8 @@ pub(crate) fn target_status_in(root: &Path, target: Target) -> Result<&'static s
     let mut present = 0;
     let mut missing = 0;
     let mut modified = false;
-    for (path, expected) in emitters::render(target)? {
+    let cfg = config::load(root)?;
+    for (path, expected) in emitters::render(target, &cfg)? {
         if expected.protected {
             continue;
         }
