@@ -10,7 +10,7 @@ mod update;
 
 use std::{
     ffi::OsString,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
     process::ExitCode,
 };
@@ -20,6 +20,7 @@ use hypercoop::{
     ab_eval::{self, AbEvalRequest},
     config::{self, DispatchPriority, WorkflowMode},
     dispatch::{self, ClientKind, DispatchOptions},
+    session_client::SharedSession,
     state::{self, QaResult},
     usage::{self, UsageEntry},
 };
@@ -42,12 +43,19 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop usage [--task <TASK_ID>] [--json]
      hypercoop complete <TASK_ID> [--no-merge] [--skip-qa] [--test-cmd <CMD>] [--json]
      hypercoop release <TASK_ID> [--force] [--json]
+     hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <path>
+     hypercoop session create|join --server <origin> --name <name> --owner <owner>
+     hypercoop session leave|rotate
+     hypercoop session revoke <MEMBER_ID>
+     hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref>
      hypercoop mcp
      hypercoop setup [--target <codex|claude|agy|all>] [--local|--global] [--optimize] [--dry-run] [--force]
      hypercoop doctor [--target <codex|claude|agy|all>]
      hypercoop update [--version <TAG>]";
 
-const SUBCOMMANDS: [&str; 19] = [
+const SUBCOMMANDS: [&str; 21] = [
+    "serve",
+    "session",
     "init",
     "validate",
     "status",
@@ -94,6 +102,8 @@ fn main() -> ExitCode {
     };
 
     match cmd {
+        "serve" => run_serve(rest),
+        "session" => run_session(rest),
         "setup" => {
             let Some(options) = parse_setup(rest) else {
                 return usage_error();
@@ -473,6 +483,11 @@ fn run_ready(mut args: &[OsString]) -> ExitCode {
         }
     }
 
+    match SharedSession::load(Path::new(".")) {
+        Ok(Some(session)) => return shared_ready(&session, max_override, json),
+        Ok(None) => {}
+        Err(error) => return shared_error(error),
+    }
     match state::ready_overview(Path::new("."), max_override) {
         Ok(overview) => {
             if json {
@@ -571,6 +586,33 @@ fn run_claim(mut args: &[OsString]) -> ExitCode {
         return usage_error();
     };
 
+    match SharedSession::load(Path::new(".")) {
+        Ok(Some(session)) => {
+            if owner.is_some() || no_worktree || allow_overlap {
+                eprintln!("local claim options are unavailable in a shared session");
+                return ExitCode::from(2);
+            }
+            return match session.claim(&task_id) {
+                Ok(reservation) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"backend":"shared", "reservation":reservation})
+                        );
+                    } else {
+                        println!(
+                            "shared: claimed {} by {} (reservation {})",
+                            reservation.task_id, reservation.owner, reservation.id
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => shared_error(error),
+            };
+        }
+        Ok(None) => {}
+        Err(error) => return shared_error(error),
+    }
     match state::claim_task(
         Path::new("."),
         &task_id,
@@ -1046,6 +1088,14 @@ fn run_complete(mut args: &[OsString]) -> ExitCode {
         return usage_error();
     };
 
+    match SharedSession::load(Path::new(".")) {
+        Ok(Some(_)) => {
+            eprintln!("use session complete with a verified commit in a shared session");
+            return ExitCode::from(2);
+        }
+        Ok(None) => {}
+        Err(error) => return shared_error(error),
+    }
     match state::complete_task_with_gate(
         Path::new("."),
         &task_id,
@@ -1108,6 +1158,38 @@ fn run_release(mut args: &[OsString]) -> ExitCode {
         return usage_error();
     };
 
+    match SharedSession::load(Path::new(".")) {
+        Ok(Some(session)) => {
+            if force {
+                eprintln!("--force is unavailable in a shared session");
+                return ExitCode::from(2);
+            }
+            let view = match session.view() {
+                Ok(view) => view,
+                Err(error) => return shared_error(error),
+            };
+            let Some(reservation) = view.reservations.iter().find(|r| r.task_id == task_id) else {
+                eprintln!("no active shared reservation for {task_id}");
+                return ExitCode::FAILURE;
+            };
+            return match session.release(&task_id, &reservation.id) {
+                Ok(()) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"backend":"shared", "task_id":task_id, "released":true})
+                        );
+                    } else {
+                        println!("shared: released {task_id}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => shared_error(error),
+            };
+        }
+        Ok(None) => {}
+        Err(error) => return shared_error(error),
+    }
     match state::release_task(Path::new("."), &task_id, force) {
         Ok(outcome) => {
             if json {
@@ -1212,4 +1294,279 @@ fn parse_setup(mut args: &[OsString]) -> Option<setup::Options> {
         force,
         optimize,
     })
+}
+
+fn shared_error(error: impl std::fmt::Display) -> ExitCode {
+    eprintln!("{error}");
+    ExitCode::FAILURE
+}
+
+fn shared_ready(session: &SharedSession, max: Option<usize>, json: bool) -> ExitCode {
+    match session.view() {
+        Ok(mut view) => {
+            if let Some(max) = max {
+                view.ready.truncate(max);
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"backend":"shared", "session":view})
+                );
+            } else {
+                println!("backend: shared | session: {}", session.name());
+                let ids: Vec<_> = view.ready.iter().map(|t| t.id.as_str()).collect();
+                println!(
+                    "ready: {}",
+                    if ids.is_empty() {
+                        "none".into()
+                    } else {
+                        ids.join(", ")
+                    }
+                );
+                for reservation in view.reservations {
+                    println!("active: {} ({})", reservation.task_id, reservation.owner);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => shared_error(error),
+    }
+}
+
+fn run_serve(mut args: &[OsString]) -> ExitCode {
+    let mut listen = None;
+    let mut db = None;
+    let mut token_file = None;
+    while let Some((flag, rest)) = args.split_first() {
+        let Some((value, tail)) = rest.split_first() else {
+            return usage_error();
+        };
+        match flag.to_str() {
+            Some("--listen") if listen.is_none() => listen = value.to_str(),
+            Some("--db") if db.is_none() => db = Some(Path::new(value)),
+            Some("--admin-token-file") if token_file.is_none() => {
+                token_file = Some(Path::new(value))
+            }
+            _ => return usage_error(),
+        }
+        args = tail;
+    }
+    let Some(token_file) = token_file else {
+        return usage_error();
+    };
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let token = std::fs::read_to_string(token_file)?;
+        let listener = std::net::TcpListener::bind(listen.unwrap_or("127.0.0.1:8787"))?;
+        let store = hypercoop::session_store::SessionStore::open(
+            db.unwrap_or(Path::new("sessions.sqlite")),
+        )?;
+        hypercoop::session_server::serve(listener, store, token.trim_end_matches(['\r', '\n']))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => shared_error(error),
+    }
+}
+
+fn run_session(args: &[OsString]) -> ExitCode {
+    let Some((action, mut args)) = args.split_first() else {
+        return usage_error();
+    };
+    let Some(action) = action.to_str() else {
+        return usage_error();
+    };
+    if action == "leave" && args.is_empty() {
+        return match SharedSession::leave(Path::new(".")) {
+            Ok(true) => {
+                println!("left shared session");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("no shared session");
+                ExitCode::SUCCESS
+            }
+            Err(error) => shared_error(error),
+        };
+    }
+    if matches!(action, "create" | "join") {
+        let (mut server, mut name, mut owner) = (None, None, None);
+        while let Some((flag, rest)) = args.split_first() {
+            let Some((value, tail)) = rest.split_first() else {
+                return usage_error();
+            };
+            let Some(value) = value.to_str().filter(|s| !s.is_empty()) else {
+                return usage_error();
+            };
+            match flag.to_str() {
+                Some("--server") if server.is_none() => server = Some(value),
+                Some("--name") if name.is_none() => name = Some(value),
+                Some("--owner") if owner.is_none() => owner = Some(value),
+                _ => return usage_error(),
+            }
+            args = tail;
+        }
+        let (Some(server), Some(name), Some(owner)) = (server, name, owner) else {
+            return usage_error();
+        };
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let mut tty = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/tty")?;
+            let secret = read_secret(
+                &mut tty,
+                if action == "create" {
+                    "Admin token: "
+                } else {
+                    "Invitation key: "
+                },
+            )?;
+            if action == "create" {
+                let invitation =
+                    SharedSession::create(Path::new("."), server, name, owner, &secret)?;
+                writeln!(
+                    tty,
+                    "Invitation (expires {}):\nserver: {}\nname: {}\nkey: {}",
+                    invitation.expires_at, server, name, invitation.key
+                )?;
+            } else {
+                SharedSession::join(Path::new("."), server, name, owner, &secret)?;
+                writeln!(tty, "Joined session {name}")?;
+            }
+            Ok(())
+        })();
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => shared_error(error),
+        };
+    }
+    let session = match SharedSession::load(Path::new(".")) {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            eprintln!("no shared session is linked");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => return shared_error(error),
+    };
+    match (action, args) {
+        ("rotate", []) => {
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let mut tty = std::fs::OpenOptions::new().write(true).open("/dev/tty")?;
+                let invitation = session.rotate_invitation()?;
+                writeln!(
+                    tty,
+                    "Invitation (expires {}):\nserver: {}\nname: {}\nkey: {}",
+                    invitation.expires_at,
+                    session.server(),
+                    session.name(),
+                    invitation.key
+                )?;
+                Ok(())
+            })();
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => shared_error(error),
+            }
+        }
+        ("revoke", [member]) => match member.to_str() {
+            Some(member) => match session.revoke(member) {
+                Ok(()) => {
+                    println!("member revoked");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => shared_error(error),
+            },
+            None => usage_error(),
+        },
+        ("complete", [task, flag, commit, ref_flag, integration_ref])
+            if flag == "--commit" && ref_flag == "--integration-ref" =>
+        {
+            match (task.to_str(), commit.to_str(), integration_ref.to_str()) {
+                (Some(task), Some(commit), Some(integration_ref)) => {
+                    match session.complete(task, commit, integration_ref) {
+                        Ok(()) => {
+                            println!("shared: completed {task}");
+                            ExitCode::SUCCESS
+                        }
+                        Err(error) => shared_error(error),
+                    }
+                }
+                _ => usage_error(),
+            }
+        }
+        _ => usage_error(),
+    }
+}
+
+#[cfg(unix)]
+fn read_secret(tty: &mut std::fs::File, prompt: &str) -> io::Result<String> {
+    use std::process::{Command, Stdio};
+    let terminal = tty.try_clone()?;
+    let stty = |args: &[&str]| {
+        Command::new("stty")
+            .args(args)
+            .stdin(Stdio::from(terminal.try_clone()?))
+            .output()
+    };
+    let saved = stty(&["-g"])?;
+    if !saved.status.success() {
+        return Err(io::Error::other("a terminal is required"));
+    }
+    let settings = String::from_utf8(saved.stdout).map_err(io::Error::other)?;
+    write!(tty, "{prompt}")?;
+    tty.flush()?;
+    let mut input = tty.try_clone()?;
+    if !stty(&["-echo", "-icanon", "-isig", "min", "1", "time", "0"])?
+        .status
+        .success()
+    {
+        return Err(io::Error::other(
+            "could not configure private terminal input",
+        ));
+    }
+    let read = (|| -> io::Result<String> {
+        let mut secret = String::new();
+        loop {
+            let mut byte = [0];
+            if input.read(&mut byte)? == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "terminal input ended",
+                ));
+            }
+            match byte[0] {
+                b'\r' | b'\n' => return Ok(secret),
+                3 | 4 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "input cancelled",
+                    ));
+                }
+                8 | 127 => {
+                    secret.pop();
+                }
+                b'0'..=b'9' | b'a'..=b'f' if secret.len() < 64 => secret.push(byte[0] as char),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid secret input",
+                    ));
+                }
+            }
+        }
+    })();
+    let restored = stty(&[settings.trim()]);
+    writeln!(tty)?;
+    if !restored?.status.success() {
+        return Err(io::Error::other("could not restore terminal settings"));
+    }
+    read
+}
+
+#[cfg(not(unix))]
+fn read_secret(_: &mut std::fs::File, _: &str) -> io::Result<String> {
+    Err(io::Error::other(
+        "private terminal input is unavailable on this platform",
+    ))
 }
