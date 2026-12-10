@@ -391,3 +391,142 @@ fn event_stream_reports_versions_respects_caps_and_closes_on_revocation() {
     );
     assert_eq!(raw(address, "GET", events, &[&cookie(member)], "").0, 401);
 }
+
+fn mint(setup: &Setup, credentials: &Value) -> (u16, Value) {
+    let result = call(
+        setup.address,
+        "POST",
+        "/api/v1/dashboard/ticket",
+        &[&bearer(token(credentials))],
+        &json!({ "session": NAME }),
+    );
+    (result.0, result.2)
+}
+
+fn ticket_login(setup: &Setup, body: &Value) -> (u16, String, Value) {
+    call(setup.address, "POST", "/api/v1/dashboard/login", &[], body)
+}
+
+#[test]
+fn ticket_signs_in_once_with_the_normal_cookie() {
+    let setup = start();
+    let (status, minted) = mint(&setup, &setup.member);
+    assert_eq!(status, 200);
+    let ticket = minted["ticket"].as_str().unwrap();
+    assert_eq!(ticket.len(), 64);
+    assert!(!minted.to_string().contains(token(&setup.member)));
+    let (status, head, _) = ticket_login(&setup, &json!({ "ticket": ticket }));
+    assert_eq!(status, 204);
+    let expected = format!(
+        "set-cookie: hc_dash={NAME}:{}; httponly; secure; samesite=strict; path=/api/v1/dashboard; max-age=43200",
+        token(&setup.member)
+    );
+    assert!(head.contains(&expected), "{head}");
+    let state = raw(
+        setup.address,
+        "GET",
+        "/api/v1/dashboard/state",
+        &[&cookie(token(&setup.member))],
+        "",
+    );
+    assert_eq!(state.0, 200);
+    // Reuse, unknown, malformed, and wrong-type tickets all fail like a wrong credential.
+    let wrong = ticket_login(&setup, &json!({ "session": NAME, "token": "0".repeat(64) }));
+    assert_eq!(wrong.0, 401);
+    for body in [
+        json!({ "ticket": ticket }),
+        json!({ "ticket": "1".repeat(64) }),
+        json!({ "ticket": "short" }),
+    ] {
+        let failed = ticket_login(&setup, &body);
+        assert_eq!(failed.0, 401);
+        assert_eq!(failed.2, wrong.2);
+        assert!(!failed.1.contains("set-cookie"));
+    }
+}
+
+#[test]
+fn ticket_mint_checks_body_and_credential_and_login_rejects_mixed_bodies() {
+    let setup = start();
+    let post = |headers: &[&str], body: Value| {
+        call(
+            setup.address,
+            "POST",
+            "/api/v1/dashboard/ticket",
+            headers,
+            &body,
+        )
+        .0
+    };
+    let auth = bearer(token(&setup.member));
+    assert_eq!(post(&[&auth], json!({})), 400);
+    assert_eq!(post(&[&auth], json!({ "session": NAME, "extra": 1 })), 400);
+    assert_eq!(post(&[&auth], json!({ "session": "other-session" })), 401);
+    assert_eq!(post(&[], json!({ "session": NAME })), 401);
+    assert_eq!(
+        post(&[&bearer(&"0".repeat(64))], json!({ "session": NAME })),
+        401
+    );
+    let (_, minted) = mint(&setup, &setup.member);
+    let both =
+        json!({ "ticket": minted["ticket"], "session": NAME, "token": token(&setup.member) });
+    assert_eq!(ticket_login(&setup, &both).0, 400);
+    // The rejected body did not consume the ticket.
+    assert_eq!(
+        ticket_login(&setup, &json!({ "ticket": minted["ticket"] })).0,
+        204
+    );
+}
+
+#[test]
+fn ticket_for_a_revoked_member_fails_and_each_credential_holds_four() {
+    let setup = start();
+    let host_ticket = mint(&setup, &setup.host).1["ticket"].clone();
+    let tickets: Vec<Value> = (0..5)
+        .map(|_| mint(&setup, &setup.member).1["ticket"].clone())
+        .collect();
+    // The oldest of five is replaced; the other member's ticket is untouched.
+    assert_eq!(
+        ticket_login(&setup, &json!({ "ticket": tickets[0] })).0,
+        401
+    );
+    assert_eq!(
+        ticket_login(&setup, &json!({ "ticket": host_ticket })).0,
+        204
+    );
+    let member_id = setup.member["member_id"].clone();
+    let revoked = call(
+        setup.address,
+        "POST",
+        &format!("/api/v1/sessions/{NAME}/revoke"),
+        &[&bearer(token(&setup.host))],
+        &json!({ "member_id": member_id }),
+    );
+    assert_eq!(revoked.0, 204);
+    assert_eq!(
+        ticket_login(&setup, &json!({ "ticket": tickets[1] })).0,
+        401
+    );
+    assert_eq!(mint(&setup, &setup.member).0, 401);
+}
+
+#[test]
+fn tickets_share_the_join_and_credential_limits() {
+    let setup = start();
+    // Setup already spent one join attempt on the member.
+    for _ in 0..29 {
+        assert_eq!(
+            ticket_login(&setup, &json!({ "ticket": "1".repeat(64) })).0,
+            401
+        );
+    }
+    assert_eq!(
+        ticket_login(&setup, &json!({ "ticket": "1".repeat(64) })).0,
+        429
+    );
+    let setup = start();
+    for _ in 0..120 {
+        assert_eq!(mint(&setup, &setup.member).0, 200);
+    }
+    assert_eq!(mint(&setup, &setup.member).0, 429);
+}

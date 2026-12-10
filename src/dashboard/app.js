@@ -726,6 +726,24 @@ function spatialMove(event) {
 
 // ---------- data ----------
 
+// A #ticket=<64 hex> fragment signs in once and is removed from the address bar first. It is
+// never a deep link, even when malformed.
+async function redeemTicket() {
+  const match = /^#ticket=(.*)$/.exec(location.hash);
+  if (!match) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!/^[0-9a-f]{64}$/.test(match[1])) return;
+  try {
+    await fetch('/api/v1/dashboard/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: match[1] }),
+    });
+  } catch {
+    // The state fetch below falls back to the sign-in form.
+  }
+}
+
 async function load() {
   lastLoad = Date.now();
   let response;
@@ -907,4 +925,4 @@ document.addEventListener('keydown', (event) => {
 // Keep elapsed times current between server events without fetching.
 setInterval(() => { if (ui.view && !document.hidden) render(); }, 30000);
 
-load();
+redeemTicket().then(load);

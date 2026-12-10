@@ -37,7 +37,7 @@ hypercoop session create --server http://127.0.0.1:8787 --name my-project --owne
 hypercoop session dashboard
 ```
 
-Enter the admin token at the hidden prompt. `session dashboard` prints the dashboard address, the session name, and your credential. Open the address, `http://127.0.0.1:8787/`, and sign in with the session name and credential. From then on, `ready`, `claim`, `release`, and the MCP tools in this clone go through the session, and the dashboard updates as you work. You can ignore the invitation key unless you later invite someone.
+Enter the admin token at the hidden prompt. After a successful `create` or `join`, the CLI opens your browser on the dashboard already signed in, using a single-use ticket that expires after 60 seconds. The ticket travels in the URL fragment, so the server never receives it in a request, and the page removes it from the address bar immediately. Your credential never appears in that URL or in the command's output. If no browser can be opened, the link is written to the terminal only. Pass `--no-browser` to skip this step. To sign in manually, `session dashboard` prints the dashboard address, the session name, and your credential. Open the address, `http://127.0.0.1:8787/`, and sign in with the session name and credential. From then on, `ready`, `claim`, `release`, and the MCP tools in this clone go through the session, and the dashboard updates as you work. You can ignore the invitation key unless you later invite someone.
 
 ## Collaborate with a team
 
@@ -57,6 +57,8 @@ hypercoop ready --json
 hypercoop claim T001 --json
 hypercoop release T001
 ```
+
+After `join`, the browser opens on your dashboard signed in, as described above; add `--no-browser` to `create` or `join` to prevent it. An expired or reused ticket fails like a wrong credential, and you can still sign in with the credential from `session dashboard`.
 
 `ready`, `claim`, and `release` now use shared state. MCP tools use the same linked session; MCP create and join return a terminal command so secrets stay outside agent conversations. Credentials are stored in private user configuration outside the repo. `hypercoop session leave` removes the local link; it does not release a server reservation. Release first or ask the host to recover it.
 
