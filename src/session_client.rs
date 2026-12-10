@@ -696,15 +696,39 @@ pub fn default_secret_path(name: &str) -> Option<PathBuf> {
 /// exist. Any failed file check, malformed content, or an origin the human has not trusted
 /// is an error; the secret is never returned for an untrusted origin.
 pub fn load_secret_file(server: &str, path: &Path) -> Result<Option<String>, ClientError> {
+    match check_secret_file(server, path)? {
+        SecretFile::Missing => Ok(None),
+        SecretFile::Ready(secret) => Ok(Some(secret)),
+        SecretFile::NeedsTrust(origin) => Err(untrusted(&origin)),
+    }
+}
+
+/// Outcome of reading a secret file for a server.
+pub enum SecretFile {
+    Missing,
+    Ready(String),
+    /// The file passed every check, but its server is a normalized ASCII HTTPS origin that
+    /// is not yet trusted. Only the human may trust it; the secret is not returned.
+    NeedsTrust(String),
+}
+
+/// Like [`load_secret_file`], but separates an untrusted HTTPS origin the human could still
+/// approve from every other failure. A corrupt `trusted-servers` file is an error.
+pub fn check_secret_file(server: &str, path: &Path) -> Result<SecretFile, ClientError> {
     let origin = server_origin(server)?;
     let Some(text) = read_private_file(path, SECRET_FILE_LIMIT)? else {
-        return Ok(None);
+        return Ok(SecretFile::Missing);
     };
     let secret = text.strip_suffix('\n').unwrap_or(&text);
     let secret = secret.strip_suffix('\r').unwrap_or(secret);
     validate_secret(secret)?;
-    require_trusted(&origin)?;
-    Ok(Some(secret.to_owned()))
+    if is_trusted(&origin)? {
+        return Ok(SecretFile::Ready(secret.to_owned()));
+    }
+    if origin.starts_with("https://") && origin.is_ascii() {
+        return Ok(SecretFile::NeedsTrust(origin));
+    }
+    Err(untrusted(&origin))
 }
 
 #[cfg(unix)]
@@ -787,16 +811,25 @@ fn read_trusted() -> Result<(String, Vec<String>), ClientError> {
     Ok((text, origins))
 }
 
-fn require_trusted(origin: &str) -> Result<(), ClientError> {
+fn is_trusted(origin: &str) -> Result<bool, ClientError> {
     if loopback_literal(origin) {
-        return Ok(());
+        return Ok(true);
     }
-    if origin.starts_with("https://") && read_trusted()?.1.iter().any(|o| o == origin) {
-        return Ok(());
+    if !origin.starts_with("https://") {
+        return Ok(false);
     }
-    Err(ClientError::local(&format!(
+    let origins = read_trusted().map_err(|error| {
+        ClientError::local(&format!(
+            "{error}; {origin} cannot be checked until then, after which the human can run `hypercoop session trust {origin}`"
+        ))
+    })?;
+    Ok(origins.1.iter().any(|o| o == origin))
+}
+
+fn untrusted(origin: &str) -> ClientError {
+    ClientError::local(&format!(
         "{origin} is not a trusted server for secret files; ask the human to run `hypercoop session trust {origin}`"
-    )))
+    ))
 }
 
 /// Adds the normalized HTTPS origin to `<config>/hypercoop/trusted-servers` and returns it.

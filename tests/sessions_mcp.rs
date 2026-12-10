@@ -426,4 +426,216 @@ mod secret_files {
         assert_eq!(r["error"]["code"], -32602);
         assert!(!s.config.join("hypercoop/sessions").exists());
     }
+
+    const UNTRUSTED: &str = "https://127.0.0.2:1";
+
+    /// Runs `initialize` and one tool call; answers a trust prompt with `reply` (EOF if
+    /// `None`). Returns every stdout line and whether a prompt was sent.
+    fn prompted(
+        s: &Setup,
+        init: Value,
+        args: Value,
+        reply: Option<Value>,
+    ) -> (Vec<Value>, Option<Value>) {
+        use std::io::{BufRead, BufReader};
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .arg("mcp")
+            .current_dir(&s.host)
+            .env("XDG_CONFIG_HOME", &s.config)
+            .env("HYPERCOOP_BROWSER", &s.browser)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":init})
+        )
+        .unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"session_create", "arguments":args}})).unwrap();
+        let mut stdin = Some(stdin);
+        let mut lines = Vec::new();
+        let mut prompt = None;
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            let value: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if value["method"] == "elicitation/create" {
+                prompt = Some(value.clone());
+                match &reply {
+                    Some(reply) => {
+                        let mut reply = reply.clone();
+                        reply["id"] = value["id"].clone();
+                        writeln!(stdin.as_mut().unwrap(), "{reply}").unwrap();
+                    }
+                    None => drop(stdin.take()),
+                }
+            }
+            let done = value["id"] == 2;
+            lines.push(value);
+            if done {
+                break;
+            }
+        }
+        drop(stdin);
+        child.wait().unwrap();
+        (lines, prompt)
+    }
+
+    fn init(version: &str, caps: Value) -> Value {
+        json!({"protocolVersion": version, "capabilities": caps, "clientInfo": {"name": "test", "version": "1"}})
+    }
+
+    fn create_args(s: &Setup, server: &str) -> Value {
+        json!({"server": server, "name": "uniquename", "owner": "uniqueowner",
+            "secret_file": s.config.join("secret").to_str().unwrap()})
+    }
+
+    fn trusted(s: &Setup) -> Option<String> {
+        fs::read_to_string(s.config.join("hypercoop/trusted-servers")).ok()
+    }
+
+    fn assert_refused(lines: &[Value], origin: &str, secret: &str) {
+        let last = lines.last().unwrap();
+        assert_eq!(last["id"], 2);
+        assert_eq!(last["result"]["isError"], true, "{last}");
+        let text = last.to_string();
+        assert!(text.contains(origin), "{text}");
+        assert!(
+            text.contains(&format!("hypercoop session trust {origin}")),
+            "{text}"
+        );
+        for line in lines {
+            assert!(!line.to_string().contains(secret));
+        }
+    }
+
+    #[test]
+    fn accepted_prompt_trusts_only_that_origin_and_never_shows_arguments() {
+        let s = setup();
+        let secret = "f".repeat(64);
+        private(&s.config.join("secret"), &secret);
+        let accept =
+            json!({"jsonrpc":"2.0", "result": {"action": "accept", "content": {"trust": false}}});
+        let (lines, prompt) = prompted(
+            &s,
+            init("2025-06-18", json!({"elicitation": {}})),
+            create_args(&s, UNTRUSTED),
+            Some(accept),
+        );
+        let prompt = prompt.expect("a trust prompt");
+        assert!(prompt["id"].as_str().unwrap().starts_with("hc-elicit-"));
+        let text = prompt.to_string();
+        assert!(text.contains(UNTRUSTED));
+        let path = s.config.join("secret").display().to_string();
+        for argument in ["uniquename", "uniqueowner", path.as_str(), &secret] {
+            assert!(!text.contains(argument), "{text}");
+        }
+        assert_eq!(trusted(&s).unwrap(), format!("{UNTRUSTED}\n"));
+        // The secret was released to the (unreachable) server, not refused for trust.
+        let last = lines.last().unwrap();
+        assert_eq!(last["result"]["isError"], true);
+        assert!(!last.to_string().contains("session trust"), "{last}");
+        assert!(!last.to_string().contains(&secret));
+    }
+
+    #[test]
+    fn every_other_outcome_is_a_tool_error_with_the_trust_command() {
+        let s = setup();
+        let secret = "f".repeat(64);
+        private(&s.config.join("secret"), &secret);
+        let caps = || init("2025-11-25", json!({"elicitation": {"form": {}}}));
+        for action in ["decline", "cancel"] {
+            let reply = json!({"jsonrpc":"2.0", "result": {"action": action}});
+            let (lines, prompt) = prompted(&s, caps(), create_args(&s, UNTRUSTED), Some(reply));
+            assert!(prompt.is_some());
+            assert_refused(&lines, UNTRUSTED, &secret);
+        }
+        // Malformed answer and EOF while the prompt is pending.
+        let reply = json!({"jsonrpc":"2.0", "result": "yes"});
+        let (lines, _) = prompted(&s, caps(), create_args(&s, UNTRUSTED), Some(reply));
+        assert_refused(&lines, UNTRUSTED, &secret);
+        let (lines, prompt) = prompted(&s, caps(), create_args(&s, UNTRUSTED), None);
+        assert!(prompt.is_some());
+        assert_refused(&lines, UNTRUSTED, &secret);
+        // Old protocol, URL-only capability, no capability: no prompt at all.
+        for init in [
+            init("2025-03-26", json!({"elicitation": {}})),
+            init("2025-11-25", json!({"elicitation": {"url": {}}})),
+            init("2025-11-25", json!({})),
+        ] {
+            let (lines, prompt) = prompted(&s, init, create_args(&s, UNTRUSTED), None);
+            assert!(prompt.is_none());
+            assert_refused(&lines, UNTRUSTED, &secret);
+        }
+        assert_eq!(trusted(&s), None);
+    }
+
+    #[test]
+    fn no_prompt_without_a_safe_secret_file_or_https_or_a_sound_allowlist() {
+        let s = setup();
+        let secret = "f".repeat(64);
+        let caps = || init("2025-11-25", json!({"elicitation": {}}));
+        // Missing default file: the argv fallback, no prompt.
+        let args = json!({"server": UNTRUSTED, "name": "team", "owner": "Host"});
+        let (lines, prompt) = prompted(&s, caps(), args, None);
+        assert!(prompt.is_none());
+        assert!(lines.last().unwrap()["result"]["structuredContent"]["argv"].is_array());
+        // Unsafe file mode.
+        private(&s.config.join("secret"), &secret);
+        fs::set_permissions(s.config.join("secret"), fs::Permissions::from_mode(0o644)).unwrap();
+        let (lines, prompt) = prompted(&s, caps(), create_args(&s, UNTRUSTED), None);
+        assert!(prompt.is_none());
+        assert_eq!(lines.last().unwrap()["result"]["isError"], true);
+        // Unsafe content.
+        private(&s.config.join("secret"), "not-a-key");
+        let (_, prompt) = prompted(&s, caps(), create_args(&s, UNTRUSTED), None);
+        assert!(prompt.is_none());
+        // Non-https origin.
+        private(&s.config.join("secret"), &secret);
+        let (lines, prompt) = prompted(&s, caps(), create_args(&s, "http://example.com"), None);
+        assert!(prompt.is_none());
+        assert_eq!(lines.last().unwrap()["result"]["isError"], true);
+        // Corrupt trusted-servers file.
+        private(
+            &s.config.join("hypercoop/trusted-servers"),
+            "not an origin\n",
+        );
+        let (lines, prompt) = prompted(&s, caps(), create_args(&s, UNTRUSTED), None);
+        assert!(prompt.is_none());
+        assert_refused(&lines, UNTRUSTED, &secret);
+        assert_eq!(trusted(&s).unwrap(), "not an origin\n");
+    }
+
+    #[test]
+    fn no_tool_argument_can_approve_an_origin() {
+        let s = setup();
+        private(&s.config.join("secret"), &"f".repeat(64));
+        let mut args = create_args(&s, UNTRUSTED);
+        for key in ["approve", "trust", "approved"] {
+            args[key] = json!(true);
+            let (lines, prompt) = prompted(
+                &s,
+                init("2025-11-25", json!({"elicitation": {}})),
+                args.clone(),
+                None,
+            );
+            assert!(prompt.is_none());
+            assert_eq!(lines.last().unwrap()["error"]["code"], -32602);
+            args.as_object_mut().unwrap().remove(key);
+        }
+        let tools = tools_list(&s.config);
+        for tool in tools["result"]["tools"].as_array().unwrap() {
+            let props = tool["inputSchema"]["properties"].as_object().unwrap();
+            assert!(
+                props
+                    .keys()
+                    .all(|k| !k.contains("approv") && !k.contains("trust")),
+                "{tool}"
+            );
+            assert!(!tool["name"].as_str().unwrap().contains("trust"));
+        }
+        assert_eq!(trusted(&s), None);
+    }
 }
