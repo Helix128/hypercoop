@@ -1,4 +1,5 @@
 use super::{Blueprint, markdown, tool_access, web_access};
+use hypercoop::config::Config;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -6,9 +7,13 @@ struct Profile<'a> {
     name: &'a str,
     description: &'a str,
     tools: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<&'static str>,
 }
 
-pub fn agent(bp: &Blueprint<'_>) -> Result<(String, String), String> {
+pub fn agent(bp: &Blueprint<'_>, config: &Config) -> Result<(String, String), String> {
     let (name, description, writes, tests) = tool_access(bp);
     let mut tools = vec!["Read", "Grep", "Glob"];
     if writes {
@@ -20,10 +25,13 @@ pub fn agent(bp: &Blueprint<'_>) -> Result<(String, String), String> {
     if web_access(bp) {
         tools.extend(["WebSearch", "WebFetch"]);
     }
+    let setting = config.role_setting(name, "claude");
     let header = Profile {
         name,
         description,
         tools: tools.join(", "),
+        model: setting.and_then(|s| s.model.as_deref()),
+        effort: setting.and_then(|s| s.effort).map(|e| e.as_str()),
     };
     Ok((
         format!(".claude/agents/{name}.md"),

@@ -128,6 +128,7 @@ fn config_backward_compatibility_validation_and_roundtrip() {
         dispatch_priority: DispatchPriority::Quota,
         client_concurrency_limit: Some(10),
         integration_test_cmd: Some("cargo test --locked".into()),
+        roles: Default::default(),
     };
     config::save(dir.path(), &custom).unwrap();
     assert_eq!(config::load(dir.path()).unwrap(), custom);

@@ -1,7 +1,7 @@
 //! Adaptive DAG dispatch planning separating implementation and research waves.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
 };
 
@@ -128,6 +128,10 @@ pub struct DispatchPlan {
     pub waves: Vec<DispatchWave>,
     pub impl_plan: ImplDispatchPlan,
     pub research_plan: ResearchDispatchPlan,
+    /// Role id -> client -> model/effort exactly as written in config. Shown as configured, not
+    /// verified against what the client can run; omitted when no role is configured.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub configured_role_selection: BTreeMap<String, BTreeMap<String, config::RoleSetting>>,
 }
 
 pub fn dispatch_plan(root: &Path, opts: &DispatchOptions) -> Result<DispatchPlan, String> {
@@ -386,6 +390,17 @@ pub fn analyze_dag(
             ],
             tasks: research_routes,
         },
+        configured_role_selection: config
+            .roles
+            .iter()
+            .map(|(id, clients)| {
+                let per_client = [("claude", &clients.claude), ("codex", &clients.codex)]
+                    .into_iter()
+                    .filter_map(|(name, setting)| Some((name.to_owned(), setting.clone()?)))
+                    .collect();
+                (id.clone(), per_client)
+            })
+            .collect(),
     })
 }
 

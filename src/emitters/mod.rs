@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 use hypercoop::{
     blueprints::{self, Blueprint, Metadata, SourceAccess, TestExecution},
-    config::{self, WorkflowMode},
+    config::{self, Config, WorkflowMode},
 };
 use serde::Serialize;
 
@@ -52,11 +52,15 @@ fn insert(outputs: &mut Outputs, path: String, output: Output) -> Result<(), Str
     Ok(())
 }
 
-pub fn render(target: Target) -> Result<Outputs, String> {
-    render_with_mode(target, WorkflowMode::Auto)
+pub fn render(target: Target, config: &Config) -> Result<Outputs, String> {
+    render_with_mode(target, WorkflowMode::Auto, config)
 }
 
-pub fn render_with_mode(target: Target, mode: WorkflowMode) -> Result<Outputs, String> {
+pub fn render_with_mode(
+    target: Target,
+    mode: WorkflowMode,
+    config: &Config,
+) -> Result<Outputs, String> {
     let mut outputs = Outputs::new();
     let blueprints = blueprints::EMBEDDED
         .iter()
@@ -148,8 +152,8 @@ pub fn render_with_mode(target: Target, mode: WorkflowMode) -> Result<Outputs, S
                     )
                 }
                 Metadata::Agent { .. } => match target {
-                    Target::Codex => codex::agent(bp)?,
-                    Target::Claude => claude::agent(bp)?,
+                    Target::Codex => codex::agent(bp, config)?,
+                    Target::Claude => claude::agent(bp, config)?,
                     Target::Agy => agy::agent(bp)?,
                     Target::All => unreachable!(),
                 },
@@ -195,7 +199,7 @@ pub fn render_global(target: Target) -> Result<Outputs, String> {
                 ".agents/skills/discovery/SKILL.md",
             )
         };
-        for (path, mut output) in render(target)? {
+        for (path, mut output) in render(target, &Config::default())? {
             if path.starts_with("docs/") || path == config::CONFIG_PATH {
                 continue;
             }
@@ -309,7 +313,7 @@ mod tests {
 
     #[test]
     fn codex_agents_emit_expected_sandbox_mode() {
-        let outputs = render(Target::Codex).unwrap();
+        let outputs = render(Target::Codex, &Config::default()).unwrap();
 
         let cases = [
             (".codex/agents/architect.toml", "architect", "read-only"),
@@ -335,7 +339,7 @@ mod tests {
 
     #[test]
     fn web_tools_appear_only_in_claude_profiles_of_web_roles() {
-        let outputs = render(Target::All).unwrap();
+        let outputs = render(Target::All, &Config::default()).unwrap();
         for id in ["researcher", "product-analyst"] {
             let claude = &outputs[&format!(".claude/agents/{id}.md")].content;
             assert!(claude.contains("tools: Read, Grep, Glob, Edit, Write, WebSearch, WebFetch"));
@@ -370,7 +374,7 @@ mod tests {
     #[test]
     fn config_toml_is_emitted_as_protected_for_auto_and_strict() {
         for mode in [WorkflowMode::Auto, WorkflowMode::Strict] {
-            let outputs = render_with_mode(Target::All, mode).unwrap();
+            let outputs = render_with_mode(Target::All, mode, &Config::default()).unwrap();
             let output = outputs
                 .get(config::CONFIG_PATH)
                 .expect("missing config.toml output");
@@ -380,7 +384,7 @@ mod tests {
             assert_eq!(parsed.mode, mode);
         }
 
-        let default_outputs = render(Target::Codex).unwrap();
+        let default_outputs = render(Target::Codex, &Config::default()).unwrap();
         let default_config = default_outputs
             .get(config::CONFIG_PATH)
             .expect("missing default config.toml output");
@@ -404,7 +408,7 @@ mod tests {
             command_execution_policy: String,
         }
 
-        let outputs = render(Target::All).unwrap();
+        let outputs = render(Target::All, &Config::default()).unwrap();
 
         let codex = &outputs[".codex/agents/architect.toml"].content;
         let codex_lower = codex.to_ascii_lowercase();
@@ -437,10 +441,10 @@ mod tests {
 
     #[test]
     fn progressive_disclosure_and_rules_deduplicate_cleanly() {
-        let all = render(Target::All).unwrap();
-        let codex = render(Target::Codex).unwrap();
-        let agy = render(Target::Agy).unwrap();
-        let claude = render(Target::Claude).unwrap();
+        let all = render(Target::All, &Config::default()).unwrap();
+        let codex = render(Target::Codex, &Config::default()).unwrap();
+        let agy = render(Target::Agy, &Config::default()).unwrap();
+        let claude = render(Target::Claude, &Config::default()).unwrap();
 
         assert_eq!(codex["AGENTS.md"], agy["AGENTS.md"]);
         assert_eq!(codex["AGENTS.md"], all["AGENTS.md"]);

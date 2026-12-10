@@ -50,7 +50,9 @@ pub(crate) fn run_in(
     force: bool,
     with_git_hook: bool,
 ) -> Result<Summary, String> {
-    let mut outputs = emitters::render_with_mode(target, mode.unwrap_or(WorkflowMode::Auto))?;
+    let config = config::load(root)?;
+    let mut outputs =
+        emitters::render_with_mode(target, mode.unwrap_or(WorkflowMode::Auto), &config)?;
     if with_git_hook {
         if !metadata_at(&root.join(".git"), Path::new(".git"))?
             .is_some_and(|entry| entry.is_dir() && !is_link(&entry))
