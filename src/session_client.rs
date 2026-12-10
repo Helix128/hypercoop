@@ -101,7 +101,7 @@ impl SharedSession {
         let response = request(
             &binding.server,
             Method::POST,
-            "/v1/sessions",
+            "/api/v1/sessions",
             Some(admin_token),
             Some(json!({ "name": name, "owner": owner, "plan": plan })),
             201,
@@ -261,7 +261,7 @@ fn prepare(
 
 impl Binding {
     fn route(&self, suffix: &str) -> String {
-        format!("/v1/sessions/{}{suffix}", self.name)
+        format!("/api/v1/sessions/{}{suffix}", self.name)
     }
 }
 
