@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 getrandom = "0.4.4"
-http-body-util = "0.1.5"
+http-body-util = { version = "0.1.5", features = ["channel"] }
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "libsqlite3-sys"] }

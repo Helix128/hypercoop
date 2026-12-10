@@ -1,12 +1,17 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Channel, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
+use hyper::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, REFERRER_POLICY,
+    RETRY_AFTER, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -14,7 +19,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::sync::Semaphore;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::contracts::Hashes;
 use crate::session_store::{SessionPlan, SessionStore, StoreError};
@@ -27,8 +33,17 @@ const REQUEST_WINDOW: Duration = Duration::from_secs(60);
 const REQUESTS_PER_WINDOW: u32 = 3_000;
 const REQUESTS_PER_CREDENTIAL: u32 = 120;
 const CREDENTIAL_BUCKETS: usize = 1_024;
+const CONNECTION_DEADLINE: Duration = Duration::from_secs(20);
+const SSE_LIFETIME: Duration = Duration::from_secs(600);
+const SSE_HEARTBEAT: Duration = Duration::from_secs(15);
+const SSE_GLOBAL: usize = 16;
+const SSE_PER_CREDENTIAL: usize = 2;
+const COOKIE_NAME: &str = "hc_dash";
+const COOKIE_ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/api/v1/dashboard";
+const CSP: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-type HttpResponse = Response<Full<Bytes>>;
+type HttpResponse = Response<BoxBody<Bytes, Infallible>>;
+type ConnectionPermit = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 
 pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> io::Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
@@ -49,6 +64,9 @@ pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> i
         admin_digest: Sha256::digest(admin_token).into(),
         joins: Mutex::new((Instant::now(), 0)),
         requests: Mutex::new(RequestWindow::new()),
+        sse: Arc::new(Semaphore::new(SSE_GLOBAL)),
+        sse_credentials: Mutex::new(HashMap::new()),
+        events: broadcast::channel(64).0,
     });
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -66,11 +84,16 @@ pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> i
                 let (stream, _) = listener.accept().await?;
                 let state = state.clone();
                 tokio::spawn(async move {
-                    let _permit = permit;
+                    // The SSE handler takes this permit out so streams do not hold CLI capacity.
+                    let permit: ConnectionPermit = Arc::new(Mutex::new(Some(permit)));
+                    let (extend, extended) = watch::channel(false);
+                    let extend = Arc::new(extend);
                     let service = service_fn(move |request| {
                         let state = state.clone();
+                        let permit = permit.clone();
+                        let extend = extend.clone();
                         async move {
-                            let response = handle(state, request)
+                            let response = handle(state, &permit, &extend, request)
                                 .await
                                 .unwrap_or_else(HttpError::response);
                             Ok::<_, Infallible>(response)
@@ -82,7 +105,18 @@ pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> i
                         .max_buf_size(8192)
                         .keep_alive(false)
                         .serve_connection(TokioIo::new(stream), service);
-                    let _ = tokio::time::timeout(Duration::from_secs(20), connection).await;
+                    let mut connection = std::pin::pin!(connection);
+                    let mut limit = CONNECTION_DEADLINE;
+                    // An authenticated event stream extends the deadline once to the stream lifetime.
+                    while tokio::time::timeout(limit, connection.as_mut())
+                        .await
+                        .is_err()
+                    {
+                        if !*extended.borrow() || limit == SSE_LIFETIME {
+                            break;
+                        }
+                        limit = SSE_LIFETIME;
+                    }
                 });
             }
         })
@@ -93,6 +127,9 @@ struct ServerState {
     admin_digest: [u8; 32],
     joins: Mutex<(Instant, u32)>,
     requests: Mutex<RequestWindow>,
+    sse: Arc<Semaphore>,
+    sse_credentials: Mutex<HashMap<[u8; 32], usize>>,
+    events: broadcast::Sender<(String, u64)>,
 }
 
 struct RequestWindow {
@@ -153,6 +190,46 @@ impl ServerState {
         window.1 += 1;
         Ok(())
     }
+
+    fn admit(&self, token: Option<&str>) -> Result<(), HttpError> {
+        self.requests.lock().map_err(|_| internal())?.admit(token)
+    }
+
+    fn sse_slot(self: &Arc<Self>, token: &str) -> Result<SseSlot, HttpError> {
+        let busy = || HttpError::new(StatusCode::SERVICE_UNAVAILABLE, "too many event streams");
+        let global = self.sse.clone().try_acquire_owned().map_err(|_| busy())?;
+        let key: [u8; 32] = Sha256::digest(token).into();
+        let mut counts = self.sse_credentials.lock().map_err(|_| internal())?;
+        let count = counts.entry(key).or_default();
+        if *count >= SSE_PER_CREDENTIAL {
+            return Err(busy());
+        }
+        *count += 1;
+        Ok(SseSlot {
+            _global: global,
+            state: self.clone(),
+            key,
+        })
+    }
+}
+
+struct SseSlot {
+    _global: OwnedSemaphorePermit,
+    state: Arc<ServerState>,
+    key: [u8; 32],
+}
+
+impl Drop for SseSlot {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.state.sse_credentials.lock()
+            && let Some(count) = counts.get_mut(&self.key)
+        {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.key);
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -204,6 +281,13 @@ struct Revoke {
 #[serde(deny_unknown_fields)]
 struct Rotate {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    session: String,
+    token: String,
+}
+
 enum Operation {
     Create,
     Join(String),
@@ -239,17 +323,18 @@ impl Operation {
         Ok(operation)
     }
 
+    /// Runs the operation and returns the response plus the session it wrote, if any.
     fn execute(
         self,
         store: &SessionStore,
         token: &str,
         body: &[u8],
-    ) -> Result<HttpResponse, HttpError> {
-        match self {
+    ) -> Result<(HttpResponse, Option<String>), HttpError> {
+        let response = match self {
             Self::Create => {
                 let request: Create = parse(body)?;
                 let credentials = store.create(&request.name, &request.owner, request.plan)?;
-                json(StatusCode::CREATED, &credentials)
+                return Ok((json(StatusCode::CREATED, &credentials)?, Some(request.name)));
             }
             Self::Join(name) => {
                 let request: Join = parse(body)?;
@@ -260,57 +345,95 @@ impl Operation {
                     &request.repository,
                     &request.hashes,
                 )?;
-                json(StatusCode::CREATED, &credentials)
+                (json(StatusCode::CREATED, &credentials)?, name)
             }
-            Self::View(name) => json(StatusCode::OK, &store.view(&name, token)?),
+            Self::View(name) => {
+                return Ok((json(StatusCode::OK, &store.view(&name, token)?)?, None));
+            }
             Self::Claim(name) => {
                 let request: Claim = parse(body)?;
-                json(
-                    StatusCode::OK,
-                    &store.claim(&name, token, &request.task_id, request.client.as_deref())?,
-                )
+                let reservation =
+                    store.claim(&name, token, &request.task_id, request.client.as_deref())?;
+                (json(StatusCode::OK, &reservation)?, name)
             }
             Self::Release(name) => {
                 let request: Release = parse(body)?;
                 store.release(&name, token, &request.task_id, &request.reservation_id)?;
-                Ok(response(StatusCode::NO_CONTENT, Bytes::new()))
+                (empty(), name)
             }
             Self::Complete(name) => {
                 let request: Complete = parse(body)?;
                 store.complete(&name, token, &request.task_id, &request.commit)?;
-                Ok(response(StatusCode::NO_CONTENT, Bytes::new()))
+                (empty(), name)
             }
             Self::Rotate(name) => {
                 let _: Rotate = parse(body)?;
-                json(StatusCode::OK, &store.rotate_invitation(&name, token)?)
+                (
+                    json(StatusCode::OK, &store.rotate_invitation(&name, token)?)?,
+                    name,
+                )
             }
             Self::Revoke(name) => {
                 let request: Revoke = parse(body)?;
                 store.revoke(&name, token, &request.member_id)?;
-                Ok(response(StatusCode::NO_CONTENT, Bytes::new()))
+                (empty(), name)
             }
-        }
+        };
+        Ok((response.0, Some(response.1)))
     }
 }
 
 async fn handle(
     state: Arc<ServerState>,
+    permit: &ConnectionPermit,
+    extend: &watch::Sender<bool>,
     request: Request<Incoming>,
 ) -> Result<HttpResponse, HttpError> {
-    if request.method() == Method::GET
-        && request
-            .uri()
-            .path_and_query()
-            .is_some_and(|p| p == "/api/health")
-    {
-        return json(StatusCode::OK, &serde_json::json!({ "status": "ok" }));
+    let route = (
+        request.method().clone(),
+        request.uri().query().is_none(),
+        request.uri().path(),
+    );
+    match route {
+        (Method::GET, true, "/api/health") => {
+            state.admit(None)?;
+            return json(StatusCode::OK, &serde_json::json!({ "status": "ok" }));
+        }
+        (Method::GET, true, path) if asset(path).is_some() => {
+            state.admit(None)?;
+            let (content_type, cache, body) = asset(path).expect("known asset");
+            return Ok(respond(
+                StatusCode::OK,
+                Some(content_type),
+                cache,
+                Full::new(Bytes::from_static(body)).boxed(),
+            ));
+        }
+        (Method::POST, true, "/api/v1/dashboard/login") => return login(state, request).await,
+        (Method::POST, true, "/api/v1/dashboard/logout") => {
+            state.admit(None)?;
+            let mut response = empty();
+            response.headers_mut().insert(
+                SET_COOKIE,
+                format!("{COOKIE_NAME}=; {COOKIE_ATTRIBUTES}; Max-Age=0")
+                    .parse()
+                    .map_err(|_| internal())?,
+            );
+            return Ok(response);
+        }
+        (Method::GET, true, "/api/v1/dashboard/state") => {
+            let (name, token) = dashboard_cookie(&request)?;
+            state.admit(Some(&token))?;
+            let view = blocking(move || Ok(state.store.dashboard(&name, &token)?)).await?;
+            return json(StatusCode::OK, &view);
+        }
+        (Method::GET, true, "/api/v1/dashboard/events") => {
+            return events(state, permit, extend, &request).await;
+        }
+        _ => {}
     }
     let presented_token = bearer(&request).ok();
-    state
-        .requests
-        .lock()
-        .map_err(|_| internal())?
-        .admit(presented_token)?;
+    state.admit(presented_token)?;
     let operation = Operation::from_request(&request)?;
     let token = if matches!(operation, Operation::Join(_)) {
         state.admit_join()?;
@@ -326,26 +449,207 @@ async fn handle(
         token.to_owned()
     };
     let body = if request.method() == Method::POST {
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            Limited::new(request.into_body(), BODY_LIMIT).collect(),
-        )
-        .await
-        .map_err(|_| HttpError::new(StatusCode::REQUEST_TIMEOUT, "request body timed out"))?
-        .map_err(|error| {
-            if error.is::<LengthLimitError>() {
-                HttpError::new(StatusCode::PAYLOAD_TOO_LARGE, "request body is too large")
-            } else {
-                HttpError::new(StatusCode::BAD_REQUEST, "invalid request body")
-            }
-        })?
-        .to_bytes()
+        read_body(request).await?
     } else {
         Bytes::new()
     };
-    tokio::task::spawn_blocking(move || operation.execute(&state.store, &token, &body))
+    blocking(move || {
+        let (response, written) = operation.execute(&state.store, &token, &body)?;
+        if let Some(name) = written
+            && let Ok(version) = state.store.version(&name)
+        {
+            let _ = state.events.send((name, version));
+        }
+        Ok(response)
+    })
+    .await
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, HttpError> + Send + 'static,
+) -> Result<T, HttpError> {
+    tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| internal())?
+}
+
+async fn read_body(request: Request<Incoming>) -> Result<Bytes, HttpError> {
+    Ok(tokio::time::timeout(
+        Duration::from_secs(5),
+        Limited::new(request.into_body(), BODY_LIMIT).collect(),
+    )
+    .await
+    .map_err(|_| HttpError::new(StatusCode::REQUEST_TIMEOUT, "request body timed out"))?
+    .map_err(|error| {
+        if error.is::<LengthLimitError>() {
+            HttpError::new(StatusCode::PAYLOAD_TOO_LARGE, "request body is too large")
+        } else {
+            HttpError::new(StatusCode::BAD_REQUEST, "invalid request body")
+        }
+    })?
+    .to_bytes())
+}
+
+fn asset(path: &str) -> Option<(&'static str, &'static str, &'static [u8])> {
+    Some(match path {
+        "/" => (
+            "text/html; charset=utf-8",
+            "no-cache",
+            include_bytes!("dashboard/index.html"),
+        ),
+        "/app.css" => (
+            "text/css; charset=utf-8",
+            "no-cache",
+            include_bytes!("dashboard/app.css"),
+        ),
+        "/app.js" => (
+            "text/javascript; charset=utf-8",
+            "no-cache",
+            include_bytes!("dashboard/app.js"),
+        ),
+        "/fonts/barlow-condensed-700.woff2" => (
+            "font/woff2",
+            "public, max-age=604800",
+            include_bytes!("dashboard/fonts/barlow-condensed-700.woff2"),
+        ),
+        _ => return None,
+    })
+}
+
+async fn login(
+    state: Arc<ServerState>,
+    request: Request<Incoming>,
+) -> Result<HttpResponse, HttpError> {
+    state.admit(None)?;
+    // Requiring JSON blocks form-based cross-site sign-in.
+    let content_types = request.headers().get_all(CONTENT_TYPE);
+    let mut content_types = content_types.iter();
+    let is_json = content_types
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+    if !is_json || content_types.next().is_some() {
+        return Err(HttpError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "sign-in requires application/json",
+        ));
+    }
+    state.admit_join()?;
+    let login: Login = parse(&read_body(request).await?)?;
+    if !session_format(&login.session) || !token_format(&login.token) {
+        return Err(StoreError::Unauthorized.into());
+    }
+    let cookie = format!(
+        "{COOKIE_NAME}={}:{}; {COOKIE_ATTRIBUTES}; Max-Age=43200",
+        login.session, login.token
+    );
+    blocking(move || {
+        state.store.dashboard(&login.session, &login.token)?;
+        Ok(())
+    })
+    .await?;
+    let mut response = empty();
+    response
+        .headers_mut()
+        .insert(SET_COOKIE, cookie.parse().map_err(|_| internal())?);
+    Ok(response)
+}
+
+async fn events(
+    state: Arc<ServerState>,
+    permit: &ConnectionPermit,
+    extend: &watch::Sender<bool>,
+    request: &Request<Incoming>,
+) -> Result<HttpResponse, HttpError> {
+    let (name, token) = dashboard_cookie(request)?;
+    state.admit(Some(&token))?;
+    // Subscribe before validating so no write between the two is missed.
+    let mut updates = state.events.subscribe();
+    let version = {
+        let (state, name, token) = (state.clone(), name.clone(), token.clone());
+        blocking(move || Ok(state.store.dashboard(&name, &token)?.version)).await?
+    };
+    let slot = state.sse_slot(&token)?;
+    permit.lock().map_err(|_| internal())?.take();
+    extend.send_replace(true);
+    let (mut sender, body) = Channel::<Bytes, Infallible>::new(4);
+    tokio::spawn(async move {
+        let _slot = slot;
+        let end = tokio::time::Instant::now() + SSE_LIFETIME;
+        let mut beat = tokio::time::Instant::now() + SSE_HEARTBEAT;
+        let first = format!("retry: 3000\n\nevent: version\ndata: {version}\n\n");
+        if sender.send_data(first.into()).await.is_err() {
+            return;
+        }
+        loop {
+            let wake = beat.min(end);
+            let changed = match tokio::time::timeout_at(wake, updates.recv()).await {
+                Err(_) if wake >= end => break,
+                Err(_) => {
+                    beat += SSE_HEARTBEAT;
+                    false
+                }
+                Ok(Ok((session, _))) if session != name => continue,
+                // A lagged receiver may have missed this session's version, so the client refetches.
+                Ok(Ok(_)) | Ok(Err(RecvError::Lagged(_))) => true,
+                Ok(Err(RecvError::Closed)) => break,
+            };
+            let current = {
+                let (state, name, token) = (state.clone(), name.clone(), token.clone());
+                blocking(move || Ok(state.store.dashboard(&name, &token)?.version)).await
+            };
+            let Ok(current) = current else { break };
+            let frame = if changed {
+                format!("event: version\ndata: {current}\n\n")
+            } else {
+                ": heartbeat\n\n".to_owned()
+            };
+            if sender.send_data(frame.into()).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut response = respond(
+        StatusCode::OK,
+        Some("text/event-stream"),
+        "no-cache",
+        body.boxed(),
+    );
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", "no".parse().expect("valid header"));
+    Ok(response)
+}
+
+/// Reads the dashboard credential from exactly one `Cookie` header holding exactly one `hc_dash`.
+fn dashboard_cookie(request: &Request<Incoming>) -> Result<(String, String), HttpError> {
+    let headers = request.headers().get_all(COOKIE);
+    let mut headers = headers.iter();
+    let header = headers.next().and_then(|value| value.to_str().ok());
+    let (Some(header), None) = (header, headers.next()) else {
+        return Err(StoreError::Unauthorized.into());
+    };
+    let mut values = header
+        .split(';')
+        .filter_map(|pair| pair.trim().strip_prefix("hc_dash="));
+    let credential = match (values.next(), values.next()) {
+        (Some(value), None) => value.split_once(':'),
+        _ => None,
+    };
+    match credential {
+        Some((name, token)) if session_format(name) && token_format(token) => {
+            Ok((name.to_owned(), token.to_owned()))
+        }
+        _ => Err(StoreError::Unauthorized.into()),
+    }
+}
+
+fn session_format(name: &str) -> bool {
+    (1..=48).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
 }
 
 fn bearer(request: &Request<Incoming>) -> Result<&str, HttpError> {
@@ -376,17 +680,43 @@ fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, HttpError> {
         .map_err(|_| HttpError::new(StatusCode::BAD_REQUEST, "invalid JSON request"))
 }
 
-fn response(status: StatusCode, body: Bytes) -> HttpResponse {
+fn respond(
+    status: StatusCode,
+    content_type: Option<&str>,
+    cache: &str,
+    body: BoxBody<Bytes, Infallible>,
+) -> HttpResponse {
     let mut builder = Response::builder()
         .status(status)
-        .header(CACHE_CONTROL, "no-store");
-    if status != StatusCode::NO_CONTENT {
-        builder = builder.header(CONTENT_TYPE, "application/json");
+        .header(CACHE_CONTROL, cache)
+        .header(CONTENT_SECURITY_POLICY, CSP)
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(REFERRER_POLICY, "no-referrer");
+    if let Some(content_type) = content_type {
+        builder = builder.header(CONTENT_TYPE, content_type);
     }
     if status == StatusCode::TOO_MANY_REQUESTS {
         builder = builder.header(RETRY_AFTER, "60");
     }
-    builder.body(Full::new(body)).expect("valid response")
+    builder.body(body).expect("valid response")
+}
+
+fn response(status: StatusCode, body: Bytes) -> HttpResponse {
+    respond(
+        status,
+        Some("application/json"),
+        "no-store",
+        Full::new(body).boxed(),
+    )
+}
+
+fn empty() -> HttpResponse {
+    respond(
+        StatusCode::NO_CONTENT,
+        None,
+        "no-store",
+        Full::new(Bytes::new()).boxed(),
+    )
 }
 
 fn json(status: StatusCode, payload: &impl Serialize) -> Result<HttpResponse, HttpError> {

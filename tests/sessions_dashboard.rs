@@ -1,0 +1,384 @@
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::thread;
+use std::time::Duration;
+
+use hypercoop::session_server::serve;
+use hypercoop::session_store::SessionStore;
+use serde_json::{Value, json};
+
+const NAME: &str = "dash-session";
+const CSP: &str = "content-security-policy: default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+struct Setup {
+    _directory: tempfile::TempDir,
+    address: SocketAddr,
+    host: Value,
+    member: Value,
+}
+
+fn start() -> Setup {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(&directory.path().join("sessions.sqlite")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let admin = "a".repeat(64);
+    let server_admin = admin.clone();
+    thread::spawn(move || serve(listener, store, &server_admin).unwrap());
+    let hashes =
+        json!({"prd": "a".repeat(64), "architecture": "b".repeat(64), "tasks": "c".repeat(64)});
+    let create = json!({
+        "name": NAME, "owner": "Host",
+        "plan": {"repository": "github.com/team/project", "hashes": hashes, "tasks": [{
+            "id": "T001", "description": "Feature", "completed": false, "dependencies": [],
+            "acceptance": ["AC-001"], "files": ["src/main.rs"], "class": "impl",
+        }]}
+    });
+    let host = call(
+        address,
+        "POST",
+        "/api/v1/sessions",
+        &[&bearer(&admin)],
+        &create,
+    );
+    assert_eq!(host.0, 201);
+    let join = json!({
+        "invitation": host.2["invitation"]["key"], "owner": "Member",
+        "repository": "github.com/team/project", "hashes": hashes,
+    });
+    let member = call(
+        address,
+        "POST",
+        &format!("/api/v1/sessions/{NAME}/join"),
+        &[],
+        &join,
+    );
+    assert_eq!(member.0, 201);
+    Setup {
+        _directory: directory,
+        address,
+        host: host.2,
+        member: member.2,
+    }
+}
+
+fn bearer(token: &str) -> String {
+    format!("Authorization: Bearer {token}")
+}
+
+fn cookie(token: &str) -> String {
+    format!("Cookie: hc_dash={NAME}:{token}")
+}
+
+fn token(credentials: &Value) -> &str {
+    credentials["token"].as_str().unwrap()
+}
+
+fn open(address: SocketAddr, method: &str, path: &str, headers: &[&str], body: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    )
+    .unwrap();
+    for header in headers {
+        write!(stream, "{header}\r\n").unwrap();
+    }
+    write!(stream, "\r\n{body}").unwrap();
+    stream
+}
+
+/// Returns the status, the lowercased head, and the raw body.
+fn raw(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[&str],
+    body: &str,
+) -> (u16, String, Vec<u8>) {
+    let mut response = Vec::new();
+    open(address, method, path, headers, body)
+        .read_to_end(&mut response)
+        .unwrap();
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(response[..split].to_vec())
+        .unwrap()
+        .to_lowercase();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, head, response[split + 4..].to_vec())
+}
+
+fn call(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[&str],
+    body: &Value,
+) -> (u16, String, Value) {
+    let mut headers = headers.to_vec();
+    headers.push("Content-Type: application/json");
+    let (status, head, body) = raw(address, method, path, &headers, &body.to_string());
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
+    (status, head, body)
+}
+
+/// Reads from an event stream until `needle` has appeared `count` times.
+fn read_until(stream: &mut TcpStream, seen: &mut String, needle: &str, count: usize) {
+    let mut buffer = [0; 1024];
+    while seen.matches(needle).count() < count {
+        let read = stream.read(&mut buffer).unwrap();
+        assert!(read > 0, "stream closed early: {seen}");
+        seen.push_str(std::str::from_utf8(&buffer[..read]).unwrap());
+    }
+}
+
+#[test]
+fn dashboard_login_sets_scoped_cookie_and_reads_state() {
+    let setup = start();
+    let address = setup.address;
+    let member = token(&setup.member);
+    let login = "/api/v1/dashboard/login";
+
+    let (status, head, _) = call(
+        address,
+        "POST",
+        login,
+        &[],
+        &json!({"session": NAME, "token": member}),
+    );
+    assert_eq!(status, 204);
+    let set_cookie = head
+        .lines()
+        .find(|line| line.starts_with("set-cookie:"))
+        .unwrap();
+    assert_eq!(
+        set_cookie,
+        format!(
+            "set-cookie: hc_dash={NAME}:{member}; httponly; secure; samesite=strict; path=/api/v1/dashboard; max-age=43200"
+        )
+    );
+
+    let wrong = call(
+        address,
+        "POST",
+        login,
+        &[],
+        &json!({"session": NAME, "token": "f".repeat(64)}),
+    );
+    let missing = call(
+        address,
+        "POST",
+        login,
+        &[],
+        &json!({"session": "no-such-session", "token": member}),
+    );
+    assert_eq!(wrong.0, 401);
+    assert_eq!((wrong.0, &wrong.2), (missing.0, &missing.2));
+    assert!(!wrong.1.contains("set-cookie"));
+
+    let form = raw(
+        address,
+        "POST",
+        login,
+        &["Content-Type: application/x-www-form-urlencoded"],
+        &format!("session={NAME}&token={member}"),
+    );
+    assert_eq!(form.0, 415);
+    assert!(!form.1.contains("set-cookie"));
+
+    let state = "/api/v1/dashboard/state";
+    let (status, _, view) = call(address, "GET", state, &[&cookie(member)], &Value::Null);
+    assert_eq!(status, 200);
+    assert_eq!(view["name"], NAME);
+    assert_eq!(view["member_id"], setup.member["member_id"]);
+    assert_eq!(view["tasks"][0]["status"], "ready");
+    let text = view.to_string();
+    for secret in [
+        member,
+        token(&setup.host),
+        setup.host["invitation"]["key"].as_str().unwrap(),
+    ] {
+        assert!(!text.contains(secret));
+    }
+
+    let member_cookie = cookie(member);
+    let member_bearer = bearer(member);
+    let duplicate_value = format!("Cookie: hc_dash={NAME}:{member}; hc_dash={NAME}:{member}");
+    let malformed = format!("Cookie: hc_dash={NAME}:{}", "F".repeat(64));
+    let bad_name = format!("Cookie: hc_dash=Bad_Name:{member}");
+    for headers in [
+        vec![duplicate_value.as_str()],
+        vec![member_cookie.as_str(), member_cookie.as_str()],
+        vec![malformed.as_str()],
+        vec![bad_name.as_str()],
+        vec![member_bearer.as_str()],
+        vec![],
+    ] {
+        assert_eq!(call(address, "GET", state, &headers, &Value::Null).0, 401);
+    }
+    // The cookie wins over Bearer on dashboard routes.
+    let bad_cookie = format!("Cookie: hc_dash={NAME}:{}", "f".repeat(64));
+    assert_eq!(
+        call(
+            address,
+            "GET",
+            state,
+            &[&bad_cookie, &bearer(member)],
+            &Value::Null
+        )
+        .0,
+        401
+    );
+
+    // Write and legacy read routes ignore the cookie.
+    let claim = format!("/api/v1/sessions/{NAME}/claim");
+    let body = json!({"task_id": "T001"});
+    assert_eq!(
+        call(address, "POST", &claim, &[&cookie(member)], &body).0,
+        401
+    );
+    assert_eq!(
+        call(
+            address,
+            "GET",
+            &format!("/api/v1/sessions/{NAME}"),
+            &[&cookie(member)],
+            &Value::Null
+        )
+        .0,
+        401
+    );
+    assert_eq!(
+        call(address, "POST", &claim, &[&bearer(member)], &body).0,
+        200
+    );
+
+    let (status, head, _) = call(
+        address,
+        "POST",
+        "/api/v1/dashboard/logout",
+        &[],
+        &Value::Null,
+    );
+    assert_eq!(status, 204);
+    assert!(head.contains(
+        "set-cookie: hc_dash=; httponly; secure; samesite=strict; path=/api/v1/dashboard; max-age=0"
+    ));
+}
+
+#[test]
+fn static_assets_are_served_under_strict_headers() {
+    let setup = start();
+    for (path, content_type) in [
+        ("/", "text/html"),
+        ("/app.css", "text/css"),
+        ("/app.js", "text/javascript"),
+        ("/fonts/barlow-condensed-700.woff2", "font/woff2"),
+    ] {
+        let (status, head, body) = raw(setup.address, "GET", path, &[], "");
+        assert_eq!(status, 200, "{path}");
+        assert!(
+            head.contains(&format!("content-type: {content_type}")),
+            "{path}"
+        );
+        assert!(head.contains(&CSP.to_lowercase()), "{path}");
+        assert!(head.contains("x-content-type-options: nosniff"), "{path}");
+        assert!(head.contains("referrer-policy: no-referrer"), "{path}");
+        assert!(head.contains("cache-control:"), "{path}");
+        if path.ends_with("woff2") {
+            assert!(body.starts_with(b"wOF2"));
+        }
+    }
+    let (_, _, html) = raw(setup.address, "GET", "/", &[], "");
+    let html = String::from_utf8(html).unwrap();
+    assert!(html.contains("/app.js") && html.contains("/app.css"));
+    assert!(!html.contains("<style") && !html.contains("<script>"));
+    for path in ["/missing", "/app.js?v=1", "/fonts/other.woff2"] {
+        assert_eq!(raw(setup.address, "GET", path, &[], "").0, 404, "{path}");
+    }
+    assert_eq!(raw(setup.address, "POST", "/app.js", &[], "").0, 404);
+}
+
+#[test]
+fn event_stream_reports_versions_respects_caps_and_closes_on_revocation() {
+    let setup = start();
+    let address = setup.address;
+    let member = token(&setup.member);
+    let host = token(&setup.host);
+    let events = "/api/v1/dashboard/events";
+
+    assert_eq!(raw(address, "GET", events, &[&bearer(member)], "").0, 401);
+
+    let mut stream = open(address, "GET", events, &[&cookie(member)], "");
+    let mut seen = String::new();
+    read_until(&mut stream, &mut seen, "event: version\ndata: ", 1);
+    let head = seen.to_lowercase();
+    assert!(head.starts_with("http/1.1 200"));
+    assert!(head.contains("content-type: text/event-stream"));
+    assert!(head.contains("cache-control: no-cache"));
+    assert!(head.contains("x-accel-buffering: no"));
+    assert!(seen.contains("retry: 3000\n"));
+
+    let claim = call(
+        address,
+        "POST",
+        &format!("/api/v1/sessions/{NAME}/claim"),
+        &[&bearer(member)],
+        &json!({"task_id": "T001"}),
+    );
+    assert_eq!(claim.0, 200);
+    read_until(&mut stream, &mut seen, "event: version\ndata: ", 2);
+    assert!(!seen.contains(member) && !seen.contains("T001"));
+
+    // Two streams per credential; the third is refused.
+    let mut second = open(address, "GET", events, &[&cookie(member)], "");
+    read_until(&mut second, &mut String::new(), "event: version", 1);
+    assert_eq!(raw(address, "GET", events, &[&cookie(member)], "").0, 503);
+
+    // Open streams hand back their connection permits: with 4 streams and 30 idle sockets,
+    // a CLI request is still accepted before the idle sockets time out.
+    let mut host_streams: Vec<_> = (0..2)
+        .map(|_| open(address, "GET", events, &[&cookie(host)], ""))
+        .collect();
+    for host_stream in &mut host_streams {
+        read_until(host_stream, &mut String::new(), "event: version", 1);
+    }
+    let _idle: Vec<_> = (0..30)
+        .map(|_| TcpStream::connect(address).unwrap())
+        .collect();
+    let mut health = open(address, "GET", "/api/health", &[], "");
+    health
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = String::new();
+    health.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"));
+    drop(_idle);
+
+    let revoke = call(
+        address,
+        "POST",
+        &format!("/api/v1/sessions/{NAME}/revoke"),
+        &[&bearer(host)],
+        &json!({"member_id": setup.member["member_id"]}),
+    );
+    assert_eq!(revoke.0, 204);
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest).unwrap();
+    // The host stream stays open and sees the revocation as a new version.
+    read_until(
+        &mut host_streams[0],
+        &mut String::new(),
+        "event: version",
+        1,
+    );
+    assert_eq!(raw(address, "GET", events, &[&cookie(member)], "").0, 401);
+}

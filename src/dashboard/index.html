@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hypercoop session</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+<h1>Hypercoop session</h1>
+<p id="status" role="status"></p>
+<form id="login" hidden>
+<label>Session <input name="session" autocomplete="username" required></label>
+<label>Credential <input name="token" type="password" autocomplete="current-password" required></label>
+<button type="submit">Sign in</button>
+</form>
+<ul id="tasks"></ul>
+</main>
+</body>
+</html>
