@@ -13,6 +13,9 @@ use crate::specs::{self, Task, TaskClass};
 const INVITATION_TTL: u64 = 24 * 60 * 60;
 const MAX_SESSION_MEMBERS: usize = 64;
 const MAX_REVOKED_MEMBERS: usize = 64;
+const MAX_PLAN_TASKS: usize = 200;
+const MAX_PLAN_HISTORY: usize = 50;
+const MAX_SUMMARY_IDS: usize = 50;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -112,6 +115,9 @@ pub struct SessionPlan {
 
 impl SessionPlan {
     fn validate(&self) -> Result<(), StoreError> {
+        if self.tasks.len() > MAX_PLAN_TASKS {
+            return Err(StoreError::Invalid("plan has more than 200 tasks"));
+        }
         if !valid_text(&self.repository, 512) {
             return Err(StoreError::Invalid("invalid repository identity"));
         }
@@ -233,6 +239,35 @@ pub struct SessionView {
     pub completed: BTreeMap<String, Option<String>>,
 }
 
+/// One applied plan revision; id lists are capped at 50 entries each.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PlanRevisionSummary {
+    pub revision: u64,
+    /// Unix seconds.
+    pub time: u64,
+    pub host: String,
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanWarnings {
+    pub critical_path_before: usize,
+    pub critical_path_after: usize,
+    pub tasks_without_files: Vec<String>,
+}
+
+/// Result of validating a candidate plan against a live session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanDiff {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    pub released: Vec<String>,
+    pub warnings: PlanWarnings,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardView {
     pub name: String,
@@ -243,6 +278,8 @@ pub struct DashboardView {
     pub tasks: Vec<DashboardTask>,
     pub members: Vec<DashboardMember>,
     pub revoked: Vec<SessionMember>,
+    pub plan_revision: u64,
+    pub plan_history: Vec<PlanRevisionSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,6 +299,8 @@ pub struct DashboardTask {
     pub commit: Option<String>,
     pub integrated_at: Option<u64>,
     pub integrated_by: Option<String>,
+    /// Latest plan revision that added or changed this task, if any.
+    pub changed_in_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -295,6 +334,17 @@ struct Session {
     integrated_at: BTreeMap<String, u64>,
     #[serde(default)]
     revoked: Vec<SessionMember>,
+    #[serde(default = "first_revision")]
+    plan_revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    plan_history: Vec<PlanRevisionSummary>,
+    // Kept apart from plan_history so the answer survives history truncation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    task_revisions: BTreeMap<String, u64>,
+}
+
+fn first_revision() -> u64 {
+    1
 }
 
 impl Session {
@@ -445,6 +495,9 @@ impl SessionStore {
             completed_by: BTreeMap::new(),
             integrated_at: BTreeMap::new(),
             revoked: Vec::new(),
+            plan_revision: 1,
+            plan_history: Vec::new(),
+            task_revisions: BTreeMap::new(),
         };
         let mut credentials = session.issue_member(owner, SessionRole::Host)?;
         credentials.invitation = Some(session.rotate_invitation()?);
@@ -553,6 +606,7 @@ impl SessionStore {
                     commit: session.completed.get(&task.id).cloned().flatten(),
                     integrated_at: session.integrated_at.get(&task.id).copied(),
                     integrated_by: session.completed_by.get(&task.id).cloned(),
+                    changed_in_revision: session.task_revisions.get(&task.id).copied(),
                 }
             })
             .collect();
@@ -589,6 +643,67 @@ impl SessionStore {
             tasks,
             members,
             revoked: session.revoked.clone(),
+            plan_revision: session.plan_revision,
+            plan_history: session.plan_history.clone(),
+        })
+    }
+
+    /// Previews a plan revision. Host only; never writes and never bumps the version.
+    pub fn check_plan(
+        &self,
+        name: &str,
+        token: &str,
+        candidate: &SessionPlan,
+        release_claims: bool,
+    ) -> Result<PlanDiff, StoreError> {
+        let session = load(&self.connect()?, name)?;
+        require_host(&session, token)?;
+        plan_diff(&session, candidate, release_claims).map(|(diff, _)| diff)
+    }
+
+    /// Applies a plan revision in one transaction, or changes nothing.
+    pub fn revise_plan(
+        &self,
+        name: &str,
+        token: &str,
+        candidate: &SessionPlan,
+        release_claims: bool,
+        base_revision: u64,
+    ) -> Result<PlanDiff, StoreError> {
+        self.update(name, |session| {
+            let host = require_host(session, token)?.id.clone();
+            if base_revision != session.plan_revision {
+                return Err(StoreError::Conflict(format!(
+                    "plan changed; live plan revision is {}",
+                    session.plan_revision
+                )));
+            }
+            let (diff, plan) = plan_diff(session, candidate, release_claims)?;
+            session.plan = plan;
+            for id in &diff.released {
+                session.reservations.remove(id);
+            }
+            session.plan_revision += 1;
+            let revision = session.plan_revision;
+            for id in &diff.removed {
+                session.task_revisions.remove(id);
+            }
+            for id in diff.added.iter().chain(&diff.changed) {
+                session.task_revisions.insert(id.clone(), revision);
+            }
+            let cap = |ids: &[String]| ids.iter().take(MAX_SUMMARY_IDS).cloned().collect();
+            session.plan_history.push(PlanRevisionSummary {
+                revision,
+                time: now()?,
+                host,
+                added: cap(&diff.added),
+                changed: cap(&diff.changed),
+                removed: cap(&diff.removed),
+            });
+            if session.plan_history.len() > MAX_PLAN_HISTORY {
+                session.plan_history.remove(0);
+            }
+            Ok(diff)
         })
     }
 
@@ -764,6 +879,197 @@ impl SessionStore {
         transaction.commit()?;
         Ok(result)
     }
+}
+
+fn id_list<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    ids.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// Pure validation of a candidate plan against the live session (AC-023).
+/// Returns the diff and the normalized plan to store: persisted `completed`
+/// marks follow the server's integration state, not the candidate.
+fn plan_diff(
+    live: &Session,
+    candidate: &SessionPlan,
+    release_claims: bool,
+) -> Result<(PlanDiff, SessionPlan), StoreError> {
+    if candidate.repository != live.plan.repository {
+        return Err(StoreError::Invalid("repository differs from the session"));
+    }
+    // Only validated IDs may appear in error messages.
+    if candidate
+        .tasks
+        .iter()
+        .any(|task| !specs::numbered_id(&task.id, "T"))
+    {
+        return Err(StoreError::Invalid("invalid task"));
+    }
+    let mut normalized = candidate.clone();
+    let mut unintegrated = Vec::new();
+    for task in &mut normalized.tasks {
+        let integrated = live.completed.contains_key(&task.id);
+        if task.completed && !integrated {
+            unintegrated.push(task.id.as_str());
+        }
+        task.completed = integrated;
+    }
+    if !unintegrated.is_empty() {
+        return Err(StoreError::Conflict(format!(
+            "tasks marked completed are not integrated on the server: {}",
+            id_list(unintegrated)
+        )));
+    }
+
+    let live_tasks: Vec<SessionTask> = live.tasks().into_iter().map(SessionTask::from).collect();
+    let live_by_id: BTreeMap<&str, &SessionTask> =
+        live_tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let cand_ids: HashSet<&str> = normalized.tasks.iter().map(|t| t.id.as_str()).collect();
+    let removed: Vec<String> = live_tasks
+        .iter()
+        .filter(|t| !cand_ids.contains(t.id.as_str()))
+        .map(|t| t.id.clone())
+        .collect();
+    let integrated_removed: Vec<&str> = removed
+        .iter()
+        .filter(|id| live.completed.contains_key(*id))
+        .map(String::as_str)
+        .collect();
+    if !integrated_removed.is_empty() {
+        return Err(StoreError::Conflict(format!(
+            "integrated tasks cannot be removed: {}",
+            id_list(integrated_removed)
+        )));
+    }
+    let mut dependents: Vec<&str> = normalized
+        .tasks
+        .iter()
+        .filter(|t| t.dependencies.iter().any(|d| removed.contains(d)))
+        .map(|t| t.id.as_str())
+        .collect();
+    dependents.dedup();
+    if !dependents.is_empty() {
+        return Err(StoreError::Conflict(format!(
+            "cannot remove {}; dependents: {}",
+            id_list(removed.iter().map(String::as_str)),
+            id_list(dependents)
+        )));
+    }
+
+    let frozen: Vec<&str> = normalized
+        .tasks
+        .iter()
+        .filter(|t| live_by_id.get(t.id.as_str()).is_some_and(|old| *old != *t))
+        .filter(|t| live.completed.contains_key(&t.id))
+        .map(|t| t.id.as_str())
+        .collect();
+    if !frozen.is_empty() {
+        return Err(StoreError::Conflict(format!(
+            "integrated tasks cannot be changed: {}",
+            id_list(frozen)
+        )));
+    }
+
+    normalized.validate()?;
+
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    let mut scope_changed: Vec<&SessionTask> = Vec::new();
+    for task in &normalized.tasks {
+        match live_by_id.get(task.id.as_str()) {
+            None => {
+                added.push(task.id.clone());
+                scope_changed.push(task);
+            }
+            Some(old) if *old != task => {
+                changed.push(task.id.clone());
+                if old.files != task.files {
+                    scope_changed.push(task);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    if added.is_empty()
+        && changed.is_empty()
+        && removed.is_empty()
+        && normalized.tasks == live_tasks
+        && normalized.hashes == live.plan.hashes
+    {
+        return Err(StoreError::Conflict(
+            "candidate plan is identical to the live plan".into(),
+        ));
+    }
+
+    let mut released: Vec<String> = removed
+        .iter()
+        .filter(|id| live.reservations.contains_key(*id))
+        .cloned()
+        .collect();
+    for task in &normalized.tasks {
+        let (Some(old), true) = (
+            live_by_id.get(task.id.as_str()),
+            live.reservations.contains_key(&task.id),
+        ) else {
+            continue;
+        };
+        if old.dependencies != task.dependencies
+            || old.files != task.files
+            || old.class != task.class
+            || old.acceptance != task.acceptance
+        {
+            released.push(task.id.clone());
+        }
+    }
+    if !released.is_empty() && !release_claims {
+        return Err(StoreError::Conflict(format!(
+            "claimed tasks need release_claims: {}",
+            id_list(released.iter().map(String::as_str))
+        )));
+    }
+
+    let overlapping: Vec<&str> = scope_changed
+        .iter()
+        .filter(|task| {
+            live.reservations.keys().any(|held| {
+                !released.contains(held)
+                    && *held != task.id
+                    && live_by_id.get(held.as_str()).is_some_and(|other| {
+                        task.class != TaskClass::Research
+                            && other.class != TaskClass::Research
+                            && specs::files_overlap(&task.files, &other.files)
+                    })
+            })
+        })
+        .map(|task| task.id.as_str())
+        .collect();
+    if !overlapping.is_empty() {
+        return Err(StoreError::Conflict(format!(
+            "file scopes overlap active claims: {}",
+            id_list(overlapping)
+        )));
+    }
+
+    let path = |tasks: Vec<Task>| specs::critical_path_len(&tasks).unwrap_or(0);
+    let warnings = PlanWarnings {
+        critical_path_before: path(live.tasks()),
+        critical_path_after: path(normalized.tasks.iter().cloned().map(Task::from).collect()),
+        tasks_without_files: normalized
+            .tasks
+            .iter()
+            .filter(|t| added.contains(&t.id) && t.files.is_empty())
+            .map(|t| t.id.clone())
+            .collect(),
+    };
+    Ok((
+        PlanDiff {
+            added,
+            changed,
+            removed,
+            released,
+            warnings,
+        },
+        normalized,
+    ))
 }
 
 fn load(connection: &Connection, name: &str) -> Result<Session, StoreError> {
