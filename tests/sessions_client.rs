@@ -399,13 +399,16 @@ fn plan_client_child() {
     assert_eq!(report.plan_revision, None);
     assert_eq!(host.plan_revision().unwrap(), 1);
 
-    // Participants cannot check or push.
+    // A non-host member can check and push, but not release claims.
     write_tasks(&peer_root, TASKS_V2);
-    assert_eq!(peer.plan_check(false).unwrap_err().status(), Some(403));
-    assert_eq!(peer.plan_push(false).unwrap_err().status(), Some(403));
+    let report = peer.plan_check(false).unwrap();
+    assert_eq!(report.added, ["T002"]);
+    assert_eq!(report.changed, ["T001"]);
+    assert!(peer.plan_check(true).is_err());
+    assert!(peer.plan_push(true).is_err());
     assert_eq!(host.plan_revision().unwrap(), 1);
 
-    let pushed = host.plan_push(false).unwrap();
+    let pushed = peer.plan_push(false).unwrap();
     assert_eq!(pushed.plan_revision, Some(2));
     assert_eq!(host.plan_revision().unwrap(), 2);
     // The server's message is surfaced for rejected plans (a no-op here).
