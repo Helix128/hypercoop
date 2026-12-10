@@ -10,6 +10,7 @@ use hypercoop::{
     config::{self, DispatchPriority, WorkflowMode},
     contracts::{ApprovalState, Inspection, approval_state, inspect_project},
     dispatch::{self, ClientKind, DispatchOptions},
+    session_client::SharedSession,
     specs::next_eligible_task,
     state::{self, HypercompactEvidenceRef, QaResult},
     usage::{self, UsageEntry},
@@ -208,7 +209,7 @@ fn list_tools() -> Value {
         },
         "additionalProperties": false
     });
-    json!({"tools": [
+    let mut result = json!({"tools": [
         {
             "name": VALIDATE_SPECS,
             "description": "Validate contract structure, workflow mode, and approval status.",
@@ -604,7 +605,32 @@ fn list_tools() -> Value {
             },
             "annotations": {"readOnlyHint": false}
         }
-    ]})
+    ]});
+    for tool in result["tools"].as_array_mut().unwrap() {
+        let name = tool["name"].as_str().unwrap().to_owned();
+        if [GET_READY_TASKS, CLAIM_TASK, RELEASE_TASK].contains(&name.as_str()) {
+            let local = tool["outputSchema"].take();
+            tool["outputSchema"] = json!({"oneOf": [local, {
+                "type": "object", "required": ["backend"],
+                "properties": {"backend": {"const": "shared"}}
+            }]});
+        }
+        if name == RELEASE_TASK {
+            tool["inputSchema"]["properties"]["reservation_id"] =
+                json!({"type": "string", "minLength": 1});
+        }
+    }
+    for (name, action) in [("session_create", "create"), ("session_join", "join")] {
+        result["tools"].as_array_mut().unwrap().push(json!({
+            "name": name,
+            "description": format!("Return the interactive terminal command to {action} a shared session. Enter secrets only in the terminal."),
+            "inputSchema": {"type": "object", "required": ["server", "name", "owner"],
+                "properties": {"server": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}}, "additionalProperties": false},
+            "outputSchema": {"type": "object", "required": ["argv"], "properties": {"argv": {"type": "array", "items": {"type": "string"}}}},
+            "annotations": {"readOnlyHint": true}
+        }));
+    }
+    result
 }
 
 fn call_tool(params: &Value) -> RpcResult {
@@ -619,6 +645,35 @@ fn call_tool(params: &Value) -> RpcResult {
     };
 
     match name {
+        "session_create" | "session_join" => {
+            reject_unknown_keys(args, &["server", "name", "owner"])?;
+            let server = required_non_empty_str(args, "server", "server is required")?;
+            let session_name = required_non_empty_str(args, "name", "name is required")?;
+            let owner = required_non_empty_str(args, "owner", "owner is required")?;
+            let uri: ureq::http::Uri = server
+                .parse()
+                .map_err(|_| rpc_invalid("server must be an origin"))?;
+            if !matches!(uri.scheme_str(), Some("http" | "https"))
+                || uri
+                    .authority()
+                    .is_none_or(|authority| authority.as_str().contains('@'))
+                || !matches!(uri.path(), "" | "/")
+                || uri.query().is_some()
+                || [session_name, owner]
+                    .iter()
+                    .any(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(rpc_invalid("invalid session handoff arguments"));
+            }
+            let action = if name == "session_create" {
+                "create"
+            } else {
+                "join"
+            };
+            Ok(tool_success(
+                json!({"argv": ["hypercoop", "session", action, "--server", server, "--name", session_name, "--owner", owner]}),
+            ))
+        }
         VALIDATE_SPECS => {
             reject_unknown_keys(args, &["root"])?;
             let root = checked_root(args)?;
@@ -634,7 +689,21 @@ fn call_tool(params: &Value) -> RpcResult {
             reject_unknown_keys(args, &["root", "max_parallel"])?;
             let root = checked_root(args)?;
             let max_parallel = optional_positive_usize(args, "max_parallel")?;
-            to_tool_result(state::ready_overview(root, max_parallel))
+            match SharedSession::load(root) {
+                Ok(Some(session)) => match session.view() {
+                    Ok(mut view) => {
+                        if let Some(limit) = max_parallel {
+                            view.ready.truncate(limit);
+                        }
+                        Ok(tool_success(
+                            json!({"backend": "shared", "ready_tasks": view.ready, "reservations": view.reservations, "completed": view.completed}),
+                        ))
+                    }
+                    Err(error) => Ok(tool_error(&error.to_string())),
+                },
+                Ok(None) => to_tool_result(state::ready_overview(root, max_parallel)),
+                Err(error) => Ok(tool_error(&error.to_string())),
+            }
         }
         CLAIM_TASK => {
             reject_unknown_keys(
@@ -651,13 +720,32 @@ fn call_tool(params: &Value) -> RpcResult {
                 false,
                 "allow_overlap must be a boolean",
             )?;
-            to_tool_result(state::claim_task(
-                root,
-                task_id,
-                owner,
-                worktree,
-                allow_overlap,
-            ))
+            match SharedSession::load(root) {
+                Ok(Some(session)) => {
+                    if owner.is_some()
+                        || args.contains_key("worktree")
+                        || args.contains_key("allow_overlap")
+                    {
+                        return Ok(tool_error(
+                            "owner, worktree and allow_overlap are local-only options",
+                        ));
+                    }
+                    match session.claim(task_id) {
+                        Ok(reservation) => Ok(tool_success(
+                            json!({"backend": "shared", "reservation": reservation}),
+                        )),
+                        Err(error) => Ok(tool_error(&error.to_string())),
+                    }
+                }
+                Err(error) => Ok(tool_error(&error.to_string())),
+                Ok(None) => to_tool_result(state::claim_task(
+                    root,
+                    task_id,
+                    owner,
+                    worktree,
+                    allow_overlap,
+                )),
+            }
         }
         RECORD_QA => {
             reject_unknown_keys(
@@ -717,11 +805,37 @@ fn call_tool(params: &Value) -> RpcResult {
             ))
         }
         RELEASE_TASK => {
-            reject_unknown_keys(args, &["root", "task_id", "force"])?;
+            reject_unknown_keys(args, &["root", "task_id", "force", "reservation_id"])?;
             let root = checked_root(args)?;
             let task_id = required_non_empty_str(args, "task_id", "task_id is required")?;
             let force = optional_bool(args, "force", false, "force must be a boolean")?;
-            to_tool_result(state::release_task(root, task_id, force))
+            match SharedSession::load(root) {
+                Ok(Some(session)) => {
+                    if args.contains_key("force") {
+                        return Ok(tool_error("force is a local-only option"));
+                    }
+                    let reservation_id = required_non_empty_str(
+                        args,
+                        "reservation_id",
+                        "reservation_id is required for shared sessions",
+                    )?;
+                    match session.release(task_id, reservation_id) {
+                        Ok(()) => Ok(tool_success(
+                            json!({"backend": "shared", "task_id": task_id, "released": true}),
+                        )),
+                        Err(error) => Ok(tool_error(&error.to_string())),
+                    }
+                }
+                Ok(None) => {
+                    if args.contains_key("reservation_id") {
+                        return Err(rpc_invalid(
+                            "reservation_id is only valid for shared sessions",
+                        ));
+                    }
+                    to_tool_result(state::release_task(root, task_id, force))
+                }
+                Err(error) => Ok(tool_error(&error.to_string())),
+            }
         }
         DISPATCH_PLAN => {
             reject_unknown_keys(
@@ -1103,7 +1217,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_exposes_eleven_tools_with_schemas_and_hints() {
+    fn tools_list_exposes_tools_with_schemas_and_hints() {
         let resp = respond(&json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -1111,7 +1225,7 @@ mod tests {
         }))
         .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 13);
 
         let expected = [
             (VALIDATE_SPECS, true),
@@ -1125,6 +1239,8 @@ mod tests {
             (EVALUATE_AB, false),
             (GET_QA_PACKET, true),
             (RECORD_USAGE, false),
+            ("session_create", true),
+            ("session_join", true),
         ];
         for (name, read_only) in expected {
             let tool = tools
