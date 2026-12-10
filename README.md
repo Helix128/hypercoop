@@ -22,6 +22,8 @@ Set `HYPERCOOP_VERSION` to pin a tag and `HYPERCOOP_INSTALL_DIR` to change the d
 curl -fsSL https://raw.githubusercontent.com/Helix128/hypercompact/main/scripts/install-release.sh | sh && hypercomp install
 ```
 
+On Windows 11 (client only, see [platform support](docs/sessions.md#platform-support)), run `scripts/install.ps1` from PowerShell; it also checksum-verifies the release. macOS is not supported.
+
 Or build from source (Rust 2024 edition): `cargo install --path . --locked`.
 
 The installer also sets Hypercoop up for your user, so it works in every project without per-repo setup: it registers the MCP server (`~/.claude.json`, `~/.codex/config.toml`, `~/.gemini/config/mcp_config.json`) and writes the rules, the `discovery` skill and the agent profiles under `~/.claude` and `~/.codex`/`~/.agents`. Set `HYPERCOOP_SKIP_SETUP=1` to skip that step. To redo it by hand:
@@ -158,8 +160,10 @@ hypercoop session dashboard                                  # prints the addres
 
 After `session create` or `session join`, the CLI opens the dashboard in your browser already signed in through a single-use, 60-second ticket; pass `--no-browser` to skip it.
 
-A session is a long-lived workspace for one repository and one team, not a snapshot of one plan. When the plan changes, the host edits `docs/TASKS.md` and runs `hypercoop session plan check` to preview and `hypercoop session plan push` to apply a new plan revision; the same works from the agent chat through the `session_plan` tool, with the human approving the push. Create a new session only for a different repository or a different team. Claim holders report progress with `hypercoop session progress` or the `session_progress` tool, using the optional `subtasks:` field on task lines, and the dashboard labels each bar as integrated, derived from subtasks, or self-reported.
+A session is a long-lived workspace for one repository and one team, not a snapshot of one plan. When the plan changes, any active member edits `docs/TASKS.md` and runs `hypercoop session plan check` to preview (added, changed, removed, and released tasks) and `hypercoop session plan push` to apply a new plan revision (only `--release-claims` is host only); the same works from the agent chat through the `session_plan` tool, with the human approving the push. Create a new session only for a different repository or a different team. Claim holders report progress with `hypercoop session progress` or the `session_progress` tool, using the optional `subtasks:` field on task lines, and the dashboard labels each bar as integrated, derived from subtasks, or self-reported.
 
 The server owner, who holds the admin secret, also has a separate admin dashboard that lists every session with its status and size and can delete one after typing its name. Open it with `hypercoop admin dashboard`, or use `hypercoop admin list` and `hypercoop admin delete <name>` in a terminal. Deletion is irreversible, and the server must be upgraded first because an older one answers 404 on the admin routes. The secret is read only from a private file, never from a URL or the page, and a process running as the same user can still reach it; see the [admin dashboard](docs/sessions.md#admin-dashboard) for the security model and trust limit.
+
+Linux supports everything. Windows 11 is client only: it can join, leave, use the dashboard, trust, plan, progress, and complete, and rotate or revoke by role, but `serve`, `admin *`, and `session create` need Linux and fail with a one-line message. "Admin" means the server operator. macOS is not supported.
 
 See [shared sessions](docs/sessions.md) for solo and team setup, plan revisions, progress, the dashboards, upgrades, recovery, and the deployment checklist.

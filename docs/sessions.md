@@ -18,7 +18,7 @@ That works once you have done a one-time setup, which keeps secrets in files onl
 
 Loopback servers (`127.0.0.1`, `[::1]`, `localhost`) are always trusted. Any other server must use HTTPS and be listed in `<config>/hypercoop/trusted-servers`, one origin per line. Blank lines and `#` comments are allowed; one malformed line makes Hypercoop ignore the whole file and refuse. If the server is not trusted yet and your MCP client supports form elicitation (protocol 2025-06-18 or later), the tool asks you through the client's own prompt to approve that exact HTTPS origin; the prompt appears only when a valid secret file exists, and it shows only the origin. Only an explicit accept adds the origin to `trusted-servers` and continues. Decline, cancel, no answer within 120 seconds, or a client without elicitation ends in an error naming the origin and the `hypercoop session trust <origin>` command to run instead. While the prompt is open, Hypercoop answers no other requests. The agent cannot approve for you: no tool or argument adds a trusted server, and the approval only travels through the client's prompt. Instead of the default file you can also tell the agent a path: both tools accept a `secret_file` argument, and the CLI accepts `--secret-file <path>`.
 
-Hypercoop refuses a secret file, or a `trusted-servers` file, that is a symbolic link, is not a regular file, is not owned by you, is readable by anyone else, is larger than 4096 bytes (64 KiB for `trusted-servers`), or does not contain only the secret. On these failures the tool returns an error that names the problem, never the content; it does not fall back to asking for the secret in chat. It falls back to returning the terminal command only when no secret file exists at all. Secret files are not supported on Windows.
+Hypercoop refuses a secret file, or a `trusted-servers` file, that is a symbolic link, is not a regular file, is not owned by you, is readable by anyone else, is larger than 4096 bytes (64 KiB for `trusted-servers`), or does not contain only the secret. On these failures the tool returns an error that names the problem, never the content; it does not fall back to asking for the secret in chat. It falls back to returning the terminal command only when no secret file exists at all. On Windows the same rules apply through ACLs (see [Platform support](#platform-support)).
 
 The invitation created by the tool is written to `<config>/hypercoop/last-invitation` (mode 600) and only the path is shown. Open the file yourself and share its contents privately; invitations expire. After the action succeeds, the browser opens on your dashboard already signed in.
 
@@ -150,30 +150,30 @@ Requires a server upgraded to this release: an older server answers 404 on `/adm
 
 ## Revise the plan
 
-The plan stays in Git; the session holds the validated snapshot of the host's checkout. When the plan changes, for example at a hackathon where the goal shifts, the host revises the live plan instead of creating a session:
+The plan stays in Git; the session holds the validated snapshot of the host's checkout. When the plan changes, for example at a hackathon where the goal shifts, any active member revises the live plan instead of creating a session:
 
-1. Edit `docs/TASKS.md` (and the PRD and architecture if needed) in the host's clone.
-2. Preview with `hypercoop session plan check`. It sends the plan to the server and reports what would be added, changed, removed, and released, plus warnings (critical path length before and after, new tasks without `files:`). Nothing is written.
+1. Edit `docs/TASKS.md` (and the PRD and architecture if needed) in your clone.
+2. Preview with `hypercoop session plan check`. It sends the plan to the server and lists the added, changed, removed, and released tasks, plus warnings (critical path length before and after, new tasks without `files:`). Nothing is written.
 3. Apply with `hypercoop session plan push`. The terminal command reads the live revision when it runs and sends it with the plan, so a push is rejected only if the plan changes between that read and the server's check. Run `check` first to see what you are about to apply. In the agent chat the push is bound to the exact plan and revision that the human approved, so a concurrent change gives a conflict instead of applying something unreviewed.
 
 ```sh
-hypercoop session plan check [--release-claims] [--json]
+hypercoop session plan check [--release-claims] [--json]   # --release-claims: host only
 hypercoop session plan push [--release-claims] [--json]
 ```
 
-A push bumps the plan revision, and the dashboard shows the new revision and keeps a history of the last 50 revisions (revision, time, host, and the added, changed, and removed task IDs). The server applies a revision completely or rejects it whole. It refuses a plan that:
+A push bumps the plan revision, and the dashboard shows the new revision and keeps a history of the last 50 revisions (revision, time, member, and the added, changed, and removed task IDs). The server applies a revision completely or rejects it whole. It refuses a plan that:
 
 - has duplicate task IDs, a dependency on an unknown task, a task depending on itself, or a dependency cycle;
 - removes a task that remaining tasks depend on (the error names the dependents);
 - removes or changes an integrated task, or gives one an unfinished dependency. The server's own record of what is integrated decides, so `[x]` marks in your file are ignored for integrated tasks, and marking a task `[x]` that the server has not integrated is rejected;
-- removes a claimed task or changes its dependencies, files, class, or criteria, or gives it a dependency that is not yet integrated, unless you pass `--release-claims`, which releases those claims in the same transaction. A description-only change to a claimed task is allowed;
+- removes a claimed task or changes its dependencies, files, class, or criteria, or gives it a dependency that is not yet integrated, unless the host passes `--release-claims`, which releases those claims in the same transaction (releasing other members' claims is host only, and any other member passing it gets an error). A description-only change to a claimed task is allowed;
 - adds file scopes that overlap the files of other active claims (this check applies to implementation tasks and skips research tasks);
 - has more than 200 tasks, more than 20 subtasks on a task, or is identical to the live plan (a no-op does not bump the revision);
 - is based on a stale revision, or belongs to a different repository identity.
 
-Only the host can run `plan check` and `plan push`; both work even though the host's checkout differs from the live plan, and after a push the host's checkout is the live plan. Participants keep working with read-only commands such as `hypercoop ready`, which print a notice when their checkout differs from the live plan. A mutating call (`claim`, `release`, `progress`) fails with an error that names the live revision; update the checkout (pull the host's commit with the new contracts) and retry. Claims released by `--release-claims` disappear from their holders, who see it on their next `ready`.
+Any active member can run `plan check` and `plan push`; revoked members cannot. Only `--release-claims` is host only. Both work even though your checkout differs from the live plan, and after a push the pusher's checkout is the live plan, so other members update theirs from Git. The preview and the push response list every task the push would remove or change, so a stale checkout is visible before it applies. Other members keep working with read-only commands such as `hypercoop ready`, which print a notice when their checkout differs from the live plan. A mutating call (`claim`, `release`, `progress`) fails with an error that names the live revision; update the checkout (pull the pusher's commit with the new contracts) and retry. Claims released by `--release-claims` disappear from their holders, who see it on their next `ready`.
 
-From the agent chat, the `session_plan` MCP tool takes `action` of `check` or `push` and an optional `release_claims`. `check` returns the preview. `push` asks the human to approve through the client's own prompt, which names the session, the revision numbers, and the counts and IDs of added, changed, removed, and released tasks and the warnings. Only an explicit accept applies the revision. If you decline or cancel, or the client has no elicitation support, the tool returns an error that includes the `hypercoop session plan push` command to run in a terminal. A member who is not the host gets an error from the server without that command, because only the host can push. No argument can approve the push.
+From the agent chat, the `session_plan` MCP tool takes `action` of `check` or `push` and an optional `release_claims`. `check` returns the preview. `push` asks the human to approve through the client's own prompt, which names the session, the revision numbers, and the counts and IDs of added, changed, removed, and released tasks and the warnings. Only an explicit accept applies the revision. If you decline or cancel, or the client has no elicitation support, the tool returns an error that includes the `hypercoop session plan push` command to run in a terminal. A non-host member who asks for `release_claims` gets an error that includes the `hypercoop session plan push --release-claims` command, because only the host can release claims; the host runs it in a terminal. No argument can approve the push.
 
 A server and clients that predate plan revisions cannot read a `TASKS.md` that uses `subtasks:`; upgrade them together (see [Upgrades](#upgrades)).
 
@@ -195,6 +195,39 @@ hypercoop session progress T006 --percent 40
 `--subtasks` lists the zero-based indexes of the finished subtasks (0 is the first subtask, so `--subtasks 0,1` marks the first two; the `1,2` in the command's usage line is only a format example) and replaces the earlier list; indexes must be in range. `--percent` (0 to 100) is accepted only for a task with no subtasks. `--note` is at most 140 characters, without control characters. The MCP tool `session_progress` takes `task`, `subtasks_done`, `percent`, and `note`, and uses your live claim. Only the claim holder can report, and only on a claimed task: unclaimed and integrated tasks are rejected.
 
 The server derives the displayed percent. An integrated task is 100. A task with subtasks shows finished subtasks over total. Any other task shows the self-reported percent, or no percent if none was reported; Hypercoop does not invent a number. Progress is self-reported by the holder and labelled that way on the dashboard; only integration is verified. It is cleared when the claim is released, revoked, or completed, and when a plan revision changes the task's subtasks.
+
+## Platform support
+
+| Platform | Support |
+| --- | --- |
+| Linux (amd64, arm64) | Full: server, admin, and client |
+| Windows 11 (amd64) | Client only |
+| macOS | Not supported |
+
+Here "admin" means the server operator, who holds the admin secret. The host and client split follows from that:
+
+- **Server operator, Linux only:** `serve`, every `admin` command, and creating a session (`session create`, MCP `session_create`). On Windows these fail before any file or network access, with a non-zero exit and one line naming the command and saying it needs Linux.
+- **Client, Linux and Windows:** the local contract workflow (`init`, `validate`, `dispatch`, `ready`, `claim`, `record-qa`, `complete`, `release`, `setup`, `doctor`, `update`), `session join`, `leave`, `dashboard`, `trust`, `plan check`, `plan push`, `progress`, and `session complete`, with the matching MCP tools.
+- **By role, not platform:** `session rotate` and `session revoke` need the host role and work from Windows too.
+
+Line endings never change a contract or plan hash, so LF and CRLF checkouts (including Git `autocrlf`) agree across platforms.
+
+### Windows setup
+
+1. Install from PowerShell with `scripts/install.ps1` (checksum-verified), or later with `hypercoop update`. Download the script from the repository first and read it before running it.
+2. Install Git for Windows; the Git hooks need it.
+3. Join with `hypercoop session join --secret-file <path>`. There is no private terminal prompt on Windows, so `--secret-file` is the only way to give the invitation key. Where there is no terminal device the dashboard link is printed to standard error.
+4. Hypercoop keeps credentials, the invitation, and `trusted-servers` under `%USERPROFILE%\.config\hypercoop`.
+
+Private-file rule: a credential or secret file, and its directory, must be owned by you, and only you, SYSTEM, and Administrators may have access. Everyone, Users, and Authenticated Users are refused, as are links, reparse points, and volumes without ACLs. Any failure of the check is a refusal, and the message never includes a token or file contents.
+
+Windows caveats:
+
+- Each ACL check starts PowerShell and takes 1 to 3 seconds.
+- A shell running as Administrator creates files owned by Administrators, which are refused. Use a normal shell.
+- The check runs by path right after the file is opened, so a small swap window remains if another account can write to the parent directory.
+- PowerShell constrained-language mode blocks the check, and Hypercoop fails closed.
+- Gate commands run there use `cmd` syntax, not `sh`.
 
 ## Upgrades
 
