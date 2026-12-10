@@ -7,6 +7,17 @@
 
 Shared sessions coordinate task state, not source files or remote execution. Each participant needs a separate clone of the same repository, matching validated contracts and an `origin` remote identifying that repository. The session snapshots the plan; create a new session if the plan changes. Existing local mode continues when no session is linked.
 
+## Do it from your agent chat
+
+Serving, creating or joining a session, and the task loop can all be driven from your agent chat, so you only touch a terminal for the secret prompts:
+
+- **Serve.** Ask the agent to start the server. It can create the admin token file without printing it (`umask 077; openssl rand -hex 32 > <file>`), run `hypercoop serve` in the background, and check `/api/health`.
+- **Create or join.** Ask the agent to create or join a session. It calls the `session_create` or `session_join` MCP tool, which returns the exact command and never handles a secret. Run that command in a terminal, then type the admin token or invitation key at the hidden prompt. The prompt and the invitation key use the terminal device directly rather than standard output, so they never enter the conversation. The command needs a real terminal; a shell without one, including an agent's background shell, fails with "No such device or address".
+- **Work.** Once the clone is linked, ask the agent to claim, release, and list ready tasks; the `get_ready_tasks`, `claim_task`, and `release_task` MCP tools use the session.
+- **Dashboard.** `hypercoop session dashboard` prints your credential to standard output, so run it yourself in a terminal rather than through the agent.
+
+The sections below show the underlying commands.
+
 ## Run the server
 
 Run the server with a persistent database and an admin token file containing a high-entropy secret, such as the output of `openssl rand -hex 32` (64 lowercase hexadecimal characters):

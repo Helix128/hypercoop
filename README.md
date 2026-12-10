@@ -109,4 +109,6 @@ hypercoop session create --server http://127.0.0.1:8787 --name my-project --owne
 hypercoop session dashboard                                  # prints the address and your sign-in
 ```
 
+You can drive serving, joining, and the task loop from your agent chat. The agent starts the server and fetches the create or join command; you run that command in a terminal and enter secrets at its hidden prompt.
+
 See [shared sessions](docs/sessions.md) for solo and team setup, the dashboard, upgrades, recovery, and the deployment checklist.
