@@ -839,6 +839,7 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
         assert_eq!(tool["inputSchema"]["properties"]["root"]["type"], "string");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         let output = &tool["outputSchema"];
+        assert_eq!(output["type"], "object");
         let local_output = output.get("oneOf").map_or(output, |choices| &choices[0]);
         assert_eq!(local_output["type"], "object");
         assert!(
@@ -853,6 +854,7 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["outputSchema"]["type"], "object");
         assert!(
             tool["outputSchema"]["required"]
                 .as_array()

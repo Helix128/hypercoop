@@ -610,7 +610,7 @@ fn list_tools() -> Value {
         let name = tool["name"].as_str().unwrap().to_owned();
         if [GET_READY_TASKS, CLAIM_TASK, RELEASE_TASK].contains(&name.as_str()) {
             let local = tool["outputSchema"].take();
-            tool["outputSchema"] = json!({"oneOf": [local, {
+            tool["outputSchema"] = json!({"type": "object", "oneOf": [local, {
                 "type": "object", "required": ["backend"],
                 "properties": {"backend": {"const": "shared"}}
             }]});
