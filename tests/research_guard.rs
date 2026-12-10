@@ -168,7 +168,7 @@ fn tasks_md_case(edit: impl Fn(&str) -> String) -> Result<(), String> {
 
 #[test]
 fn tasks_md_checkbox_flip_allowed() {
-    tasks_md_case(|t| t.replace("- [ ] T001", "- [X] T002")).unwrap();
+    tasks_md_case(|t| t.replace("- [ ] T002", "- [X] T002")).unwrap();
 }
 
 #[test]
