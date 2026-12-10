@@ -830,7 +830,7 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
     client.initialize();
     let list = client.request(2, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 15);
     for (tool, name, required_field, read_only) in [
         (&tools[0], "validate_specs", "valid_structure", true),
         (&tools[1], "get_next_task", "next_task", true),
@@ -1691,7 +1691,7 @@ fn mcp_full_seven_tool_lifecycle() {
     client.initialize();
 
     let list = client.request(2, "tools/list", json!({}));
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 15);
 
     // Auto mode validate_specs -> can_proceed = true.
     assert_eq!(

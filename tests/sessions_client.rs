@@ -471,6 +471,41 @@ fn plan_client_child() {
             .is_ok()
     );
     assert!(SharedSession::load(&peer_root).unwrap().is_some());
+
+    // A proposal is captured once: a later local edit is not pushed (revision 3 -> 4).
+    let line =
+        |id: &str| format!("- [ ] {id}: Extra | depends: - | accepts: AC-001 | files: {id}.txt\n");
+    let base = format!("{released}{}", line("T003"));
+    write_tasks(&host_root, &base);
+    let proposal = host.prepare_plan_push(false).unwrap();
+    assert_eq!(
+        (proposal.base_revision, &proposal.report.added[..]),
+        (3, &["T003".to_string()][..])
+    );
+    write_tasks(&host_root, &format!("{base}{}", line("T004")));
+    let pushed = host.push_proposal(&proposal).unwrap();
+    assert_eq!(
+        (pushed.plan_revision, &pushed.added[..]),
+        (Some(4), &["T003".to_string()][..])
+    );
+    let left = host.plan_check(false).unwrap();
+    assert_eq!(
+        left.added,
+        ["T004"],
+        "the edit made after prepare was pushed"
+    );
+
+    // A plan changed on the server after prepare makes the push fail without overwriting.
+    let stale = host.prepare_plan_push(false).unwrap();
+    write_tasks(
+        &host_root,
+        &format!("{base}{}{}", line("T004"), line("T005")),
+    );
+    assert_eq!(host.plan_push(false).unwrap().plan_revision, Some(5));
+    let error = host.push_proposal(&stale).unwrap_err();
+    assert_eq!(error.status(), Some(409), "{error}");
+    assert!(error.to_string().contains("revision is 5"), "{error}");
+    assert_eq!(host.plan_revision().unwrap(), 5);
 }
 
 #[test]
