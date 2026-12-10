@@ -647,11 +647,22 @@ fn apply_identity_fallback(root: &Path, cmd: &mut Command) {
     }
 }
 
+/// Argument text for `cmd.exe` that runs `script` with its quotes intact: `/S` makes cmd
+/// strip exactly the outer pair added here and leave the script's own quotes alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_cmd_line(script: &str) -> String {
+    format!("/S /C \"{script}\"")
+}
+
+/// On Windows the gate command runs under `cmd.exe` (`&&` works, `sh` syntax does not). The
+/// script goes through `raw_arg` because `Command::args` would re-quote it for the MSVC
+/// argument rules, which `cmd.exe` does not follow.
 fn run_shell_command(cwd: &Path, script: &str) -> Result<Output, String> {
     #[cfg(windows)]
     let mut cmd = {
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.args(["/C", script]);
+        c.raw_arg(windows_cmd_line(script));
         c
     };
     #[cfg(not(windows))]
@@ -739,6 +750,24 @@ fn combine_output(output: &Output) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_cmd_line_keeps_script_quotes() {
+        assert_eq!(
+            windows_cmd_line(r#"echo "a b" && cargo test"#),
+            r#"/S /C "echo "a b" && cargo test""#
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gate_command_with_quotes_runs_under_cmd() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_shell_command(dir.path(), r#""cmd" /C echo "a b" && echo done"#).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("\"a b\"") && text.contains("done"), "{text}");
+    }
 
     fn git(cwd: &Path, args: &[&str]) {
         let output = Command::new("git")

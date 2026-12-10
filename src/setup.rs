@@ -93,8 +93,10 @@ pub(crate) fn run_in(
     let mut notices = Vec::new();
     if let Some(target) = options.target {
         let root = if options.global {
-            global_home
-                .ok_or_else(|| "set HYPERCOOP_HOME or HOME to an absolute path".to_owned())?
+            global_home.ok_or_else(|| {
+                let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+                format!("set HYPERCOOP_HOME or {key} to an absolute path")
+            })?
         } else {
             project_root
         };

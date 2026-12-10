@@ -58,6 +58,9 @@ pub(crate) fn run_with(
             "{tool} --version: {}",
             detected.as_deref().unwrap_or("not found")
         );
+        if tool == "git" && detected.is_none() && cfg!(windows) {
+            println!("git: install Git for Windows; it provides git and the sh that runs hooks");
+        }
     }
     for &(target, name) in targets {
         let state = status::target_status_in(root, target)?;
