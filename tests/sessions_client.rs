@@ -404,8 +404,13 @@ fn plan_client_child() {
     let report = peer.plan_check(false).unwrap();
     assert_eq!(report.added, ["T002"]);
     assert_eq!(report.changed, ["T001"]);
-    assert!(peer.plan_check(true).is_err());
-    assert!(peer.plan_push(true).is_err());
+    for error in [
+        peer.plan_check(true).unwrap_err(),
+        peer.plan_push(true).unwrap_err(),
+    ] {
+        assert_eq!(error.status(), Some(400), "{error}");
+        assert!(error.to_string().contains("only the host"), "{error}");
+    }
     assert_eq!(host.plan_revision().unwrap(), 1);
 
     let pushed = peer.plan_push(false).unwrap();

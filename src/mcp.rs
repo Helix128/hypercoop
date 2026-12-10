@@ -233,6 +233,17 @@ fn elicit(context: &mut Context, message: &str) -> bool {
     }
 }
 
+/// A non-host `release_claims` request is refused by the server; add the exact command for the host.
+fn plan_error(error: impl std::fmt::Display, action: &str, release: bool) -> Value {
+    let text = error.to_string();
+    if release && text.contains("only the host") {
+        return tool_error(&format!(
+            "{text}; ask the human host to run `hypercoop session plan {action} --release-claims`"
+        ));
+    }
+    tool_error(&text)
+}
+
 /// `check` is read-only. `push` needs the human's elicitation approval of a prompt built here
 /// from a fresh check; anything else returns an error with the CLI command and pushes nothing.
 fn session_plan(context: &mut Context, root: &Path, action: &str, release: bool) -> Value {
@@ -244,7 +255,7 @@ fn session_plan(context: &mut Context, root: &Path, action: &str, release: bool)
     if action == "push" {
         let proposal = match session.prepare_plan_push(release) {
             Ok(proposal) => proposal,
-            Err(error) => return tool_error(&error.to_string()),
+            Err(error) => return plan_error(error, "push", release),
         };
         let flag = if release { " --release-claims" } else { "" };
         let report = &proposal.report;
@@ -281,7 +292,7 @@ fn session_plan(context: &mut Context, root: &Path, action: &str, release: bool)
     }
     let report = match session.plan_check(release) {
         Ok(report) => report,
-        Err(error) => return tool_error(&error.to_string()),
+        Err(error) => return plan_error(error, "check", release),
     };
     tool_success(plan_output("check", &report))
 }
