@@ -821,3 +821,86 @@ fn error_bodies_carry_no_descriptions() {
         assert!(!text.contains(&t.host) && !text.contains(&t.member));
     }
 }
+
+/// Open dashboard event stream that counts the version events pushed after each action.
+struct Events(TcpStream);
+
+impl Events {
+    fn open(t: &Team) -> Self {
+        let mut stream = TcpStream::connect(t.address).unwrap();
+        write!(
+            stream,
+            "GET /api/v1/dashboard/events HTTP/1.1\r\nHost: localhost\r\nCookie: {}\r\n\r\n",
+            t.cookie()
+        )
+        .unwrap();
+        let mut events = Self(stream);
+        // The first frame is the current version.
+        assert_eq!(events.drain(Duration::from_millis(1500)), 1);
+        events
+    }
+
+    /// Counts version events that arrive until the stream is quiet for `quiet`.
+    fn drain(&mut self, quiet: Duration) -> usize {
+        self.0.set_read_timeout(Some(quiet)).unwrap();
+        let (mut seen, mut buffer) = (String::new(), [0; 1024]);
+        while let Ok(read) = self.0.read(&mut buffer) {
+            assert!(read > 0, "stream closed");
+            seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+        seen.matches("event: version").count()
+    }
+
+    fn after(&mut self) -> usize {
+        self.drain(Duration::from_millis(700))
+    }
+}
+
+#[test]
+fn successful_writes_publish_one_event_and_everything_else_none() {
+    let t = team();
+    let mut events = Events::open(&t);
+    let host = Some(t.host.as_str());
+    let member = Some(t.member.as_str());
+    let check = json!({"plan": revised(), "release_claims": false});
+    let bad = {
+        let mut bad = revised();
+        bad["tasks"][2]["dependencies"] = json!(["T404"]);
+        bad
+    };
+
+    assert_eq!(t.post("plan-check", host, &check).0, 200);
+    assert_eq!(events.after(), 0, "plan-check success");
+    assert_eq!(
+        t.post(
+            "plan-check",
+            host,
+            &json!({"plan": bad, "release_claims": false})
+        )
+        .0,
+        400
+    );
+    assert_eq!(t.post("plan-check", member, &check).0, 403);
+    assert_eq!(events.after(), 0, "plan-check failures");
+
+    let push = |base: u64, plan: &Value| json!({"plan": plan, "release_claims": false, "base_revision": base});
+    assert_eq!(t.post("plan", host, &push(9, &revised())).0, 409);
+    assert_eq!(t.post("plan", host, &push(1, &bad)).0, 400);
+    assert_eq!(t.post("plan", member, &push(1, &revised())).0, 403);
+    assert_eq!(events.after(), 0, "plan failures");
+
+    assert_eq!(t.post("plan", host, &push(1, &revised())).0, 200);
+    assert_eq!(events.after(), 1, "plan success");
+
+    // Progress: unclaimed and wrong claim fail silently, then one event on success.
+    let unclaimed = json!({"task": "T001", "claim": "x", "percent": 5});
+    assert!(t.post("progress", member, &unclaimed).0 >= 400);
+    let (_, _, claim) = t.post("claim", member, &json!({"task_id": "T002"}));
+    events.after();
+    let wrong = json!({"task": "T002", "claim": "nope", "percent": 5});
+    assert!(t.post("progress", member, &wrong).0 >= 400);
+    assert_eq!(events.after(), 0, "progress failures");
+    let ok = json!({"task": "T002", "claim": claim["id"], "percent": 5});
+    assert_eq!(t.post("progress", member, &ok).0, 200);
+    assert_eq!(events.after(), 1, "progress success");
+}
