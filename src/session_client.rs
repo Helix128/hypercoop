@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use ureq::http::{HeaderValue, Method, Request, Uri, uri::Authority};
 
 use crate::config::{self, WorkflowMode};
-use crate::contracts::{self, Hashes};
+use crate::contracts;
 use crate::session_store::{Credentials, Invitation, Reservation, SessionPlan, SessionView};
 
 const REQUEST_LIMIT: usize = 256 * 1024;
@@ -53,7 +53,46 @@ struct Binding {
     name: String,
     token: String,
     repository: String,
-    hashes: Hashes,
+    /// Old bindings stored the contract hashes; they are ignored and never written.
+    #[serde(default, skip_serializing)]
+    #[allow(dead_code)]
+    hashes: Option<serde::de::IgnoredAny>,
+}
+
+/// Outcome of a plan check or push as the server reports it.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PlanReport {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    pub released: Vec<String>,
+    pub warnings: PlanWarnings,
+    /// Only a push reports the new revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PlanWarnings {
+    pub critical_path_before: usize,
+    pub critical_path_after: usize,
+    pub tasks_without_files: Vec<String>,
+}
+
+/// Server answer to a progress report: the task's derived progress.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProgressReport {
+    pub task: String,
+    pub subtasks: Vec<String>,
+    pub subtasks_done: Vec<u32>,
+    pub progress_percent: Option<u8>,
+    pub progress_kind: Option<String>,
+    pub progress_note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LiveState {
+    plan_revision: u64,
 }
 
 struct Repository {
@@ -77,12 +116,6 @@ impl SharedSession {
         let Some(binding) = read_binding(&path)? else {
             return Ok(None);
         };
-        let plan = repository.plan()?;
-        if plan.repository != binding.repository || plan.hashes != binding.hashes {
-            return Err(ClientError::local(
-                "the repository or contract version differs from the shared session",
-            ));
-        }
         Ok(Some(Self {
             repository,
             binding,
@@ -121,7 +154,7 @@ impl SharedSession {
         owner: &str,
         invitation: &str,
     ) -> Result<(), ClientError> {
-        let (path, mut binding, _) = prepare(root, server, name)?;
+        let (path, mut binding, plan) = prepare(root, server, name)?;
         validate_secret(invitation)?;
         let response = request(
             &binding.server,
@@ -132,7 +165,7 @@ impl SharedSession {
                 "invitation": invitation,
                 "owner": owner,
                 "repository": binding.repository,
-                "hashes": binding.hashes
+                "hashes": plan.hashes
             })),
             201,
         )?;
@@ -202,15 +235,103 @@ impl SharedSession {
             200,
         )?;
         let view: SessionView = decode(&body)?;
-        if view.repository != self.binding.repository || view.hashes != self.binding.hashes {
+        if view.repository != self.binding.repository {
             return Err(ClientError::local(
-                "the server returned a different repository or contract version",
+                "the server returned a different repository",
             ));
         }
         Ok(view)
     }
 
+    /// The live plan revision; the member view does not carry it, the dashboard state does.
+    pub fn plan_revision(&self) -> Result<u64, ClientError> {
+        let cookie = format!("hc_dash={}:{}", self.binding.name, self.binding.token);
+        let body = send(
+            &self.binding.server,
+            Method::GET,
+            "/api/v1/dashboard/state",
+            Some(&self.binding.token),
+            Some(&cookie),
+            None,
+            200,
+        )?;
+        Ok(decode::<LiveState>(&body)?.plan_revision)
+    }
+
+    /// Explains a checkout that differs from the live plan; `None` when they match.
+    pub fn checkout_notice(&self, view: &SessionView) -> Option<String> {
+        let local = self.repository.plan().ok()?;
+        (local.hashes != view.hashes).then(|| self.mismatch_message())
+    }
+
+    fn mismatch_message(&self) -> String {
+        let revision = self
+            .plan_revision()
+            .map_or_else(|_| "unknown".into(), |r| r.to_string());
+        format!(
+            "your checkout differs from the live plan (revision {revision}); run `hypercoop session plan check` or pull the matching contracts"
+        )
+    }
+
+    /// Fails when the local contracts differ from the live plan; returns the view otherwise.
+    fn guard(&self) -> Result<SessionView, ClientError> {
+        let view = self.view()?;
+        if self.repository.plan()?.hashes != view.hashes {
+            return Err(ClientError::local(&self.mismatch_message()));
+        }
+        Ok(view)
+    }
+
+    pub fn plan_check(&self, release_claims: bool) -> Result<PlanReport, ClientError> {
+        let plan = self.repository.plan()?;
+        let body = self.post(
+            "/plan-check",
+            json!({ "plan": plan, "release_claims": release_claims }),
+            200,
+        )?;
+        decode(&body)
+    }
+
+    pub fn plan_push(&self, release_claims: bool) -> Result<PlanReport, ClientError> {
+        let plan = self.repository.plan()?;
+        let base_revision = self.plan_revision()?;
+        let body = self.post(
+            "/plan",
+            json!({ "plan": plan, "release_claims": release_claims, "base_revision": base_revision }),
+            200,
+        )?;
+        decode(&body)
+    }
+
+    /// Reports progress on a task the caller holds, using the live claim ID.
+    pub fn report_progress(
+        &self,
+        task_id: &str,
+        subtasks_done: Option<Vec<u32>>,
+        percent: Option<u8>,
+        note: Option<&str>,
+    ) -> Result<ProgressReport, ClientError> {
+        let view = self.guard()?;
+        let claim = view
+            .reservations
+            .iter()
+            .find(|r| r.task_id == task_id && r.member_id == view.member_id)
+            .ok_or_else(|| ClientError::local("you hold no active claim on that task"))?;
+        let mut body = json!({ "task": task_id, "claim": claim.id });
+        if let Some(done) = subtasks_done {
+            body["subtasks_done"] = json!(done);
+        }
+        if let Some(percent) = percent {
+            body["percent"] = json!(percent);
+        }
+        if let Some(note) = note {
+            body["note"] = json!(note);
+        }
+        decode(&self.post("/progress", body, 200)?)
+    }
+
     pub fn claim(&self, task_id: &str, client: Option<&str>) -> Result<Reservation, ClientError> {
+        self.guard()?;
         let mut body = json!({ "task_id": task_id });
         if let Some(client) = client {
             body["client"] = json!(client);
@@ -220,6 +341,7 @@ impl SharedSession {
     }
 
     pub fn release(&self, task_id: &str, reservation_id: &str) -> Result<(), ClientError> {
+        self.guard()?;
         self.post(
             "/release",
             json!({ "task_id": task_id, "reservation_id": reservation_id }),
@@ -234,6 +356,7 @@ impl SharedSession {
         commit: &str,
         integration_ref: &str,
     ) -> Result<(), ClientError> {
+        self.guard()?;
         let commit = self.repository.integrated_commit(commit, integration_ref)?;
         self.post(
             "/complete",
@@ -289,7 +412,7 @@ fn prepare(
         name: name.into(),
         token: String::new(),
         repository: plan.repository.clone(),
-        hashes: plan.hashes.clone(),
+        hashes: None,
     };
     Ok((path, binding, plan))
 }
@@ -889,6 +1012,18 @@ fn request(
     body: Option<Value>,
     expected: u16,
 ) -> Result<Vec<u8>, ClientError> {
+    send(server, method, route, token, None, body, expected)
+}
+
+fn send(
+    server: &str,
+    method: Method,
+    route: &str,
+    token: Option<&str>,
+    cookie: Option<&str>,
+    body: Option<Value>,
+    expected: u16,
+) -> Result<Vec<u8>, ClientError> {
     let config = ureq::Agent::config_builder()
         .max_redirects(0)
         .max_response_header_size(16 * 1024)
@@ -907,6 +1042,12 @@ fn request(
         value.set_sensitive(true);
         request = request.header("Authorization", value);
     }
+    if let Some(cookie) = cookie {
+        let mut value = HeaderValue::from_str(cookie)
+            .map_err(|_| ClientError::local("invalid session key format"))?;
+        value.set_sensitive(true);
+        request = request.header("Cookie", value);
+    }
     let mut bytes = Vec::new();
     if let Some(body) = body {
         request = request.header("Content-Type", "application/json");
@@ -923,7 +1064,10 @@ fn request(
         )
     })?;
     let status = response.status().as_u16();
-    if status != expected && !(status == 409 && route.ends_with("/claim")) {
+    let plan_route = ["/plan-check", "/plan", "/progress"]
+        .iter()
+        .any(|suffix| route.ends_with(suffix));
+    if status != expected && !(status == 409 && route.ends_with("/claim")) && !plan_route {
         return Err(http_error(status, None));
     }
     let bytes = response
@@ -932,10 +1076,28 @@ fn request(
         .limit(RESPONSE_LIMIT)
         .read_to_vec();
     if status != expected {
-        let details = bytes.ok().and_then(|body| claim_conflict(&body, token));
+        let details = bytes.ok().and_then(|body| {
+            if plan_route {
+                server_message(&body, token)
+            } else {
+                claim_conflict(&body, token)
+            }
+        });
         return Err(http_error(status, details));
     }
     bytes.map_err(|_| invalid_response())
+}
+
+/// The server's error text for plan and progress calls. It carries only validated task IDs and
+/// numbers, but is still dropped when it is long, has control characters, or echoes the token.
+fn server_message(body: &[u8], token: Option<&str>) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let message = value.get("error")?.as_str()?;
+    (!message.is_empty()
+        && message.len() <= 512
+        && !message.chars().any(char::is_control)
+        && !token.is_some_and(|token| message.contains(token)))
+    .then(|| message.to_owned())
 }
 
 fn claim_conflict(body: &[u8], token: Option<&str>) -> Option<String> {

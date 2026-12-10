@@ -48,6 +48,8 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop session trust <origin>
      hypercoop session leave|rotate|dashboard
      hypercoop session revoke <MEMBER_ID>
+     hypercoop session plan check|push [--release-claims] [--json]
+     hypercoop session progress <TASK_ID> [--subtasks 1,2] [--percent N] [--note TEXT] [--json]
      hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref> --qa-passed
      hypercoop mcp
      hypercoop setup [--target <codex|claude|agy|all>] [--local|--global] [--optimize] [--dry-run] [--force]
@@ -1310,6 +1312,9 @@ fn shared_ready(session: &SharedSession, max: Option<usize>, json: bool) -> Exit
             if let Some(max) = max {
                 view.ready.truncate(max);
             }
+            if let Some(notice) = session.checkout_notice(&view) {
+                eprintln!("{notice}");
+            }
             if json {
                 println!(
                     "{}",
@@ -1538,6 +1543,61 @@ fn run_session(args: &[OsString]) -> ExitCode {
                 Err(error) => shared_error(error),
             }
         }
+        ("plan", [sub, rest @ ..]) if matches!(sub.to_str(), Some("check" | "push")) => {
+            let (mut release, mut json) = (false, false);
+            for flag in rest {
+                match flag.to_str() {
+                    Some("--release-claims") if !release => release = true,
+                    Some("--json") if !json => json = true,
+                    _ => return usage_error(),
+                }
+            }
+            let push = sub == "push";
+            let report = if push {
+                session.plan_push(release)
+            } else {
+                session.plan_check(release)
+            };
+            match report {
+                Ok(report) => {
+                    if json {
+                        println!("{}", serde_json::to_string(&report).unwrap());
+                    } else {
+                        print_plan_report(push, &report);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => shared_error(error),
+            }
+        }
+        ("progress", [task, rest @ ..]) => match parse_progress(rest) {
+            Some((done, percent, note, json)) => {
+                match session.report_progress(
+                    &task.to_string_lossy(),
+                    done,
+                    percent,
+                    note.as_deref(),
+                ) {
+                    Ok(report) => {
+                        if json {
+                            println!("{}", serde_json::to_string(&report).unwrap());
+                        } else {
+                            println!(
+                                "progress on {}: {} ({})",
+                                report.task,
+                                report
+                                    .progress_percent
+                                    .map_or("no percent".into(), |p| format!("{p}%")),
+                                report.progress_kind.as_deref().unwrap_or("none"),
+                            );
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => shared_error(error),
+                }
+            }
+            None => usage_error(),
+        },
         ("revoke", [member]) => match member.to_str() {
             Some(member) => match session.revoke(member) {
                 Ok(()) => {
@@ -1566,6 +1626,65 @@ fn run_session(args: &[OsString]) -> ExitCode {
         }
         _ => usage_error(),
     }
+}
+
+fn print_plan_report(push: bool, report: &hypercoop::session_client::PlanReport) {
+    let list = |ids: &[String]| {
+        if ids.is_empty() {
+            "none".to_owned()
+        } else {
+            ids.join(", ")
+        }
+    };
+    match (push, report.plan_revision) {
+        (true, Some(revision)) => println!("plan pushed: live revision is now {revision}"),
+        (true, None) => println!("plan pushed"),
+        _ => println!("plan check: the plan is valid; nothing was written"),
+    }
+    println!("added: {}", list(&report.added));
+    println!("changed: {}", list(&report.changed));
+    println!("removed: {}", list(&report.removed));
+    println!("released claims: {}", list(&report.released));
+    let w = &report.warnings;
+    println!(
+        "critical path: {} -> {}",
+        w.critical_path_before, w.critical_path_after
+    );
+    if !w.tasks_without_files.is_empty() {
+        println!(
+            "warning: tasks without files: {}",
+            list(&w.tasks_without_files)
+        );
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_progress(
+    args: &[OsString],
+) -> Option<(Option<Vec<u32>>, Option<u8>, Option<String>, bool)> {
+    let (mut done, mut percent, mut note, mut json) = (None, None, None, false);
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        match flag.to_str()? {
+            "--json" if !json => json = true,
+            "--subtasks" if done.is_none() => {
+                let value = args.next()?.to_str()?;
+                done = Some(
+                    value
+                        .split(',')
+                        .filter(|p| !p.is_empty())
+                        .map(|p| p.trim().parse().ok())
+                        .collect::<Option<Vec<u32>>>()?,
+                );
+            }
+            "--percent" if percent.is_none() => {
+                percent = Some(args.next()?.to_str()?.parse().ok()?)
+            }
+            "--note" if note.is_none() => note = Some(args.next()?.to_str()?.to_owned()),
+            _ => return None,
+        }
+    }
+    Some((done, percent, note, json))
 }
 
 #[cfg(unix)]

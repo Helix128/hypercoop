@@ -645,3 +645,100 @@ mod secret_files {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("#ticket="));
     }
 }
+
+#[test]
+fn plan_and_progress_cli_show_diffs_and_never_print_the_token() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env("XDG_CONFIG_HOME", directory.path().join("config"))
+        .args(["--exact", "plan_cli_child", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore]
+fn plan_cli_child() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("repo");
+    repo(&root, "git@github.com:team/project.git");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let store = SessionStore::open(&directory.path().join("db.sqlite")).unwrap();
+    let admin = "d".repeat(64);
+    let admin_server = admin.clone();
+    thread::spawn(move || session_server::serve(listener, store, &admin_server).unwrap());
+    SharedSession::create(&root, &origin, PROJECT, "Host", &admin).unwrap();
+    let (_, _, token) = SharedSession::credentials(&root).unwrap().unwrap();
+    let cli = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!text.contains(&token) && !text.contains(&admin), "{text}");
+        (output.status.success(), text)
+    };
+    assert!(cli(&["claim", "T001"]).0);
+    fs::write(
+        root.join("docs/TASKS.md"),
+        "## Tasks\n- [ ] T001: Implement | depends: - | accepts: AC-001 | files: feature.txt | subtasks: one; two\n- [ ] T002: Next | depends: T001 | accepts: AC-001 | files: next.txt\n",
+    )
+    .unwrap();
+
+    // Mutating calls refuse the mismatching checkout, naming the live revision.
+    let (ok, text) = cli(&["session", "progress", "T001", "--subtasks", "0"]);
+    assert!(!ok && text.contains("revision 1") && text.contains("session plan check"));
+    // Reads keep working and print the notice.
+    let (ok, text) = cli(&["ready"]);
+    assert!(ok && text.contains("revision 1"));
+
+    let (ok, text) = cli(&["session", "plan", "check"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("added: T002") && text.contains("changed: T001"),
+        "{text}"
+    );
+    assert!(text.contains("critical path: 1 -> 2"), "{text}");
+    let (ok, text) = cli(&["session", "plan", "check", "--json"]);
+    assert!(ok && text.contains("\"added\":[\"T002\"]"), "{text}");
+    // A check never changes the live revision: a push after it still reports revision 2.
+    let (ok, text) = cli(&["session", "plan", "push"]);
+    assert!(ok && text.contains("live revision is now 2"), "{text}");
+    let (ok, text) = cli(&["session", "plan", "push"]);
+    assert!(!ok && text.contains("identical"), "{text}");
+    let (ok, text) = cli(&["session", "plan", "push", "--bogus"]);
+    assert!(!ok && text.contains("Usage"), "{text}");
+
+    let (ok, text) = cli(&[
+        "session",
+        "progress",
+        "T001",
+        "--subtasks",
+        "0",
+        "--note",
+        "going",
+    ]);
+    assert!(ok && text.contains("50%"), "{text}");
+    let (ok, text) = cli(&["session", "progress", "T001", "--subtasks", "1", "--json"]);
+    assert!(
+        ok && text.contains("\"progress_percent\":50") && text.contains("subtasks"),
+        "{text}"
+    );
+    let (ok, _) = cli(&["session", "progress", "T001", "--percent", "10"]);
+    assert!(!ok);
+    let (ok, _) = cli(&["session", "progress", "T002", "--percent", "10"]);
+    assert!(!ok);
+    assert!(cli(&["session", "leave"]).0);
+}
