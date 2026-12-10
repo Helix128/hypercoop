@@ -1527,8 +1527,8 @@ mod acl {
             && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     }
 
-    /// `sddl` holds `O:<owner>` followed by `D:<dacl>`. The owner must be `user` or Administrators (S-1-5-32-544); the DACL must
-    /// be non-empty and every entry an allow entry for `user`, SYSTEM or Administrators.
+    /// `sddl` holds `O:<owner>` followed by `D:<dacl>`. The owner must be `user` or
+    /// Administrators (S-1-5-32-544); the DACL must be non-empty and every entry an allow entry for `user`, SYSTEM or Administrators.
     pub fn check_sddl(sddl: &str, user: &str) -> Result<(), &'static str> {
         if !valid_sid(user) {
             return Err(REFUSED);
@@ -1726,6 +1726,9 @@ mod tests {
         // owner mismatch, including a trusted alias
         assert!(ok(&sddl("S-1-5-21-9-9-9-500", &format!("(A;;FA;;;{ME})"))).is_err());
         assert!(ok(&sddl("BA", &format!("(A;;FA;;;{ME})"))).is_err());
+        for owner in ["s-1-5-32-544", "S-1-5-32-544x", ""] {
+            assert!(ok(&sddl(owner, &format!("(A;;FA;;;{ME})"))).is_err());
+        }
         assert!(ok(&sddl("S-1-3-0", &format!("(A;;FA;;;{ME})"))).is_err());
         // the Administrators SID as owner is accepted
         assert!(ok(&sddl("S-1-5-32-544", &format!("(A;;FA;;;{ME})"))).is_ok());
