@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Hypercoop admin</title>
+<link rel="stylesheet" href="/admin.css">
+<script src="/admin.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <h1>Hypercoop admin</h1>
+  <div class="actions" id="actions" hidden>
+    <button type="button" id="refresh">Refresh</button>
+    <button type="button" id="logout">Sign out</button>
+  </div>
+</header>
+
+<p id="message" role="status" aria-live="polite" hidden></p>
+
+<section id="signin" hidden aria-labelledby="signin-title">
+  <h2 id="signin-title">Sign in from your terminal</h2>
+  <p>Run <kbd>hypercoop admin dashboard</kbd>. It opens this page with a single-use ticket that is valid for 60 seconds.</p>
+  <p>The page never asks for the admin secret. After a reload the page cannot delete anything, because its security token lives only in memory: run the command again to get a new ticket.</p>
+</section>
+
+<main id="main" hidden>
+  <p id="note" hidden>Deleting is off in this view. Run <kbd>hypercoop admin dashboard</kbd> again to get a new ticket.</p>
+  <dl class="totals">
+    <div><dt>Sessions</dt><dd id="count">0</dd></div>
+    <div><dt>Database size</dt><dd id="dbsize">0 B</dd></div>
+  </dl>
+  <p id="empty" hidden>No sessions on this server.</p>
+  <div class="scroll">
+    <table id="table">
+      <caption class="sr">Sessions on this server</caption>
+      <thead>
+        <tr>
+          <th scope="col" id="th-name" aria-sort="none"><button type="button" id="sort-name">Name</button></th>
+          <th scope="col">Repository</th>
+          <th scope="col">Members</th>
+          <th scope="col">Tasks integrated</th>
+          <th scope="col">Plan revision</th>
+          <th scope="col" id="th-size" aria-sort="none"><button type="button" id="sort-size">Stored size</button></th>
+          <th scope="col" id="th-activity" aria-sort="descending"><button type="button" id="sort-activity">Last activity</button></th>
+          <th scope="col">Status</th>
+          <th scope="col">Delete</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p id="updated" class="muted"></p>
+</main>
+
+<div id="overlay" hidden>
+  <form id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body" novalidate>
+    <h2 id="confirm-title">Delete session</h2>
+    <p id="confirm-body">This removes the session <strong id="confirm-name"></strong> with all of its members, tasks, and credentials. It cannot be undone.</p>
+    <label for="confirm-input">Type the session name to confirm</label>
+    <input id="confirm-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p id="confirm-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="confirm-cancel">Cancel</button>
+      <button type="submit" id="confirm-go" class="danger" disabled>Delete session</button>
+    </div>
+  </form>
+</div>
+</body>
+</html>

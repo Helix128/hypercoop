@@ -744,6 +744,21 @@ fn asset(path: &str) -> Option<(&'static str, &'static str, &'static [u8])> {
             "no-cache",
             include_bytes!("dashboard/app.js"),
         ),
+        "/admin" => (
+            "text/html; charset=utf-8",
+            "no-cache",
+            include_bytes!("dashboard/admin.html"),
+        ),
+        "/admin.css" => (
+            "text/css; charset=utf-8",
+            "no-cache",
+            include_bytes!("dashboard/admin.css"),
+        ),
+        "/admin.js" => (
+            "text/javascript; charset=utf-8",
+            "no-cache",
+            include_bytes!("dashboard/admin.js"),
+        ),
         "/fonts/barlow-condensed-700.woff2" => (
             "font/woff2",
             "public, max-age=604800",
