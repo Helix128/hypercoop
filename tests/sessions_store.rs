@@ -776,19 +776,12 @@ fn failed_revision_leaves_state_byte_identical() {
 }
 
 #[test]
-fn stale_base_revision_and_roles_are_enforced() {
+fn stale_base_revision_is_enforced_for_members_and_unknown_tokens() {
     let (_dir, _db, store, host) = setup();
     let member = join(&store, &host, "Camila");
     let first = candidate(|p| p.tasks.push(row("T004", "-", "docs")));
     let second = candidate(|p| p.tasks.push(row("T005", "-", "docs")));
-    assert!(matches!(
-        store.check_plan(NAME, &member.token, &first, false),
-        Err(StoreError::Forbidden)
-    ));
-    assert!(matches!(
-        store.revise_plan(NAME, &member.token, &first, false, 1),
-        Err(StoreError::Forbidden)
-    ));
+    assert!(store.check_plan(NAME, &member.token, &first, false).is_ok());
     assert!(matches!(
         store.check_plan(NAME, &"0".repeat(64), &first, false),
         Err(StoreError::Unauthorized)
@@ -953,11 +946,13 @@ fn plan_operations_reject_foreign_revoked_and_participant_credentials() {
             .revise_plan(NAME, &host.token, &foreign, false, 1)
             .is_err()
     );
-    // participant and another session's host
-    for token in [&member.token, &other.token] {
-        assert!(store.check_plan(NAME, token, &edit, false).is_err());
-        assert!(store.revise_plan(NAME, token, &edit, false, 1).is_err());
-    }
+    // another session's host
+    assert!(store.check_plan(NAME, &other.token, &edit, false).is_err());
+    assert!(
+        store
+            .revise_plan(NAME, &other.token, &edit, false, 1)
+            .is_err()
+    );
     // revoked member
     store.revoke(NAME, &host.token, &member.member_id).unwrap();
     assert!(matches!(
@@ -969,6 +964,53 @@ fn plan_operations_reject_foreign_revoked_and_participant_credentials() {
         Err(StoreError::Unauthorized)
     ));
     assert_eq!(store.dashboard(NAME, &host.token).unwrap().plan_revision, 1);
+}
+
+#[test]
+fn non_host_member_can_check_and_push_but_not_release_claims() {
+    let (_dir, database, store, host) = setup();
+    let member = join(&store, &host, "Camila");
+    let edit = candidate(|p| {
+        p.tasks.push(row("T004", "T001", "docs"));
+        p.tasks[1].description = "Verify more".into();
+        p.tasks.remove(2);
+        p.hashes.tasks = "d".repeat(64);
+    });
+    let diff = store.check_plan(NAME, &member.token, &edit, false).unwrap();
+    assert_eq!(diff.added, ["T004"]);
+    assert_eq!(diff.changed, ["T002"]);
+    assert_eq!(diff.removed, ["T003"]);
+    // stale base revision is still rejected
+    assert!(matches!(
+        store.revise_plan(NAME, &member.token, &edit, false, 9),
+        Err(StoreError::Conflict(_))
+    ));
+    let applied = store
+        .revise_plan(NAME, &member.token, &edit, false, 1)
+        .unwrap();
+    assert_eq!(applied, diff);
+    let history = store.dashboard(NAME, &host.token).unwrap().plan_history;
+    assert_eq!(history[0].host, member.member_id);
+
+    // release_claims is host only and writes nothing
+    store.claim(NAME, &host.token, "T001", None).unwrap();
+    let moved = candidate(|p| {
+        p.tasks.push(row("T004", "T001", "docs"));
+        p.tasks[0].files = vec!["src/moved.rs".into()];
+    });
+    let version = store.version(NAME).unwrap();
+    let before = raw_state(&database, NAME);
+    let error = store
+        .check_plan(NAME, &member.token, &moved, true)
+        .unwrap_err();
+    assert!(error.to_string().contains("only the host"));
+    assert!(
+        store
+            .revise_plan(NAME, &member.token, &moved, true, 2)
+            .is_err()
+    );
+    assert_eq!(store.version(NAME).unwrap(), version);
+    assert_eq!(raw_state(&database, NAME), before);
 }
 
 // ---- progress ----

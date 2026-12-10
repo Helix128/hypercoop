@@ -507,7 +507,7 @@ fn revised() -> Value {
 }
 
 #[test]
-fn plan_routes_authorize_host_only_with_bearer() {
+fn plan_routes_authorize_active_members_with_bearer() {
     let t = team();
     let check = json!({"plan": revised(), "release_claims": false});
     let push = json!({"plan": revised(), "release_claims": false, "base_revision": 1});
@@ -518,11 +518,6 @@ fn plan_routes_authorize_host_only_with_bearer() {
             t.post(action, Some(&t.other), body).0,
             401,
             "{action} wrong session"
-        );
-        assert_eq!(
-            t.post(action, Some(&t.member), body).0,
-            403,
-            "{action} participant"
         );
         let path = format!("/api/v1/sessions/demo-team/{action}");
         let (status, _, _) = request_with(
@@ -624,6 +619,96 @@ fn plan_push_bumps_revision_and_reports_stale_base() {
     );
     assert_eq!(stale.0, 409);
     assert!(stale.2["error"].as_str().unwrap().contains("revision is 2"));
+}
+
+#[test]
+fn member_checks_and_pushes_but_cannot_release_claims_or_use_stale_base() {
+    let t = team();
+    let member = Some(t.member.as_str());
+    let shrunk = plan(vec![
+        task(
+            "T001",
+            "SECRETDESC one changed",
+            &["src/a.rs"],
+            &["first", "second"],
+        ),
+        task("T002", "SECRETDESC two", &["src/b.rs"], &[]),
+        task("T003", "SECRETDESC three", &["src/c.rs"], &[]),
+    ]);
+    let (status, _, check) = t.post(
+        "plan-check",
+        member,
+        &json!({"plan": shrunk, "release_claims": false}),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(check["added"], json!(["T003"]));
+    assert_eq!(check["changed"], json!(["T001"]));
+    let push = |base: u64, release: bool| json!({"plan": shrunk, "release_claims": release, "base_revision": base});
+    assert_eq!(t.post("plan", member, &push(9, false)).0, 409);
+    // Non-host release_claims is rejected with a clear message and writes nothing.
+    let (status, _, error) = t.post("plan", member, &push(1, true));
+    assert_eq!(status, 400);
+    assert!(error["error"].as_str().unwrap().contains("only the host"));
+    assert_eq!(
+        t.post(
+            "plan-check",
+            member,
+            &json!({"plan": shrunk, "release_claims": true})
+        )
+        .0,
+        400
+    );
+    assert_eq!(t.dashboard()["plan_revision"], 1);
+    let (status, _, done) = t.post("plan", member, &push(1, false));
+    assert_eq!(status, 200);
+    assert_eq!(done["added"], json!(["T003"]));
+    assert_eq!(done["changed"], json!(["T001"]));
+    assert_eq!(done["plan_revision"], 2);
+    assert_eq!(t.dashboard()["plan_revision"], 2);
+    // Removed tasks are listed in the preview and the push result.
+    let back = plan(vec![
+        task(
+            "T001",
+            "SECRETDESC one",
+            &["src/a.rs"],
+            &["first", "second"],
+        ),
+        task("T002", "SECRETDESC two", &["src/b.rs"], &[]),
+    ]);
+    let (_, _, check) = t.post(
+        "plan-check",
+        member,
+        &json!({"plan": back, "release_claims": false}),
+    );
+    assert_eq!(check["removed"], json!(["T003"]));
+    let (status, _, done) = t.post(
+        "plan",
+        member,
+        &json!({"plan": back, "release_claims": false, "base_revision": 2}),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(done["removed"], json!(["T003"]));
+}
+
+#[test]
+fn revoked_member_cannot_check_or_push_plans() {
+    let t = team();
+    let state = t.dashboard();
+    let id = state["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["owner"] == "Member")
+        .unwrap()["id"]
+        .clone();
+    assert_eq!(
+        t.post("revoke", Some(&t.host), &json!({"member_id": id})).0,
+        204
+    );
+    let check = json!({"plan": revised(), "release_claims": false});
+    let push = json!({"plan": revised(), "release_claims": false, "base_revision": 1});
+    assert_eq!(t.post("plan-check", Some(&t.member), &check).0, 401);
+    assert_eq!(t.post("plan", Some(&t.member), &push).0, 401);
 }
 
 #[test]
@@ -801,7 +886,7 @@ fn error_bodies_carry_no_descriptions() {
         t.post(
             "plan-check",
             Some(&t.member),
-            &json!({"plan": revised(), "release_claims": false}),
+            &json!({"plan": revised(), "release_claims": true}),
         ),
         t.post(
             "progress",
@@ -880,13 +965,11 @@ fn successful_writes_publish_one_event_and_everything_else_none() {
         .0,
         400
     );
-    assert_eq!(t.post("plan-check", member, &check).0, 403);
     assert_eq!(events.after(), 0, "plan-check failures");
 
     let push = |base: u64, plan: &Value| json!({"plan": plan, "release_claims": false, "base_revision": base});
     assert_eq!(t.post("plan", host, &push(9, &revised())).0, 409);
     assert_eq!(t.post("plan", host, &push(1, &bad)).0, 400);
-    assert_eq!(t.post("plan", member, &push(1, &revised())).0, 403);
     assert_eq!(events.after(), 0, "plan failures");
 
     assert_eq!(t.post("plan", host, &push(1, &revised())).0, 200);
