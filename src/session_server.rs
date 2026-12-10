@@ -46,6 +46,10 @@ const SSE_PER_CREDENTIAL: usize = 4;
 const TICKET_TTL: Duration = Duration::from_secs(60);
 const TICKETS_PER_CREDENTIAL: usize = 4;
 const TICKETS_TOTAL: usize = 64;
+const ADMIN_COOKIE_NAME: &str = "hc_admin";
+const ADMIN_COOKIE_ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/api/v1/admin";
+const ADMIN_SESSION_TTL: Duration = Duration::from_secs(3600);
+const ADMIN_SESSIONS_MAX: usize = 8;
 const COOKIE_NAME: &str = "hc_dash";
 const COOKIE_ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/api/v1/dashboard";
 const CSP: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -77,6 +81,7 @@ pub fn serve(listener: TcpListener, store: SessionStore, admin_token: &str) -> i
         sse_credentials: Mutex::new(HashMap::new()),
         sse_ids: AtomicU64::new(0),
         tickets: Mutex::new(Tickets::default()),
+        admin_sessions: Mutex::new(Vec::new()),
         events: broadcast::channel(64).0,
     });
     tokio::runtime::Builder::new_multi_thread()
@@ -142,10 +147,46 @@ struct ServerState {
     sse_credentials: Mutex<HashMap<[u8; 32], VecDeque<SseTask>>>,
     sse_ids: AtomicU64,
     tickets: Mutex<Tickets>,
+    admin_sessions: Mutex<Vec<AdminLogin>>,
     events: broadcast::Sender<(String, u64)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Session,
+    Admin,
+}
+
+/// One signed-in admin: only the digest of the cookie id is kept, in memory, oldest first.
+struct AdminLogin {
+    digest: [u8; 32],
+    csrf: String,
+    expires: Instant,
+}
+
+fn admin_login(logins: &mut Vec<AdminLogin>, id: &str, csrf: &str, now: Instant, ttl: Duration) {
+    logins.retain(|login| login.expires > now);
+    while logins.len() >= ADMIN_SESSIONS_MAX {
+        logins.remove(0);
+    }
+    logins.push(AdminLogin {
+        digest: Sha256::digest(id).into(),
+        csrf: csrf.to_owned(),
+        expires: now + ttl,
+    });
+}
+
+/// Returns the CSRF token of a live admin session; expired ones are dropped on every access.
+fn admin_lookup(logins: &mut Vec<AdminLogin>, id: &[u8; 32], now: Instant) -> Option<String> {
+    logins.retain(|login| login.expires > now);
+    logins
+        .iter()
+        .find(|login| login.digest == *id)
+        .map(|login| login.csrf.clone())
+}
+
 struct Ticket {
+    kind: Kind,
     digest: [u8; 32],
     credential: [u8; 32],
     session: String,
@@ -160,6 +201,7 @@ struct Tickets(Vec<Ticket>);
 impl Tickets {
     fn mint(
         &mut self,
+        kind: Kind,
         session: &str,
         token: &str,
         now: Instant,
@@ -168,11 +210,11 @@ impl Tickets {
         self.0.retain(|ticket| ticket.expires > now);
         let credential: [u8; 32] = Sha256::digest(token).into();
         let mine: Vec<usize> = (0..self.0.len())
-            .filter(|&i| self.0[i].credential == credential)
+            .filter(|&i| self.0[i].credential == credential && self.0[i].kind == kind)
             .collect();
         if mine.len() >= TICKETS_PER_CREDENTIAL {
             self.0.remove(mine[0]);
-        } else if self.0.len() >= TICKETS_TOTAL {
+        } else if self.0.iter().filter(|t| t.kind == kind).count() >= TICKETS_TOTAL {
             return Err(HttpError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "ticket limit reached",
@@ -182,22 +224,35 @@ impl Tickets {
         getrandom::fill(&mut random).map_err(|_| internal())?;
         let ticket: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         self.0.push(Ticket {
+            kind,
             digest: Sha256::digest(&ticket).into(),
             credential,
             session: session.to_owned(),
-            token: token.to_owned(),
+            // An admin ticket never carries the admin secret.
+            token: if kind == Kind::Admin {
+                String::new()
+            } else {
+                token.to_owned()
+            },
             expires: now + ttl,
         });
         Ok(ticket)
     }
 
-    /// Removes the ticket whether or not it is still valid and returns its session and credential.
-    fn redeem(&mut self, ticket: &str, now: Instant) -> Option<(String, String)> {
+    /// Removes the ticket whether or not it is still valid and returns its session and credential,
+    /// but only when it is of the expected kind.
+    fn redeem(&mut self, ticket: &str, kind: Kind, now: Instant) -> Option<(String, String)> {
         self.0.retain(|ticket| ticket.expires > now);
         let digest: [u8; 32] = Sha256::digest(ticket).into();
         let found = self.0.iter().position(|t| t.digest == digest)?;
         let found = self.0.remove(found);
-        Some((found.session, found.token))
+        (found.kind == kind).then_some((found.session, found.token))
+    }
+
+    /// Drops the sign-in tickets of a deleted session.
+    fn purge(&mut self, session: &str) {
+        self.0
+            .retain(|ticket| ticket.kind == Kind::Admin || ticket.session != session);
     }
 }
 
@@ -609,6 +664,9 @@ async fn handle(
         (Method::GET, true, "/api/v1/dashboard/events") => {
             return events(state, permit, extend, &request).await;
         }
+        (_, true, path) if path.starts_with("/api/v1/admin/") => {
+            return admin(state, request).await;
+        }
         _ => {}
     }
     let presented_token = bearer(&request).ok();
@@ -700,20 +758,7 @@ async fn login(
     request: Request<Incoming>,
 ) -> Result<HttpResponse, HttpError> {
     state.admit(None)?;
-    // Requiring JSON blocks form-based cross-site sign-in.
-    let content_types = request.headers().get_all(CONTENT_TYPE);
-    let mut content_types = content_types.iter();
-    let is_json = content_types
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
-    if !is_json || content_types.next().is_some() {
-        return Err(HttpError::new(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "sign-in requires application/json",
-        ));
-    }
+    require_json(&request)?;
     state.admit_join()?;
     let login: Login = parse(&read_body(request).await?)?;
     let Credential { session, token } = match login {
@@ -722,11 +767,11 @@ async fn login(
             if !token_format(&login.ticket) {
                 return Err(StoreError::Unauthorized.into());
             }
-            let redeemed = state
-                .tickets
-                .lock()
-                .map_err(|_| internal())?
-                .redeem(&login.ticket, Instant::now());
+            let redeemed = state.tickets.lock().map_err(|_| internal())?.redeem(
+                &login.ticket,
+                Kind::Session,
+                Instant::now(),
+            );
             let (session, token) = redeemed.ok_or(StoreError::Unauthorized)?;
             Credential { session, token }
         }
@@ -747,6 +792,24 @@ async fn login(
     Ok(response)
 }
 
+/// Requiring JSON blocks form-based cross-site requests.
+fn require_json(request: &Request<Incoming>) -> Result<(), HttpError> {
+    let content_types = request.headers().get_all(CONTENT_TYPE);
+    let mut content_types = content_types.iter();
+    let is_json = content_types
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+    if !is_json || content_types.next().is_some() {
+        return Err(HttpError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "requires application/json",
+        ));
+    }
+    Ok(())
+}
+
 async fn mint(
     state: Arc<ServerState>,
     request: Request<Incoming>,
@@ -760,6 +823,7 @@ async fn mint(
     blocking(move || {
         state.store.dashboard(&body.session, &token)?;
         let ticket = state.tickets.lock().map_err(|_| internal())?.mint(
+            Kind::Session,
             &body.session,
             &token,
             Instant::now(),
@@ -768,6 +832,192 @@ async fn mint(
         json(StatusCode::OK, &serde_json::json!({ "ticket": ticket }))
     })
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminTicketLogin {
+    ticket: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteConfirm {
+    confirm: String,
+}
+
+fn random_hex() -> Result<String, HttpError> {
+    let mut random = [0_u8; 32];
+    getrandom::fill(&mut random).map_err(|_| internal())?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Reads the digest of the `hc_admin` id from exactly one `Cookie` header holding exactly one such cookie.
+fn admin_cookie(request: &Request<Incoming>) -> Result<[u8; 32], HttpError> {
+    let headers = request.headers().get_all(COOKIE);
+    let mut headers = headers.iter();
+    let header = headers.next().and_then(|value| value.to_str().ok());
+    let (Some(header), None) = (header, headers.next()) else {
+        return Err(StoreError::Unauthorized.into());
+    };
+    let prefix = format!("{ADMIN_COOKIE_NAME}=");
+    let mut values = header
+        .split(';')
+        .filter_map(|pair| pair.trim().strip_prefix(prefix.as_str()));
+    match (values.next(), values.next()) {
+        (Some(id), None) if token_format(id) => Ok(Sha256::digest(id).into()),
+        _ => Err(StoreError::Unauthorized.into()),
+    }
+}
+
+/// Returns the CSRF token of the signed-in admin session.
+fn admin_session(state: &ServerState, request: &Request<Incoming>) -> Result<String, HttpError> {
+    let id = admin_cookie(request)?;
+    admin_lookup(
+        &mut *state.admin_sessions.lock().map_err(|_| internal())?,
+        &id,
+        Instant::now(),
+    )
+    .ok_or_else(|| StoreError::Unauthorized.into())
+}
+
+fn single_header<'a>(request: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
+    let values = request.headers().get_all(name);
+    let mut values = values.iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    }
+}
+
+async fn admin(
+    state: Arc<ServerState>,
+    request: Request<Incoming>,
+) -> Result<HttpResponse, HttpError> {
+    let path = request.uri().path().to_owned();
+    let parts: Vec<_> = path.split('/').collect();
+    match (request.method(), parts.as_slice()) {
+        (&Method::POST, ["", "api", "v1", "admin", "ticket"]) => {
+            let token = bearer(&request)?.to_owned();
+            state.admit(Some(&token))?;
+            // Wrong secrets burn join quota too.
+            state.admit_join()?;
+            let provided: [u8; 32] = Sha256::digest(&token).into();
+            if !bool::from(state.admin_digest.ct_eq(&provided)) {
+                return Err(StoreError::Unauthorized.into());
+            }
+            let ticket = state.tickets.lock().map_err(|_| internal())?.mint(
+                Kind::Admin,
+                "",
+                &token,
+                Instant::now(),
+                TICKET_TTL,
+            )?;
+            json(StatusCode::OK, &serde_json::json!({ "ticket": ticket }))
+        }
+        (&Method::POST, ["", "api", "v1", "admin", "login"]) => {
+            state.admit(None)?;
+            require_json(&request)?;
+            state.admit_join()?;
+            let login: AdminTicketLogin = parse(&read_body(request).await?)?;
+            if !token_format(&login.ticket) {
+                return Err(StoreError::Unauthorized.into());
+            }
+            state
+                .tickets
+                .lock()
+                .map_err(|_| internal())?
+                .redeem(&login.ticket, Kind::Admin, Instant::now())
+                .ok_or(StoreError::Unauthorized)?;
+            let (id, csrf) = (random_hex()?, random_hex()?);
+            admin_login(
+                &mut *state.admin_sessions.lock().map_err(|_| internal())?,
+                &id,
+                &csrf,
+                Instant::now(),
+                ADMIN_SESSION_TTL,
+            );
+            let mut response = json(StatusCode::OK, &serde_json::json!({ "csrf": csrf }))?;
+            response.headers_mut().insert(
+                SET_COOKIE,
+                format!(
+                    "{ADMIN_COOKIE_NAME}={id}; {ADMIN_COOKIE_ATTRIBUTES}; Max-Age={}",
+                    ADMIN_SESSION_TTL.as_secs()
+                )
+                .parse()
+                .map_err(|_| internal())?,
+            );
+            Ok(response)
+        }
+        (&Method::POST, ["", "api", "v1", "admin", "logout"]) => {
+            state.admit(None)?;
+            admin_session(&state, &request)?;
+            let id = admin_cookie(&request)?;
+            state
+                .admin_sessions
+                .lock()
+                .map_err(|_| internal())?
+                .retain(|login| login.digest != id);
+            let mut response = empty();
+            response.headers_mut().insert(
+                SET_COOKIE,
+                format!("{ADMIN_COOKIE_NAME}=; {ADMIN_COOKIE_ATTRIBUTES}; Max-Age=0")
+                    .parse()
+                    .map_err(|_| internal())?,
+            );
+            Ok(response)
+        }
+        (&Method::GET, ["", "api", "v1", "admin", "sessions"]) => {
+            state.admit(None)?;
+            admin_session(&state, &request)?;
+            let overview = blocking(move || Ok(state.store.list_sessions()?)).await?;
+            json(StatusCode::OK, &overview)
+        }
+        (&Method::POST, ["", "api", "v1", "admin", "sessions", name, "delete"]) => {
+            state.admit(None)?;
+            let csrf = admin_session(&state, &request)?;
+            require_json(&request)?;
+            let sent = single_header(&request, "x-hc-csrf").unwrap_or_default();
+            if !bool::from(sent.as_bytes().ct_eq(csrf.as_bytes())) {
+                return Err(HttpError::new(StatusCode::FORBIDDEN, "invalid CSRF token"));
+            }
+            // The origin must be present and name the host the request was sent to.
+            let same_origin = single_header(&request, "origin")
+                .and_then(|origin| {
+                    origin
+                        .strip_prefix("https://")
+                        .or_else(|| origin.strip_prefix("http://"))
+                })
+                .zip(single_header(&request, "host"))
+                .is_some_and(|(origin, host)| {
+                    !host.is_empty() && origin.eq_ignore_ascii_case(host)
+                });
+            if !same_origin {
+                return Err(HttpError::new(StatusCode::FORBIDDEN, "origin not allowed"));
+            }
+            let name = (*name).to_owned();
+            let body: DeleteConfirm = parse(&read_body(request).await?)?;
+            if !session_format(&name) || body.confirm != name {
+                return Err(HttpError::new(
+                    StatusCode::BAD_REQUEST,
+                    "confirmation does not match the session name",
+                ));
+            }
+            blocking(move || {
+                state.store.delete_session(&name)?;
+                state.tickets.lock().map_err(|_| internal())?.purge(&name);
+                // Open streams revalidate, find nothing, and end.
+                let _ = state.events.send((name.clone(), 0));
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                eprintln!("admin deleted session {name} at unix time {at}");
+                Ok(empty())
+            })
+            .await
+        }
+        _ => Err(HttpError::new(StatusCode::NOT_FOUND, "unknown endpoint")),
+    }
 }
 
 async fn events(
@@ -989,19 +1239,84 @@ mod ticket_tests {
         let (a, b) = ("a".repeat(64), "b".repeat(64));
         let now = Instant::now();
         let ttl = Duration::from_secs(60);
-        let first = tickets.mint("s", &a, now, ttl).unwrap();
+        let first = tickets.mint(Kind::Session, "s", &a, now, ttl).unwrap();
         assert!(token_format(&first));
-        assert_eq!(tickets.redeem(&first, now), Some(("s".into(), a.clone())));
-        assert_eq!(tickets.redeem(&first, now), None);
-        let stale = tickets.mint("s", &a, now, ttl).unwrap();
-        assert_eq!(tickets.redeem(&stale, now + ttl), None);
-        let other = tickets.mint("s", &b, now, ttl).unwrap();
+        assert_eq!(
+            tickets.redeem(&first, Kind::Session, now),
+            Some(("s".into(), a.clone()))
+        );
+        assert_eq!(tickets.redeem(&first, Kind::Session, now), None);
+        let stale = tickets.mint(Kind::Session, "s", &a, now, ttl).unwrap();
+        assert_eq!(tickets.redeem(&stale, Kind::Session, now + ttl), None);
+        let other = tickets.mint(Kind::Session, "s", &b, now, ttl).unwrap();
         let minted: Vec<_> = (0..5)
-            .map(|_| tickets.mint("s", &a, now, ttl).unwrap())
+            .map(|_| tickets.mint(Kind::Session, "s", &a, now, ttl).unwrap())
             .collect();
-        assert_eq!(tickets.redeem(&minted[0], now), None);
-        assert!(tickets.redeem(&minted[1], now).is_some());
-        assert!(tickets.redeem(&other, now).is_some());
+        assert_eq!(tickets.redeem(&minted[0], Kind::Session, now), None);
+        assert!(tickets.redeem(&minted[1], Kind::Session, now).is_some());
+        assert!(tickets.redeem(&other, Kind::Session, now).is_some());
+    }
+}
+
+#[cfg(test)]
+mod admin_tests {
+    use super::*;
+
+    #[test]
+    fn ticket_kinds_are_separate_and_purge_follows_the_session() {
+        let mut tickets = Tickets::default();
+        let (a, admin) = ("a".repeat(64), "c".repeat(64));
+        let (now, ttl) = (Instant::now(), Duration::from_secs(60));
+        let session = tickets.mint(Kind::Session, "s", &a, now, ttl).unwrap();
+        let owner = tickets.mint(Kind::Admin, "", &admin, now, ttl).unwrap();
+        assert_eq!(tickets.redeem(&session, Kind::Admin, now), None);
+        assert_eq!(tickets.redeem(&owner, Kind::Session, now), None);
+        let owner = tickets.mint(Kind::Admin, "", &admin, now, ttl).unwrap();
+        let (keep, drop) = (
+            tickets.mint(Kind::Session, "t", &a, now, ttl).unwrap(),
+            tickets.mint(Kind::Session, "s", &a, now, ttl).unwrap(),
+        );
+        tickets.purge("s");
+        assert_eq!(tickets.redeem(&drop, Kind::Session, now), None);
+        assert!(tickets.redeem(&keep, Kind::Session, now).is_some());
+        assert!(tickets.redeem(&owner, Kind::Admin, now).is_some());
+    }
+
+    #[test]
+    fn session_ticket_flood_leaves_admin_mint_open() {
+        let mut tickets = Tickets::default();
+        let (now, ttl) = (Instant::now(), Duration::from_secs(60));
+        for i in 0..TICKETS_TOTAL {
+            tickets
+                .mint(Kind::Session, "s", &format!("{i:064x}"), now, ttl)
+                .unwrap();
+        }
+        assert!(
+            tickets
+                .mint(Kind::Session, "s", &"f".repeat(64), now, ttl)
+                .is_err()
+        );
+        assert!(
+            tickets
+                .mint(Kind::Admin, "", &"c".repeat(64), now, ttl)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn admin_sessions_cap_evict_oldest_and_expire() {
+        let mut logins = Vec::new();
+        let (now, ttl) = (Instant::now(), Duration::from_secs(3600));
+        let id = |i: usize| format!("{i:064x}");
+        for i in 0..=ADMIN_SESSIONS_MAX {
+            admin_login(&mut logins, &id(i), "csrf", now, ttl);
+        }
+        assert_eq!(logins.len(), ADMIN_SESSIONS_MAX);
+        let digest = |i: usize| -> [u8; 32] { Sha256::digest(id(i)).into() };
+        assert_eq!(admin_lookup(&mut logins, &digest(0), now), None);
+        assert!(admin_lookup(&mut logins, &digest(1), now).is_some());
+        assert_eq!(admin_lookup(&mut logins, &digest(1), now + ttl), None);
+        assert!(logins.is_empty());
     }
 }
 
