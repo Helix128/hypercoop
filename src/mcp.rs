@@ -24,6 +24,39 @@ use hypercoop::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Platform {
+    Linux,
+    Windows,
+}
+
+pub(crate) fn current_platform() -> Platform {
+    if cfg!(windows) {
+        Platform::Windows
+    } else {
+        Platform::Linux
+    }
+}
+
+/// Server operator commands: `serve`, every `admin` subcommand, `session create`, and the MCP
+/// tool `session_create` (written `["session_create"]`). They need Linux; everything else is
+/// allowed on every platform. Pure, so both platforms are testable on Linux.
+pub(crate) fn operator_gate(platform: Platform, command: &[&str]) -> Result<(), String> {
+    let name = match command {
+        ["serve", ..] => "hypercoop serve",
+        ["admin", ..] => "hypercoop admin",
+        ["session", "create", ..] => "hypercoop session create",
+        ["session_create"] => "MCP tool session_create",
+        _ => return Ok(()),
+    };
+    if platform == Platform::Windows {
+        return Err(format!(
+            "{name} is only available on Linux; this build runs on Windows"
+        ));
+    }
+    Ok(())
+}
+
 /// Normalized `clientInfo.name` from the first `initialize`, sent with shared claims.
 static CLIENT: OnceLock<String> = OnceLock::new();
 
@@ -933,6 +966,10 @@ fn list_tools() -> Value {
 }
 
 fn call_tool(context: &mut Context, params: &Value) -> RpcResult {
+    call_tool_on(current_platform(), context, params)
+}
+
+fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> RpcResult {
     let Some(name) = params["name"].as_str() else {
         return Err(rpc_invalid("A tool name is required"));
     };
@@ -942,6 +979,10 @@ fn call_tool(context: &mut Context, params: &Value) -> RpcResult {
         Some(Value::Object(map)) => map,
         Some(_) => return Err(rpc_invalid("Invalid tool arguments")),
     };
+
+    if name == "session_create" {
+        operator_gate(platform, &["session_create"]).map_err(rpc_invalid)?;
+    }
 
     match name {
         "session_create" | "session_join" => {
@@ -1599,6 +1640,59 @@ fn internal_error(error: io::Error) -> RpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operator_gate_by_platform() {
+        let gated: [&[&str]; 5] = [
+            &["serve"],
+            &["admin", "list"],
+            &["admin"],
+            &["session", "create", "x"],
+            &["session_create"],
+        ];
+        let open: [&[&str]; 13] = [
+            &["session", "join"],
+            &["session", "leave"],
+            &["session", "rotate"],
+            &["session", "revoke"],
+            &["session", "dashboard"],
+            &["session", "trust"],
+            &["session", "plan", "check"],
+            &["session", "plan", "push"],
+            &["session", "progress"],
+            &["session", "complete"],
+            &["session_join"],
+            &["session_plan"],
+            &["session_progress"],
+        ];
+        for c in gated {
+            assert_eq!(operator_gate(Platform::Linux, c), Ok(()));
+            let msg = operator_gate(Platform::Windows, c).unwrap_err();
+            assert!(msg.contains("Linux") && !msg.contains('\n'), "{msg}");
+            assert!(msg.contains(c[0]), "{msg}");
+        }
+        for c in open {
+            assert_eq!(operator_gate(Platform::Linux, c), Ok(()));
+            assert_eq!(operator_gate(Platform::Windows, c), Ok(()));
+        }
+    }
+
+    #[test]
+    fn mcp_session_create_refused_on_windows_before_any_read() {
+        let (_tx, rx) = mpsc::channel();
+        let mut context = Context {
+            input: rx,
+            output: Box::new(io::sink()),
+            elicitation: false,
+            deadline: Duration::from_millis(10),
+            next_elicit: 0,
+        };
+        let params = json!({"name": "session_create", "arguments": {
+            "server": "https://example.test", "name": "t", "owner": "o",
+            "secret_file": "/nonexistent/hc-t045"}});
+        let error = call_tool_on(Platform::Windows, &mut context, &params).unwrap_err();
+        assert!(format!("{error:?}").contains("Linux"));
+    }
 
     #[test]
     fn prompt_ids_keep_only_valid_ids_and_cap_the_list() {
