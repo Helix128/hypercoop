@@ -120,20 +120,36 @@ fn shared_cli_child() {
             .is_empty()
     );
     assert!(!cli(&["complete", "T001", "--skip-qa"]).status.success());
-    let commit = git(&root, &["rev-parse", "HEAD"]);
-    assert!(
-        cli(&[
-            "session",
-            "complete",
-            "T001",
-            "--commit",
-            &commit,
-            "--integration-ref",
-            "refs/heads/main"
-        ])
-        .status
-        .success()
+    git(&root, &["checkout", "-b", "task"]);
+    fs::write(root.join("feature.txt"), "task work").unwrap();
+    git(&root, &["add", "feature.txt"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "implement task",
+        ],
     );
+    let commit = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["checkout", "main"]);
+    let completion = [
+        "session",
+        "complete",
+        "T001",
+        "--commit",
+        &commit,
+        "--integration-ref",
+        "refs/heads/main",
+    ];
+    assert!(!cli(&completion).status.success());
+    let mut attested = completion.to_vec();
+    attested.push("--qa-passed");
+    assert!(!cli(&attested).status.success());
     assert!(
         SharedSession::load(&root)
             .unwrap()
@@ -141,7 +157,28 @@ fn shared_cli_child() {
             .view()
             .unwrap()
             .completed
-            .contains_key("T001")
+            .is_empty()
+    );
+    git(&root, &["merge", "--ff-only", "task"]);
+    assert!(!cli(&completion).status.success());
+    assert!(
+        SharedSession::load(&root)
+            .unwrap()
+            .unwrap()
+            .view()
+            .unwrap()
+            .completed
+            .is_empty()
+    );
+    assert!(cli(&attested).status.success());
+    assert_eq!(
+        SharedSession::load(&root)
+            .unwrap()
+            .unwrap()
+            .view()
+            .unwrap()
+            .completed["T001"],
+        Some(commit)
     );
     assert!(cli(&["session", "leave"]).status.success());
 }
@@ -184,4 +221,51 @@ fn secret_commands_reject_arguments_and_require_terminal() {
             .unwrap();
         assert!(!output.status.success());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_prompt_hides_immediately_pasted_key() {
+    let script = r#"
+import errno, os, pty, select, sys, termios
+key = b'a' * 64
+for _ in range(10):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(sys.argv[1], [sys.argv[1], 'session', 'join', '--server', 'http://127.0.0.1:8787', '--name', 'test', '--owner', 'me'])
+    output = b''
+    while b'Invitation key: ' not in output:
+        if not select.select([fd], [], [], 5)[0]:
+            os.kill(pid, 9)
+            raise AssertionError('prompt timed out')
+        output += os.read(fd, 4096)
+    os.write(fd, key + b'\n')
+    while True:
+        if not select.select([fd], [], [], 5)[0]:
+            os.kill(pid, 9)
+            raise AssertionError('command timed out')
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError as e:
+            if e.errno == errno.EIO:
+                break
+            raise
+        if not chunk:
+            break
+        output += chunk
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) != 0
+    assert key not in output, 'key was echoed'
+    assert termios.tcgetattr(fd)[3] & termios.ECHO, 'terminal echo not restored'
+    os.close(fd)
+"#;
+    let output = Command::new("python3")
+        .args(["-c", script, env!("CARGO_BIN_EXE_hypercoop")])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -47,11 +47,13 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop session create|join --server <origin> --name <name> --owner <owner>
      hypercoop session leave|rotate
      hypercoop session revoke <MEMBER_ID>
-     hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref>
+     hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref> --qa-passed
      hypercoop mcp
      hypercoop setup [--target <codex|claude|agy|all>] [--local|--global] [--optimize] [--dry-run] [--force]
      hypercoop doctor [--target <codex|claude|agy|all>]
-     hypercoop update [--version <TAG>]";
+     hypercoop update [--version <TAG>]
+
+--qa-passed attests that QA passed for the integrated task commit.";
 
 const SUBCOMMANDS: [&str; 21] = [
     "serve",
@@ -1479,8 +1481,8 @@ fn run_session(args: &[OsString]) -> ExitCode {
             },
             None => usage_error(),
         },
-        ("complete", [task, flag, commit, ref_flag, integration_ref])
-            if flag == "--commit" && ref_flag == "--integration-ref" =>
+        ("complete", [task, flag, commit, ref_flag, integration_ref, qa])
+            if flag == "--commit" && ref_flag == "--integration-ref" && qa == "--qa-passed" =>
         {
             match (task.to_str(), commit.to_str(), integration_ref.to_str()) {
                 (Some(task), Some(commit), Some(integration_ref)) => {
@@ -1514,8 +1516,6 @@ fn read_secret(tty: &mut std::fs::File, prompt: &str) -> io::Result<String> {
         return Err(io::Error::other("a terminal is required"));
     }
     let settings = String::from_utf8(saved.stdout).map_err(io::Error::other)?;
-    write!(tty, "{prompt}")?;
-    tty.flush()?;
     let mut input = tty.try_clone()?;
     if !stty(&["-echo", "-icanon", "-isig", "min", "1", "time", "0"])?
         .status
@@ -1526,6 +1526,8 @@ fn read_secret(tty: &mut std::fs::File, prompt: &str) -> io::Result<String> {
         ));
     }
     let read = (|| -> io::Result<String> {
+        write!(tty, "{prompt}")?;
+        tty.flush()?;
         let mut secret = String::new();
         loop {
             let mut byte = [0];
@@ -1557,10 +1559,10 @@ fn read_secret(tty: &mut std::fs::File, prompt: &str) -> io::Result<String> {
         }
     })();
     let restored = stty(&[settings.trim()]);
-    writeln!(tty)?;
     if !restored?.status.success() {
         return Err(io::Error::other("could not restore terminal settings"));
     }
+    writeln!(tty)?;
     read
 }
 
