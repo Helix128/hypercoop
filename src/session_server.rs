@@ -221,9 +221,9 @@ impl Operation {
         }
         let parts: Vec<_> = path.split('/').collect();
         let operation = match (request.method(), parts.as_slice()) {
-            (&Method::POST, ["", "v1", "sessions"]) => Self::Create,
-            (&Method::GET, ["", "v1", "sessions", name]) => Self::View((*name).into()),
-            (&Method::POST, ["", "v1", "sessions", name, action]) => match *action {
+            (&Method::POST, ["", "api", "v1", "sessions"]) => Self::Create,
+            (&Method::GET, ["", "api", "v1", "sessions", name]) => Self::View((*name).into()),
+            (&Method::POST, ["", "api", "v1", "sessions", name, action]) => match *action {
                 "join" => Self::Join((*name).into()),
                 "claim" => Self::Claim((*name).into()),
                 "release" => Self::Release((*name).into()),
@@ -299,7 +299,7 @@ async fn handle(
         && request
             .uri()
             .path_and_query()
-            .is_some_and(|p| p == "/health")
+            .is_some_and(|p| p == "/api/health")
     {
         return json(StatusCode::OK, &serde_json::json!({ "status": "ok" }));
     }
