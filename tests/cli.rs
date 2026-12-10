@@ -13,6 +13,8 @@ const CODEX: &[&str] = &[
     ".codex/agents/architect.toml",
     ".codex/agents/worker.toml",
     ".codex/agents/qa-auditor.toml",
+    ".codex/agents/researcher.toml",
+    ".codex/agents/product-analyst.toml",
 ];
 const CLAUDE: &[&str] = &[
     "CLAUDE.md",
@@ -21,6 +23,8 @@ const CLAUDE: &[&str] = &[
     ".claude/agents/architect.md",
     ".claude/agents/worker.md",
     ".claude/agents/qa-auditor.md",
+    ".claude/agents/researcher.md",
+    ".claude/agents/product-analyst.md",
 ];
 const AGY: &[&str] = &[
     "AGENTS.md",
@@ -29,6 +33,8 @@ const AGY: &[&str] = &[
     ".agents/agents/architect/agent.md",
     ".agents/agents/worker/agent.md",
     ".agents/agents/qa-auditor/agent.md",
+    ".agents/agents/researcher/agent.md",
+    ".agents/agents/product-analyst/agent.md",
 ];
 
 fn run(root: &Path, target: &str, flags: &[&str]) -> Output {
@@ -67,7 +73,7 @@ fn write(root: &Path, relative: &str, contents: &str) {
 #[test]
 fn each_target_emits_its_native_tree_and_all_deduplicates() {
     let all = tempfile::tempdir().unwrap();
-    summary(run(all.path(), "all", &[]), 19, 0, 0, 0);
+    summary(run(all.path(), "all", &[]), 25, 0, 0, 0);
 
     for (target, paths) in [("codex", CODEX), ("claude", CLAUDE), ("agy", AGY)] {
         let root = tempfile::tempdir().unwrap();
@@ -142,13 +148,13 @@ fn each_target_emits_its_native_tree_and_all_deduplicates() {
 #[test]
 fn rerun_preserves_crlf_and_is_idempotent() {
     let root = tempfile::tempdir().unwrap();
-    summary(run(root.path(), "all", &[]), 19, 0, 0, 0);
+    summary(run(root.path(), "all", &[]), 25, 0, 0, 0);
     let rule = read(root.path(), "AGENTS.md").replace('\n', "\r\n");
     let skill = read(root.path(), CODEX[1]).replace('\n', "\r\n");
     write(root.path(), "AGENTS.md", &rule);
     write(root.path(), CODEX[1], &skill);
-    summary(run(root.path(), "all", &[]), 0, 15, 0, 4);
-    summary(run(root.path(), "all", &["--force"]), 0, 15, 0, 4);
+    summary(run(root.path(), "all", &[]), 0, 21, 0, 4);
+    summary(run(root.path(), "all", &["--force"]), 0, 21, 0, 4);
     assert_eq!(read(root.path(), "AGENTS.md"), rule);
     assert_eq!(read(root.path(), CODEX[1]), skill);
 }
@@ -180,7 +186,7 @@ fn conflict_aborts_before_writing_and_force_preserves_contracts_and_approval() {
         "manual rules"
     );
 
-    summary(run(root.path(), "all", &["--force"]), 15, 0, 2, 3);
+    summary(run(root.path(), "all", &["--force"]), 21, 0, 2, 3);
     let claude_md = read(root.path(), "CLAUDE.md");
     assert!(claude_md.starts_with("manual config\n"), "{claude_md}");
     assert!(
@@ -238,7 +244,7 @@ fn spec_command(root: &Path, args: &[&str], expected: i32) -> String {
 #[test]
 fn rejects_empty_templates_and_keeps_existing_approval() {
     let root = tempfile::tempdir().unwrap();
-    summary(run(root.path(), "all", &[]), 19, 0, 0, 0);
+    summary(run(root.path(), "all", &[]), 25, 0, 0, 0);
     let registry = ".hypercoop/approval.toml";
     write(root.path(), registry, "prior approval");
     let stderr = spec_command(root.path(), &["approve", "--by", "Test User"], 1);
@@ -408,7 +414,7 @@ fn status_of_an_empty_directory_is_absent() {
 #[test]
 fn status_distinguishes_complete_partial_and_modified_targets() {
     let root = tempfile::tempdir().unwrap();
-    summary(run(root.path(), "all", &[]), 19, 0, 0, 0);
+    summary(run(root.path(), "all", &[]), 25, 0, 0, 0);
     let shared = read(root.path(), "AGENTS.md").replace('\n', "\r\n");
     write(root.path(), "AGENTS.md", &shared);
     let report = status(root.path());
@@ -520,7 +526,7 @@ fn full_hypercoop_lifecycle_in_a_path_with_spaces_and_unicode() {
     let root = temporary.path().join("My Project — 🦀 2026");
     fs::create_dir(&root).unwrap();
 
-    summary(run(&root, "all", &[]), 19, 0, 0, 0);
+    summary(run(&root, "all", &[]), 25, 0, 0, 0);
     let initial = status(&root);
     for line in [
         "codex: complete",
@@ -564,7 +570,7 @@ fn full_hypercoop_lifecycle_in_a_path_with_spaces_and_unicode() {
         .map(|path| (path, fs::read(root.join(path)).unwrap()))
         .collect();
     write(&root, "AGENTS.md", "edited configuration");
-    summary(run(&root, "all", &["--force"]), 0, 14, 1, 5);
+    summary(run(&root, "all", &["--force"]), 0, 20, 1, 5);
     for (path, bytes) in original {
         assert_eq!(fs::read(root.join(path)).unwrap(), bytes, "{path}");
     }
@@ -611,7 +617,7 @@ fn git_hook_installs_idempotently_and_gates_commits() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     assert_git_success(git(root, &["init"]));
-    summary(run(root, "all", &["--with-git-hook"]), 20, 0, 0, 0);
+    summary(run(root, "all", &["--with-git-hook"]), 26, 0, 0, 0);
     assert_eq!(read(root, HOOK), "#!/bin/sh\nexec hypercoop validate\n");
     #[cfg(unix)]
     {
@@ -621,7 +627,7 @@ fn git_hook_installs_idempotently_and_gates_commits() {
             0o755
         );
     }
-    summary(run(root, "all", &["--with-git-hook"]), 0, 16, 0, 4);
+    summary(run(root, "all", &["--with-git-hook"]), 0, 22, 0, 4);
 
     let args = [
         "commit",
@@ -672,7 +678,7 @@ fn git_hook_conflict_is_detected_before_other_writes_and_force_replaces_it() {
 
     summary(
         run(root, "all", &["--with-git-hook", "--force"]),
-        19,
+        25,
         0,
         1,
         0,
@@ -686,14 +692,14 @@ fn git_hook_repairs_line_endings_and_unix_executable_mode() {
     let root = root.path();
     assert_git_success(git(root, &["init"]));
     write(root, HOOK, "#!/bin/sh\r\nexec hypercoop validate\r\n");
-    summary(run(root, "codex", &["--with-git-hook"]), 10, 0, 1, 0);
+    summary(run(root, "codex", &["--with-git-hook"]), 12, 0, 1, 0);
     assert_eq!(read(root, HOOK), "#!/bin/sh\nexec hypercoop validate\n");
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(root.join(HOOK), fs::Permissions::from_mode(0o644)).unwrap();
-        summary(run(root, "codex", &["--with-git-hook"]), 0, 6, 1, 4);
+        summary(run(root, "codex", &["--with-git-hook"]), 0, 8, 1, 4);
         assert_eq!(
             fs::metadata(root.join(HOOK)).unwrap().permissions().mode() & 0o777,
             0o755
@@ -1232,7 +1238,7 @@ fn doctor_checks_targets_and_config_with_controlled_path_and_home() {
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);
     assert_eq!(fs::read_dir(home).unwrap().count(), 0);
 
-    summary(run(root, "all", &[]), 19, 0, 0, 0);
+    summary(run(root, "all", &[]), 25, 0, 0, 0);
     environment_command(root, home, &["setup", "--target", "all"], 0);
     doctor(1);
     environment_command(root, home, &["setup", "--target", "agy", "--global"], 0);
@@ -1284,7 +1290,7 @@ fn auto_and_strict_mode_controls_validation_and_init() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
 
-    summary(run(root, "codex", &[]), 10, 0, 0, 0);
+    summary(run(root, "codex", &[]), 12, 0, 0, 0);
     assert!(read(root, CONFIG).contains("mode = \"auto\""));
     assert_eq!(cli_out(root, &["mode"], 0).trim(), "mode: auto");
 
@@ -1309,7 +1315,7 @@ fn auto_and_strict_mode_controls_validation_and_init() {
     summary(
         run(root, "codex", &["--mode", "strict", "--force"]),
         0,
-        6,
+        8,
         1,
         4,
     );
@@ -1773,7 +1779,7 @@ fn doctor_advisory_stays_exit_zero_and_detects_rust_node_and_python_stacks() {
     let bin = setup_controlled_bin(&["hypercoop", "git", "codex"]);
     let (root, home) = (root.path(), home.path());
 
-    summary(run(root, "codex", &[]), 10, 0, 0, 0);
+    summary(run(root, "codex", &[]), 12, 0, 0, 0);
     environment_command(root, home, &["setup", "--target", "codex"], 0);
 
     let run_doctor = |extra_env: Option<(&str, &str)>| {
@@ -1947,7 +1953,7 @@ fn doctor_and_setup_optimize_detect_and_prune_zombie_worktrees() {
     let bin = setup_controlled_bin(&["hypercoop", "codex"]);
     let (root, home) = (root.path(), home.path());
 
-    summary(run(root, "codex", &[]), 10, 0, 0, 0);
+    summary(run(root, "codex", &[]), 12, 0, 0, 0);
     environment_command(root, home, &["setup", "--target", "codex"], 0);
     init_git_repo(root);
 
@@ -2027,7 +2033,7 @@ fn cli_init_preserves_existing_agents_and_claude_md_and_rejects_malformed_marker
     write(root, "AGENTS.md", custom_agents);
     write(root, "CLAUDE.md", custom_claude);
 
-    summary(run(root, "all", &[]), 17, 0, 2, 0);
+    summary(run(root, "all", &[]), 23, 0, 2, 0);
 
     let agents_after = read(root, "AGENTS.md");
     assert!(agents_after.starts_with(custom_agents), "{agents_after}");
@@ -2048,7 +2054,7 @@ fn cli_init_preserves_existing_agents_and_claude_md_and_rejects_malformed_marker
     assert_eq!(err.status.code(), Some(1));
     assert_eq!(read(root, "AGENTS.md"), stale_agents);
 
-    summary(run(root, "codex", &["--force"]), 0, 5, 1, 4);
+    summary(run(root, "codex", &["--force"]), 0, 7, 1, 4);
     let repaired = read(root, "AGENTS.md");
     assert!(repaired.starts_with(custom_agents), "{repaired}");
     assert!(!repaired.contains("stale"));
@@ -2096,7 +2102,7 @@ args = [\"skills\", \"mcp\"]
     fs::create_dir_all(root.join(".agents/plugins/hypercompact")).unwrap();
     fs::create_dir_all(home.join(".gemini/config/plugins/hypercompact")).unwrap();
 
-    summary(run(root, "all", &[]), 19, 0, 0, 0);
+    summary(run(root, "all", &[]), 25, 0, 0, 0);
     environment_command(root, home, &["setup", "--target", "all"], 0);
     environment_command(root, home, &["setup", "--target", "agy", "--global"], 0);
 

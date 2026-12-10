@@ -27,6 +27,14 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "agents/qa-auditor.md",
         include_str!("../blueprints/agents/qa-auditor.md"),
     ),
+    (
+        "agents/researcher.md",
+        include_str!("../blueprints/agents/researcher.md"),
+    ),
+    (
+        "agents/product-analyst.md",
+        include_str!("../blueprints/agents/product-analyst.md"),
+    ),
     ("docs/PRD.md", include_str!("../blueprints/docs/PRD.md")),
     (
         "docs/ARCHITECTURE.md",
@@ -57,6 +65,8 @@ pub enum Metadata {
         source_access: SourceAccess,
         test_execution: TestExecution,
         reasoning: Reasoning,
+        #[serde(default)]
+        web_access: bool,
     },
     Spec {
         schema_version: u32,
@@ -228,6 +238,20 @@ mod tests {
             };
             assert!(ids.insert(id));
         }
+    }
+
+    #[test]
+    fn research_roles_share_identical_evidence_rules() {
+        let block = |id: &str| {
+            let (_, source) = EMBEDDED
+                .iter()
+                .find(|(file, _)| *file == format!("agents/{id}.md"))
+                .unwrap();
+            let start = source.find("<!-- BEGIN evidence-rules -->").unwrap();
+            let end = source.find("<!-- END evidence-rules -->").unwrap();
+            source[start..end].to_owned()
+        };
+        assert_eq!(block("researcher"), block("product-analyst"));
     }
 
     #[test]
