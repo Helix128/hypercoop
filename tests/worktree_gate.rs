@@ -12,6 +12,24 @@ use hypercoop::{
     worktree::{self, INTEGRATION_LOCK_PATH, IntegrationLock, MergeResult},
 };
 
+/// Gate command that succeeds when `file` exists (shell portable: `sh` or `cmd`).
+fn has_file(file: &str) -> String {
+    if cfg!(windows) {
+        format!("type {file} >nul")
+    } else {
+        format!("test -f {file}")
+    }
+}
+
+/// Gate command that succeeds when `file` contains `text`.
+fn has_text(text: &str, file: &str) -> String {
+    if cfg!(windows) {
+        format!("findstr /C:\"{text}\" {} >nul", file.replace('/', "\\"))
+    } else {
+        format!("grep -q '{text}' {file}")
+    }
+}
+
 fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(cwd)
@@ -217,7 +235,7 @@ fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
         "T001",
         QaResult::Pass,
         "looks good",
-        Some("test -f module.txt"),
+        Some(&has_file("module.txt")),
         None,
     )
     .unwrap();
@@ -228,7 +246,15 @@ fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
         "T001",
         true,
         false,
-        Some("test -f module.txt && test -d docs"),
+        Some(&format!(
+            "{} && {}",
+            has_file("module.txt"),
+            if cfg!(windows) {
+                "cd docs"
+            } else {
+                "test -d docs"
+            }
+        )),
     )
     .unwrap();
     assert!(done.merged);
@@ -240,7 +266,13 @@ fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
     assert!(!wt_abs.exists());
     assert!(!root.join(".hypercoop/worktrees/_gate_T001").exists());
     assert!(!root.join(INTEGRATION_LOCK_PATH).exists());
-    assert_eq!(fs::read_to_string(root.join("module.txt")).unwrap(), "ok\n");
+    // Git may check files out with CRLF on Windows, so compare ignoring line endings.
+    assert_eq!(
+        fs::read_to_string(root.join("module.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "ok\n"
+    );
 
     let branch_exists = Command::new("git")
         .current_dir(root)
@@ -283,7 +315,7 @@ fn merge_tree_conflict_leaves_main_untouched_and_marks_merge_conflict() {
     git(&wt_abs, &["commit", "-m", "branch edit"]);
 
     record_qa(root, "T001", QaResult::Pass, "ok", None, None).unwrap();
-    let outcome = complete_task_with_gate(root, "T001", true, false, Some("true")).unwrap();
+    let outcome = complete_task_with_gate(root, "T001", true, false, Some("exit 0")).unwrap();
 
     assert!(!outcome.merged);
     assert!(outcome.merge_conflict);
@@ -328,7 +360,7 @@ fn failing_integration_gate_aborts_cleanly_without_touching_main_or_tasks_md() {
     config::save(
         root,
         &Config {
-            integration_test_cmd: Some("grep -q MUST_PASS feature.txt".into()),
+            integration_test_cmd: Some(has_text("MUST_PASS", "feature.txt")),
             ..Config::default()
         },
     )
@@ -733,7 +765,8 @@ fn sequential_complete_with_tracked_tasks_md_works_unless_branch_also_edits_task
     git(&wt1, &["add", "a.txt"]);
     git(&wt1, &["commit", "-m", "t001"]);
     record_qa(root, "T001", QaResult::Pass, "ok", None, None).unwrap();
-    let done1 = complete_task_with_gate(root, "T001", true, false, Some("test -f a.txt")).unwrap();
+    let done1 =
+        complete_task_with_gate(root, "T001", true, false, Some(&has_file("a.txt"))).unwrap();
     assert!(done1.merged);
     assert_eq!(done1.completed, 1);
     assert_eq!(
@@ -753,7 +786,7 @@ fn sequential_complete_with_tracked_tasks_md_works_unless_branch_also_edits_task
         "T002",
         true,
         false,
-        Some("test -f a.txt && test -f b.txt"),
+        Some(&format!("{} && {}", has_file("a.txt"), has_file("b.txt"))),
     )
     .unwrap();
     assert!(done2.merged);
