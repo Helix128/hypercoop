@@ -1964,16 +1964,17 @@ fn delete_removes_only_the_named_session() {
             Err(StoreError::Unauthorized)
         ));
     }
-    assert!(matches!(
-        store.join(
-            NAME,
-            &host.invitation.as_ref().unwrap().key,
-            "Fran",
-            REPOSITORY,
-            &plan().hashes
-        ),
-        Err(_)
-    ));
+    assert!(
+        store
+            .join(
+                NAME,
+                &host.invitation.as_ref().unwrap().key,
+                "Fran",
+                REPOSITORY,
+                &plan().hashes
+            )
+            .is_err()
+    );
     store.view("other", &other.token).unwrap();
     let overview = store.list_sessions().unwrap();
     assert_eq!(overview.session_count, 1);
