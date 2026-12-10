@@ -102,11 +102,37 @@ fn session_client_child() {
     assert_eq!(wrong.status(), Some(409));
     assert!(SharedSession::load(&wrong_root).unwrap().is_none());
 
+    let dashboard = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+        .current_dir(&peer_root)
+        .args(["session", "dashboard"])
+        .output()
+        .unwrap();
+    assert!(dashboard.status.success());
+    let text = String::from_utf8(dashboard.stdout).unwrap();
+    assert!(text.contains(&format!("dashboard: {origin}/\n")));
+    assert!(text.contains(&format!("session: {PROJECT}\n")));
+    let credential = text
+        .lines()
+        .find_map(|line| line.strip_prefix("credential: "))
+        .unwrap();
+    assert_eq!(credential.len(), 64);
+    assert_ne!(credential, invitation.key);
+    assert!(text.contains("do not paste it into chats"));
+    let unbound = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+        .current_dir(&wrong_root)
+        .args(["session", "dashboard"])
+        .output()
+        .unwrap();
+    assert!(!unbound.status.success());
+    assert!(String::from_utf8_lossy(&unbound.stderr).contains("no shared session"));
+
     let host = SharedSession::load(&host_root).unwrap().unwrap();
     let peer = SharedSession::load(&peer_root).unwrap().unwrap();
     assert_eq!(peer.view().unwrap().repository, "github.com/team/project");
-    let reservation = peer.claim("T001").unwrap();
-    let conflict = host.claim("T001").unwrap_err();
+    let reservation = peer.claim("T001", Some("cli")).unwrap();
+    assert_eq!(reservation.client, "cli");
+    assert_eq!(host.view().unwrap().reservations[0].client, "cli");
+    let conflict = host.claim("T001", None).unwrap_err();
     assert_eq!(conflict.status(), Some(409));
     assert!(conflict.to_string().contains("Peer"));
     assert!(!conflict.to_string().contains(&invitation.key));
@@ -188,7 +214,7 @@ fn session_client_child() {
     binding["server"] = serde_json::json!(offline);
     fs::write(&host_binding, serde_json::to_vec(&binding).unwrap()).unwrap();
     let session = SharedSession::load(&host_root).unwrap().unwrap();
-    let error = session.claim("T001").unwrap_err();
+    let error = session.claim("T001", None).unwrap_err();
     assert!(error.to_string().contains("could not reach"));
     assert!(host_binding.is_file());
     let error = SharedSession::join(&wrong_root, &offline, PROJECT, "Offline", &invitation.key)

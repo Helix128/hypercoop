@@ -64,6 +64,49 @@ fn call(config: &Path, name: &str, args: Value) -> Value {
     writeln!(child.stdin.take().unwrap(), "{}", json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name, "arguments":args}})).unwrap();
     serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
 }
+/// Runs `initialize` with a client name, `tools/list`, then one tool call in one MCP process.
+fn call_as_client(config: &Path, client: &str, name: &str, args: Value) -> (Value, Value) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+        .arg("mcp")
+        .env("XDG_CONFIG_HOME", config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":client, "version":"1.0"}}})).unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0", "id":2, "method":"tools/list"})
+    )
+    .unwrap();
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0", "id":3, "method":"tools/call", "params":{"name":name, "arguments":args}})).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap().stdout;
+    let lines: Vec<Value> = output
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    (lines[1].clone(), lines[2].clone())
+}
+fn tools_list(config: &Path) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+        .arg("mcp")
+        .env("XDG_CONFIG_HOME", config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"jsonrpc":"2.0", "id":2, "method":"tools/list"})
+    )
+    .unwrap();
+    serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+}
 #[test]
 fn shared_operations_fail_closed_and_handoff_has_no_secrets() {
     // Isolate the client's configuration without changing the test runner's environment.
@@ -122,6 +165,31 @@ fn shared_child() {
     );
     assert_eq!(conflict["result"]["isError"], true);
     assert!(conflict.to_string().contains("Peer"));
+    let r = call(
+        config,
+        "release_task",
+        json!({"root": peer, "task_id":"T001", "reservation_id": reservation}),
+    );
+    assert_eq!(r["result"]["structuredContent"]["released"], true);
+    let (tools, r) = call_as_client(
+        config,
+        "Claude Code",
+        "claim_task",
+        json!({"root": peer, "task_id":"T001"}),
+    );
+    assert_eq!(tools, tools_list(config));
+    let claim = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "claim_task")
+        .unwrap();
+    assert!(claim["inputSchema"]["properties"].get("client").is_none());
+    let reservation = r["result"]["structuredContent"]["reservation"]["id"]
+        .as_str()
+        .unwrap();
+    let host_view = SharedSession::load(&host).unwrap().unwrap().view().unwrap();
+    assert_eq!(host_view.reservations[0].client, "claude-code");
     let r = call(
         config,
         "release_task",

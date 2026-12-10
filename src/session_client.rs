@@ -153,6 +153,18 @@ impl SharedSession {
         }
     }
 
+    /// Returns `(server, session name, member credential)` from the private
+    /// binding without checking the contract version, for terminal display only.
+    pub fn credentials(root: &Path) -> Result<Option<(String, String, String)>, ClientError> {
+        let Some(repository) = Repository::find(root)? else {
+            return Ok(None);
+        };
+        let Some(path) = repository.binding_path()? else {
+            return Ok(None);
+        };
+        Ok(read_binding(&path)?.map(|b| (b.server, b.name, b.token)))
+    }
+
     pub fn name(&self) -> &str {
         &self.binding.name
     }
@@ -179,8 +191,12 @@ impl SharedSession {
         Ok(view)
     }
 
-    pub fn claim(&self, task_id: &str) -> Result<Reservation, ClientError> {
-        let body = self.post("/claim", json!({ "task_id": task_id }), 200)?;
+    pub fn claim(&self, task_id: &str, client: Option<&str>) -> Result<Reservation, ClientError> {
+        let mut body = json!({ "task_id": task_id });
+        if let Some(client) = client {
+            body["client"] = json!(client);
+        }
+        let body = self.post("/claim", body, 200)?;
         decode(&body)
     }
 
@@ -718,6 +734,19 @@ fn validate_secret(secret: &str) -> Result<(), ClientError> {
     Ok(())
 }
 
+/// Normalizes a client name to `[a-z0-9._-]{1,32}`; empty input yields `None`.
+pub fn normalize_client(raw: &str) -> Option<String> {
+    let client: String = raw
+        .chars()
+        .take(32)
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9' | '.' | '_' | '-') => c,
+            _ => '-',
+        })
+        .collect();
+    (!client.is_empty()).then_some(client)
+}
+
 fn storage_error() -> ClientError {
     ClientError::local("could not access the private session configuration")
 }
@@ -736,4 +765,24 @@ fn no_repo() -> ClientError {
 
 fn invalid_response() -> ClientError {
     ClientError::local("the shared session server returned an invalid or incomplete response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_client;
+
+    #[test]
+    fn normalize_client_bounds_names() {
+        assert_eq!(
+            normalize_client("Claude Code").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            normalize_client("codex_cli-1.0").as_deref(),
+            Some("codex_cli-1.0")
+        );
+        assert_eq!(normalize_client(""), None);
+        assert_eq!(normalize_client("Zed\u{e9}!").as_deref(), Some("zed--"));
+        assert_eq!(normalize_client(&"A".repeat(40)), Some("a".repeat(32)));
+    }
 }

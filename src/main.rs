@@ -45,7 +45,7 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop release <TASK_ID> [--force] [--json]
      hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <path>
      hypercoop session create|join --server <origin> --name <name> --owner <owner>
-     hypercoop session leave|rotate
+     hypercoop session leave|rotate|dashboard
      hypercoop session revoke <MEMBER_ID>
      hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref> --qa-passed
      hypercoop mcp
@@ -594,7 +594,7 @@ fn run_claim(mut args: &[OsString]) -> ExitCode {
                 eprintln!("local claim options are unavailable in a shared session");
                 return ExitCode::from(2);
             }
-            return match session.claim(&task_id) {
+            return match session.claim(&task_id, Some("cli")) {
                 Ok(reservation) => {
                     if json {
                         println!(
@@ -1371,6 +1371,12 @@ fn run_serve(mut args: &[OsString]) -> ExitCode {
     }
 }
 
+fn dashboard_text(server: &str, name: &str, token: &str) -> String {
+    format!(
+        "dashboard: {server}/\nsession: {name}\ncredential: {token}\nKeep this credential private: do not paste it into chats or agent prompts."
+    )
+}
+
 fn run_session(args: &[OsString]) -> ExitCode {
     let Some((action, mut args)) = args.split_first() else {
         return usage_error();
@@ -1387,6 +1393,19 @@ fn run_session(args: &[OsString]) -> ExitCode {
             Ok(false) => {
                 println!("no shared session");
                 ExitCode::SUCCESS
+            }
+            Err(error) => shared_error(error),
+        };
+    }
+    if action == "dashboard" && args.is_empty() {
+        return match SharedSession::credentials(Path::new(".")) {
+            Ok(Some((server, name, token))) => {
+                println!("{}", dashboard_text(&server, &name, &token));
+                ExitCode::SUCCESS
+            }
+            Ok(None) => {
+                eprintln!("no shared session is linked");
+                ExitCode::FAILURE
             }
             Err(error) => shared_error(error),
         };

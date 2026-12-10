@@ -3,6 +3,7 @@ use std::{
     fs,
     io::{self, BufRead, Write},
     path::Path,
+    sync::OnceLock,
 };
 
 use hypercoop::{
@@ -10,13 +11,16 @@ use hypercoop::{
     config::{self, DispatchPriority, WorkflowMode},
     contracts::{ApprovalState, Inspection, approval_state, inspect_project},
     dispatch::{self, ClientKind, DispatchOptions},
-    session_client::SharedSession,
+    session_client::{SharedSession, normalize_client},
     specs::next_eligible_task,
     state::{self, HypercompactEvidenceRef, QaResult},
     usage::{self, UsageEntry},
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+
+/// Normalized `clientInfo.name` from the first `initialize`, sent with shared claims.
+static CLIENT: OnceLock<String> = OnceLock::new();
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
 const VALIDATE_SPECS: &str = "validate_specs";
@@ -93,6 +97,12 @@ fn initialize(params: &Value) -> RpcResult {
         Some(_) => PROTOCOL_VERSION,
         None => return Err(rpc_invalid("protocolVersion is required")),
     };
+    if let Some(client) = params["clientInfo"]["name"]
+        .as_str()
+        .and_then(normalize_client)
+    {
+        let _ = CLIENT.set(client);
+    }
     Ok(json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
@@ -730,7 +740,7 @@ fn call_tool(params: &Value) -> RpcResult {
                             "owner, worktree and allow_overlap are local-only options",
                         ));
                     }
-                    match session.claim(task_id) {
+                    match session.claim(task_id, CLIENT.get().map(String::as_str)) {
                         Ok(reservation) => Ok(tool_success(
                             json!({"backend": "shared", "reservation": reservation}),
                         )),
