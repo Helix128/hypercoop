@@ -544,7 +544,8 @@ fn no_terminal_means_no_request_at_all() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"victim\n").unwrap();
+    // The child may exit before reading stdin; a broken pipe is expected here.
+    let _ = child.stdin.take().unwrap().write_all(b"victim\n");
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
     assert!(
