@@ -672,3 +672,122 @@ assert.equal(parseLayout('{{"T001":{{"x":1,"y":1e999}}}}', ids).size, 0);
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn dashboard_settings_requires_host_and_same_origin() {
+    let setup = start();
+    let path = "/api/v1/dashboard/settings";
+    let host_cookie = cookie(token(&setup.host));
+    let member_cookie = cookie(token(&setup.member));
+    let valid = ["Origin: http://localhost", "X-Hypercoop-Request: dashboard"];
+    let request = json!({"member_limit": 6});
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            path,
+            &[&host_cookie, valid[0], valid[1]],
+            &request
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            path,
+            &[&member_cookie, valid[0], valid[1]],
+            &request
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            path,
+            &[&host_cookie, "Origin: http://evil.test", valid[1]],
+            &request
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            path,
+            &[&host_cookie, valid[0]],
+            &request
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            path,
+            &[&host_cookie, valid[0], valid[1]],
+            &json!({"member_limit": 1})
+        )
+        .0,
+        400
+    );
+    let state = call(
+        setup.address,
+        "GET",
+        "/api/v1/dashboard/state",
+        &[&host_cookie],
+        &json!({}),
+    );
+    assert_eq!(state.2["member_limit"], 6);
+    assert_eq!(state.2["member_limit_max"], 64);
+}
+
+#[test]
+fn settings_validate_scheme_and_fetch_site() {
+    let setup = start();
+    let cookie = cookie(token(&setup.host));
+    let cases = [
+        ("localhost", "http://localhost", None, 200),
+        ("localhost", "https://localhost", None, 403),
+        (
+            "127.0.0.1:8787",
+            "http://127.0.0.1:8787",
+            Some("same-origin"),
+            200,
+        ),
+        ("[::1]:8787", "http://[::1]:8787", None, 200),
+        ("example.test", "https://example.test", None, 200),
+        ("example.test", "http://example.test", None, 403),
+        ("localhost", "http://localhost", Some("cross-site"), 403),
+        ("localhost", "http://localhost", Some("same-site"), 403),
+    ];
+    for (host, origin, fetch, expected) in cases {
+        let mut stream = TcpStream::connect(setup.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let body = r#"{"member_limit":6}"#;
+        write!(stream, "POST /api/v1/dashboard/settings HTTP/1.1\r\nHost: {host}\r\n{cookie}\r\nOrigin: {origin}\r\nX-Hypercoop-Request: dashboard\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", body.len()).unwrap();
+        if let Some(fetch) = fetch {
+            write!(stream, "Sec-Fetch-Site: {fetch}\r\n").unwrap();
+        }
+        write!(stream, "\r\n{body}").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert_eq!(
+            response
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u16>()
+                .unwrap(),
+            expected,
+            "{host} {origin} {fetch:?}"
+        );
+    }
+}

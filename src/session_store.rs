@@ -284,6 +284,8 @@ pub struct DashboardView {
     pub revoked: Vec<SessionMember>,
     pub plan_revision: u64,
     pub plan_history: Vec<PlanRevisionSummary>,
+    pub member_limit: usize,
+    pub member_limit_max: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -369,6 +371,12 @@ struct Session {
     progress: BTreeMap<String, Progress>,
     #[serde(default)]
     last_activity_at: u64,
+    #[serde(default = "legacy_member_limit")]
+    member_limit: usize,
+}
+
+fn legacy_member_limit() -> usize {
+    MAX_SESSION_MEMBERS
 }
 
 /// What the admin overview shows per session: names and counts only, never secrets or text.
@@ -411,7 +419,7 @@ impl Session {
     }
 
     fn issue_member(&mut self, owner: &str, role: SessionRole) -> Result<Credentials, StoreError> {
-        if self.members.len() >= MAX_SESSION_MEMBERS {
+        if self.members.len() >= self.member_limit {
             return Err(StoreError::Conflict("session member limit reached".into()));
         }
         let credentials = Credentials {
@@ -562,6 +570,7 @@ impl SessionStore {
             task_revisions: BTreeMap::new(),
             progress: BTreeMap::new(),
             last_activity_at: now()?,
+            member_limit: 5,
         };
         let mut credentials = session.issue_member(owner, SessionRole::Host)?;
         credentials.invitation = Some(session.rotate_invitation()?);
@@ -729,6 +738,26 @@ impl SessionStore {
             revoked: session.revoked.clone(),
             plan_revision: session.plan_revision,
             plan_history: session.plan_history.clone(),
+            member_limit: session.member_limit,
+            member_limit_max: MAX_SESSION_MEMBERS,
+        })
+    }
+
+    pub fn set_member_limit(
+        &self,
+        name: &str,
+        token: &str,
+        limit: usize,
+    ) -> Result<(), StoreError> {
+        self.update(name, |session| {
+            require_host(session, token)?;
+            if limit < session.members.len() || limit > MAX_SESSION_MEMBERS {
+                return Err(StoreError::Invalid(
+                    "member limit must be between current membership and 64",
+                ));
+            }
+            session.member_limit = limit;
+            Ok(())
         })
     }
 
