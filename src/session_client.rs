@@ -500,10 +500,21 @@ impl Repository {
             .filter(|output| output.status.success())
             .ok_or_else(invalid_origin)?;
         let raw = std::str::from_utf8(&remote.stdout).map_err(|_| invalid_origin())?;
+        let accepted: std::collections::BTreeSet<&String> = inspection
+            .tasks
+            .iter()
+            .flat_map(|task| task.acceptance.iter())
+            .collect();
+        let criteria = contracts::load_criteria(&self.worktree)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(id, text)| accepted.contains(id) && text.len() <= 4096)
+            .collect();
         Ok(SessionPlan {
             repository: repository_identity(raw.trim_end_matches(['\r', '\n']))?,
             hashes,
             tasks: inspection.tasks.into_iter().map(Into::into).collect(),
+            criteria,
         })
     }
 

@@ -973,3 +973,104 @@ fn host_actions_are_protected_and_release_is_stale_safe() {
         401
     );
 }
+
+#[test]
+fn dashboard_state_carries_card_fields_and_typed_edges() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(&directory.path().join("sessions.sqlite")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let admin = "a".repeat(64);
+    let server_admin = admin.clone();
+    thread::spawn(move || serve(listener, store, &server_admin).unwrap());
+    let hashes =
+        json!({"prd": "a".repeat(64), "architecture": "b".repeat(64), "tasks": "c".repeat(64)});
+    let task = |id: &str, deps: Value, ac: Value, files: Value, extra: Value| {
+        let mut t = json!({
+            "id": id, "description": "Work", "completed": false, "dependencies": deps,
+            "acceptance": ac, "files": files, "class": "impl",
+        });
+        t.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        t
+    };
+    let create = json!({
+        "name": NAME, "owner": "Host",
+        "plan": {"repository": "github.com/team/project", "hashes": hashes,
+            "criteria": {"AC-001": "First criterion text", "AC-002": "Second"},
+            "tasks": [
+                task("T001", json!([]), json!(["AC-001"]), json!(["src/a.rs"]),
+                     json!({"milestone": "M1", "boost": 2})),
+                task("T002", json!(["T001"]), json!(["AC-001", "AC-002"]), json!(["src/a.rs"]), json!({})),
+                task("T003", json!([]), json!(["AC-003"]), json!([]), json!({})),
+            ]}
+    });
+    let host = call(
+        address,
+        "POST",
+        "/api/v1/sessions",
+        &[&bearer(&admin)],
+        &create,
+    );
+    assert_eq!(host.0, 201, "{:?}", host.2);
+    let (status, _, body) = call(
+        address,
+        "GET",
+        "/api/v1/dashboard/state",
+        &[&cookie(token(&host.2))],
+        &Value::Null,
+    );
+    assert_eq!(status, 200, "{body:?}");
+    let tasks = body["tasks"].as_array().unwrap();
+    let t1 = &tasks[0];
+    assert_eq!(t1["milestone"], "M1");
+    assert_eq!(t1["boost"], 2);
+    assert_eq!(t1["lane"], "M1");
+    assert_eq!(t1["lane_kind"], "milestone");
+    assert_eq!(t1["class"], "impl");
+    assert_eq!(t1["files"], json!(["src/a.rs"]));
+    assert_eq!(
+        t1["criteria"],
+        json!([{"id": "AC-001", "text": "First criterion text"}])
+    );
+    assert_eq!(t1["qa_attempts"], 0);
+    assert_eq!(t1["usage_cost"], Value::Null);
+    assert_eq!(t1["wave"], 0);
+    assert_eq!(tasks[1]["lane"], "impl");
+    assert_eq!(tasks[1]["lane_kind"], "class");
+    assert_eq!(tasks[1]["wave"], 1);
+    assert_eq!(
+        tasks[2]["criteria"],
+        json!([{"id": "AC-003", "text": null}])
+    );
+    assert!(tasks[0].get("owner").is_some() && tasks[0].get("progress_percent").is_some());
+
+    let edges = body["edges"].as_array().unwrap();
+    let find = |kind: &str| {
+        edges
+            .iter()
+            .filter(|e| e["kind"] == kind)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        find("depends"),
+        [json!({"from": "T001", "to": "T002", "kind": "depends", "label": null})]
+    );
+    assert_eq!(
+        find("files"),
+        [json!({"from": "T001", "to": "T002", "kind": "files", "label": "src/a.rs"})]
+    );
+    assert_eq!(
+        find("ac"),
+        [json!({"from": "T001", "to": "T002", "kind": "ac", "label": "AC-001"})]
+    );
+    assert_eq!(edges.len(), 3);
+    let lanes = body["lanes"].as_array().unwrap();
+    assert!(
+        lanes
+            .iter()
+            .any(|l| l["kind"] == "milestone" && l["label"] == "M1")
+    );
+}
