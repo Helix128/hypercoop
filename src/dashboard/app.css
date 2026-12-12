@@ -570,3 +570,21 @@ kbd {
   .board { grid-template-columns: minmax(0, 1fr); }
   .inspector { position: fixed; inset: 0; width: 100%; top: 0; z-index: 10; box-shadow: none; }
 }
+
+/* ---------- lanes, edge kinds, overlays ---------- */
+.lane-band { fill: var(--panel); fill-opacity: 0.45; stroke: var(--edge); stroke-width: 1; }
+.lane-label { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; fill: var(--ink-3); }
+.edge-files { stroke: #d6a24a; stroke-width: 1.5; stroke-dasharray: 7 5; }
+.edge-ac { stroke: #4fb3a9; stroke-width: 1.5; stroke-dasharray: 2 5; stroke-linecap: round; }
+.edge-files.is-lit { stroke: #f0c36d; }
+.edge-ac.is-lit { stroke: #7fe0d4; }
+.edge-toggles { display: flex; align-items: center; gap: 4px 14px; margin: 0; padding: 0; border: 0; font-size: 13px; color: var(--ink-2); }
+.edge-toggles legend { float: left; padding: 0; margin-right: 10px; color: var(--ink-3); }
+.edge-toggles label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.edge-toggles input { accent-color: var(--violet); }
+.edge-toggles input:focus-visible { outline: 2px solid var(--lilac); outline-offset: 2px; }
+.node-owner, .node-qa { font-size: 11px; fill: var(--ink-3); }
+.node-qa.is-alert { fill: var(--lilac); font-weight: 700; }
+.criterion strong { margin-right: 4px; }
+.criterion-text { color: var(--ink-2); }
+.tags li.criterion { flex-basis: 100%; font-family: inherit; font-size: 14px; }

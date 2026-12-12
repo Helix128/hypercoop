@@ -8,7 +8,7 @@ const STALL_FLOOR = 45 * 60;
 const REFETCH_GAP = 2000;
 const COL = 212;
 const LABEL = 158;
-const ROW = 88;
+const ROW = 100;
 const PAD = 48;
 const BAR = 124;
 const FIT_PAD = 32;
@@ -97,7 +97,15 @@ const ui = {
   drag: null,
   suppress: false,
   needFit: false,
+  hover: null,
+  kinds: new Set(['depends']),
+  lanes: [],
 };
+
+const EDGE_KINDS = ['depends', 'files', 'ac'];
+const missing = (value) => value === undefined || value === null;
+const nd = (value) => (missing(value) ? 'n/d' : String(value));
+
 
 let source = null;
 let lastLoad = 0;
@@ -688,12 +696,41 @@ function renderMap(view, model) {
     list.sort((a, b) => score(a) - score(b) || a.id.localeCompare(b.id, undefined, { numeric: true }));
     list.forEach((t, i) => rowOf.set(t.id, i));
   }
-  const tallest = Math.max(1, ...[...columns.values()].map((c) => c.length));
-  const auto = new Map();
-  for (const [key, list] of columns) {
-    const offset = (tallest - list.length) * ROW / 2;
-    list.forEach((t, i) => auto.set(t.id, { x: PAD + key * COL, y: PAD + offset + i * ROW }));
+  // Lanes stack top to bottom; inside a lane tasks keep their dependency column.
+  const laneOf = new Map();
+  const laneList = [];
+  const rawLanes = Array.isArray(view.lanes) ? [...view.lanes].sort((a, b) => (a.first_wave ?? 0) - (b.first_wave ?? 0)) : [];
+  for (const lane of rawLanes) {
+    const entry = { kind: lane.kind ?? '', label: lane.label ?? '', tasks: [], key: laneList.length };
+    laneList.push(entry);
+    for (const id of lane.tasks || []) if (!laneOf.has(id)) laneOf.set(id, entry);
   }
+  for (const task of view.tasks) {
+    if (laneOf.has(task.id)) continue;
+    let entry = laneList.find((l) => l.orphan);
+    if (!entry) {
+      entry = { kind: '', label: laneList.length ? 'Other' : '', tasks: [], key: laneList.length, orphan: true };
+      laneList.push(entry);
+    }
+    laneOf.set(task.id, entry);
+  }
+  const auto = new Map();
+  let top = 0;
+  const bands = [];
+  for (const lane of laneList) {
+    let rows = 0;
+    for (const [key, list] of columns) {
+      const mine = list.filter((t) => laneOf.get(t.id) === lane);
+      mine.forEach((t, i) => auto.set(t.id, { x: PAD + key * COL, y: PAD + (top + i) * ROW }));
+      rows = Math.max(rows, mine.length);
+      for (const t of mine) lane.tasks.push(t.id);
+    }
+    if (rows) {
+      bands.push({ lane, y: PAD + top * ROW - ROW / 2, h: rows * ROW });
+      top += rows;
+    }
+  }
+  ui.lanes = bands;
   // Positions the user dragged win over the automatic layout; stale ids drop out.
   ui.pos = new Map(view.tasks.map((t) => [t.id, ui.layout.get(t.id) ?? auto.get(t.id)]));
   for (const id of [...ui.layout.keys()]) if (!ui.pos.has(id)) ui.layout.delete(id);
@@ -701,10 +738,11 @@ function renderMap(view, model) {
   let world = root.querySelector('.world');
   if (!world) {
     world = svg('g', { class: 'world' });
-    world.append(svg('g', { class: 'edges', 'aria-hidden': 'true' }));
+    world.append(svg('g', { class: 'lanes', 'aria-hidden': 'true' }), svg('g', { class: 'edges', 'aria-hidden': 'true' }));
     root.append(world);
     applyView();
   }
+  drawLanes();
   drawEdges();
 
   const live = new Set();
@@ -740,6 +778,11 @@ function renderMap(view, model) {
     const progress = percent === null ? '' : `, ${percent} percent, ${progressLabel(task)}`;
     node.setAttribute('aria-label', `${task.id}, ${STATUS[task.status].label}${task.status === 'claimed' ? `, held by ${model.holderName(task)}` : ''}${model.critical.has(task.id) ? ', on the critical path' : ''}${stalled ? ', stalled' : ''}${progress}${revised ? ', changed in the latest plan revision' : ''}. ${task.description}`);
     node.querySelector('title').textContent = task.description;
+    const owner = task.owner || (task.status === 'claimed' ? model.holderName(task) : null);
+    node.querySelector('.node-owner').textContent = `Owner: ${owner ?? 'unclaimed'}`;
+    const escalated = missing(task.escalated) ? 'esc n/d' : task.escalated ? 'ESCALATED' : 'not escalated';
+    node.querySelector('.node-qa').textContent = `QA ${nd(task.qa_attempts)} · ${escalated}`;
+    node.querySelector('.node-qa').classList.toggle('is-alert', task.escalated === true);
   }
   for (const [id, node] of ui.nodes) {
     if (!live.has(id)) { node.remove(); ui.nodes.delete(id); }
@@ -755,31 +798,75 @@ function placeNode(id) {
   if (at && node) node.style.transform = `translate(${at.x}px, ${at.y}px)`;
 }
 
+function drawLanes() {
+  const group = $('map-svg').querySelector('.lanes');
+  if (!group) return;
+  const width = Math.max(1, ...[...ui.pos.values()].map((p) => p.x)) + COL;
+  const items = [];
+  for (const { lane, y, h } of ui.lanes) {
+    const band = svg('g', { class: 'lane' });
+    band.dataset.lane = lane.label;
+    band.dataset.kind = lane.kind;
+    band.append(svg('rect', { class: 'lane-band', x: 0, y, width, height: h - 6, rx: 12 }));
+    if (lane.label) {
+      const text = svg('text', { class: 'lane-label', x: 12, y: y + 16 });
+      text.textContent = lane.label;
+      band.append(text);
+    }
+    items.push(band);
+  }
+  group.replaceChildren(...items);
+}
+
+function edgeList() {
+  const view = ui.view;
+  if (Array.isArray(view.edges)) return view.edges;
+  // Old state without a graph model: dependencies are the only edges.
+  return view.tasks.flatMap((t) => t.dependencies.map((d) => ({ from: d, to: t.id, kind: 'depends', label: '' })));
+}
+
 function drawEdges() {
   const edges = $('map-svg').querySelector('.edges');
   if (!edges || !ui.model) return;
   const model = ui.model;
   const paths = [];
-  for (const task of ui.view.tasks) {
-    const to = ui.pos.get(task.id);
-    for (const dep of task.dependencies) {
-      const from = ui.pos.get(dep);
-      if (!from) continue;
-      // Run along the source's rail to the last gutter, then bend into the target.
-      const rail = Math.max(from.x, to.x - COL) + LABEL + 12;
-      const ex = to.x - 16;
-      const bend = Math.max(12, (ex - rail) / 2);
-      const path = svg('path', { d: `M${from.x + 16} ${from.y}H${rail}C${rail + bend} ${from.y} ${ex - bend} ${to.y} ${ex} ${to.y}` });
-      path.classList.add('edge');
-      path.dataset.from = dep;
-      path.dataset.to = task.id;
-      if (model.byId.get(dep).status === 'integrated') path.classList.add('is-done');
-      if (model.trunk(dep, task.id)) path.classList.add('is-trunk');
-      paths.push(path);
+  for (const edge of edgeList()) {
+    const kind = edge.kind || 'depends';
+    if (!ui.kinds.has(kind)) continue;
+    const from = ui.pos.get(edge.from);
+    const to = ui.pos.get(edge.to);
+    if (!from || !to) continue;
+    // Run along the source's rail to the last gutter, then bend into the target.
+    const rail = Math.max(from.x, to.x - COL) + LABEL + 12;
+    const ex = to.x - 16;
+    const bend = Math.max(12, (ex - rail) / 2);
+    const path = svg('path', { d: `M${from.x + 16} ${from.y}H${rail}C${rail + bend} ${from.y} ${ex - bend} ${to.y} ${ex} ${to.y}` });
+    path.classList.add('edge', `edge-${kind}`);
+    path.dataset.from = edge.from;
+    path.dataset.to = edge.to;
+    path.dataset.kind = kind;
+    if (edge.label) path.append(svg('title'));
+    if (edge.label) path.firstChild.textContent = `${edge.from} to ${edge.to}: ${edge.label}`;
+    if (kind === 'depends') {
+      if (model.byId.get(edge.from)?.status === 'integrated') path.classList.add('is-done');
+      if (model.trunk(edge.from, edge.to)) path.classList.add('is-trunk');
     }
+    paths.push(path);
   }
   edges.replaceChildren(...paths);
-  if (ui.selected || ui.member) applyFocus();
+  applyFocus();
+}
+
+function bindEdgeToggles() {
+  for (const kind of EDGE_KINDS) {
+    const box = $(`edge-toggle-${kind}`);
+    if (!box) continue;
+    box.checked = ui.kinds.has(kind);
+    box.addEventListener('change', () => {
+      if (box.checked) ui.kinds.add(kind); else ui.kinds.delete(kind);
+      if (ui.model) drawEdges();
+    });
+  }
 }
 
 // ---------- pan, zoom, drag ----------
@@ -921,8 +1008,8 @@ function buildNode(id) {
   node.dataset.id = id;
   node.append(
     svg('title'),
-    svg('rect', { class: 'node-hit', x: -22, y: -28, width: LABEL + 30, height: 68, rx: 10 }),
-    svg('rect', { class: 'node-ring', x: -22, y: -28, width: LABEL + 30, height: 68, rx: 10 }),
+    svg('rect', { class: 'node-hit', x: -22, y: -28, width: LABEL + 30, height: 104, rx: 10 }),
+    svg('rect', { class: 'node-ring', x: -22, y: -28, width: LABEL + 30, height: 104, rx: 10 }),
     svg('circle', { class: 'node-rev', cx: -17, cy: -23, r: 5 }),
     svg('path', { class: 'node-attention', d: 'M-9 -19h18l10 10v18l-10 10h-18l-10 -10v-18z' }),
   );
@@ -934,12 +1021,19 @@ function buildNode(id) {
     label,
     svg('text', { class: 'node-title', x: 22, y: 17 }),
     svg('text', { class: 'node-meta', x: 22, y: 33 }),
+    svg('text', { class: 'node-owner', x: 22, y: 55 }),
+    svg('text', { class: 'node-qa', x: 22, y: 69 }),
     svg('text', { class: 'node-pct', x: LABEL, y: -7, 'text-anchor': 'end' }),
     svg('rect', { class: 'node-bar', x: 22, y: 37, width: BAR, height: 3, rx: 1.5 }),
     svg('rect', { class: 'node-bar-fill', x: 22, y: 37, width: 0, height: 3, rx: 1.5 }),
     svg('path', { class: 'node-notch', d: `M${LABEL - 6} -28h14v14z` }),
   );
   bindSeen(node, id);
+  const hover = (on) => { ui.hover = on ? id : (ui.hover === id ? null : ui.hover); if (ui.model) applyFocus(); };
+  node.addEventListener('pointerenter', () => hover(true));
+  node.addEventListener('pointerleave', () => hover(false));
+  node.addEventListener('focus', () => hover(true));
+  node.addEventListener('blur', () => hover(false));
   node.addEventListener('click', () => { if (!ui.suppress) select(id, { from: node }); });
   node.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
@@ -958,8 +1052,14 @@ function buildNode(id) {
 function applyFocus() {
   const map = $('map');
   let related = null;
-  if (ui.selected && ui.model.byId.has(ui.selected)) {
-    related = new Set([ui.selected, ...ui.model.ancestors(ui.selected), ...ui.model.descendants(ui.selected)]);
+  const focus = ui.selected && ui.model.byId.has(ui.selected) ? ui.selected : ui.hover && ui.model.byId.has(ui.hover) ? ui.hover : null;
+  const linked = (id) => edgeList().filter((e) => ui.kinds.has(e.kind || 'depends') && (e.from === id || e.to === id));
+  if (focus) {
+    related = new Set([focus]);
+    for (const e of linked(focus)) { related.add(e.from); related.add(e.to); }
+    if (focus === ui.selected) {
+      for (const id of [...ui.model.ancestors(focus), ...ui.model.descendants(focus)]) related.add(id);
+    }
   } else if (ui.member) {
     related = new Set(ui.view.tasks.filter((t) => t.holder === ui.member || t.integrated_by === ui.member).map((t) => t.id));
     if (!related.size) related = null;
@@ -967,7 +1067,9 @@ function applyFocus() {
   map.classList.toggle('is-focused', related !== null);
   for (const [id, node] of ui.nodes) node.classList.toggle('is-related', related?.has(id) ?? false);
   for (const edge of map.querySelectorAll('.edge')) {
-    edge.classList.toggle('is-lit', related !== null && related.has(edge.dataset.from) && related.has(edge.dataset.to));
+    const touches = focus !== null && (edge.dataset.from === focus || edge.dataset.to === focus);
+    const inside = related !== null && related.has(edge.dataset.from) && related.has(edge.dataset.to) && (focus === null || focus === ui.selected);
+    edge.classList.toggle('is-lit', touches || inside);
   }
 }
 
@@ -1056,6 +1158,14 @@ function renderInspector() {
     facts.push(['Commit', task.commit || 'Not recorded', false, Boolean(task.commit)]);
   }
   facts.push(['Critical path', onPath ? 'Yes' : 'No']);
+  facts.push(['Class', task.class || 'n/d']);
+  facts.push(['Milestone', missing(task.milestone) ? 'None' : task.milestone]);
+  facts.push(['Boost rounds', nd(task.boost)]);
+  facts.push(['Owner', task.owner || (task.status === 'claimed' ? model.holderName(task) : 'Unclaimed')]);
+  facts.push(['QA attempts', nd(task.qa_attempts)]);
+  facts.push(['Escalated', missing(task.escalated) ? 'n/d' : task.escalated ? 'Yes' : 'No', task.escalated === true]);
+  facts.push(['Progress', progressPercent(task) === null ? 'Not reported' : `${progressPercent(task)}%`]);
+  facts.push(['Usage cost', nd(task.usage_cost)]);
   if (task.changed_in_revision > 0) {
     facts.push(['Plan', isRevised(task) ? `Changed in revision ${task.changed_in_revision}, the latest` : `Last changed in revision ${task.changed_in_revision}`]);
   }
@@ -1068,12 +1178,19 @@ function renderInspector() {
   renderProgress(task);
   chips($('inspect-deps'), task.dependencies, 'Nothing. It can start any time.');
   chips($('inspect-unlocks'), model.unlocks.get(task.id), 'Nothing waits on it.');
-  // The session plan carries criterion IDs only; their text lives in the project's PRD.
-  const checks = task.acceptance.length;
+  const criteria = Array.isArray(task.criteria) && task.criteria.length
+    ? task.criteria
+    : task.acceptance.map((id) => ({ id, text: null }));
+  const checks = criteria.length;
   $('inspect-acceptance-note').textContent = checks
     ? `Accepted when it meets ${checks === 1 ? 'this criterion' : `these ${checks} criteria`} from the product spec:`
     : 'No acceptance criteria listed.';
-  $('inspect-acceptance').replaceChildren(...task.acceptance.map((a) => el('li', '', a)));
+  $('inspect-acceptance').replaceChildren(...criteria.map((c) => {
+    const li = el('li', 'criterion');
+    li.append(el('strong', '', c.id));
+    if (!missing(c.text)) li.append(' ', el('span', 'criterion-text', c.text));
+    return li;
+  }));
   $('inspect-files').replaceChildren(...(task.files.length ? task.files.map((f) => el('li', '', f)) : [el('li', '', 'None listed')]));
 }
 
@@ -1438,6 +1555,7 @@ $('member-limit').addEventListener('input', (event) => {
   $('capacity-feedback').textContent = '';
 });
 $('view-map').addEventListener('click', () => setMode('map'));
+bindEdgeToggles();
 const mapEl = $('map');
 mapEl.addEventListener('pointerdown', dragStart);
 mapEl.addEventListener('pointermove', dragMove);
