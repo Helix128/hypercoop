@@ -133,6 +133,45 @@ pub struct ResearchDispatchPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct BoostChallenger {
+    pub tier: String,
+    pub effort: String,
+    pub context: String,
+    pub evidence: String,
+}
+
+/// Challenge-round loop for a task with `boost: N` (AC-040).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct BoostPlan {
+    pub rounds: u8,
+    pub challenger: BoostChallenger,
+    pub stop: String,
+    pub strong_tier: String,
+}
+
+impl BoostPlan {
+    pub fn new(rounds: u8) -> Self {
+        Self {
+            rounds,
+            challenger: BoostChallenger {
+                tier: "standard".into(),
+                effort: "low".into(),
+                context: "clean".into(),
+                evidence: "executable repro".into(),
+            },
+            stop: "no new failing evidence or N rounds".into(),
+            strong_tier: "only after a disputed verdict".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct BoostTaskRoute {
+    pub task_id: String,
+    pub boost: BoostPlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DispatchPlan {
     pub client: Option<ClientKind>,
     pub priority: DispatchPriority,
@@ -143,6 +182,9 @@ pub struct DispatchPlan {
     pub waves: Vec<DispatchWave>,
     pub impl_plan: ImplDispatchPlan,
     pub research_plan: ResearchDispatchPlan,
+    /// Pending tasks carrying `boost: N`; omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boost_tasks: Vec<BoostTaskRoute>,
     /// Role id -> client -> model/effort exactly as written in config. Shown as configured, not
     /// verified against what the client can run; omitted when no role is configured.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -416,6 +458,15 @@ pub fn analyze_dag(
             ],
             tasks: research_routes,
         },
+        boost_tasks: pending
+            .iter()
+            .filter_map(|t| {
+                t.boost.map(|n| BoostTaskRoute {
+                    task_id: t.id.clone(),
+                    boost: BoostPlan::new(n),
+                })
+            })
+            .collect(),
         configured_role_selection: config
             .roles
             .iter()

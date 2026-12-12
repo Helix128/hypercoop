@@ -133,6 +133,8 @@ pub struct TaskSnapshot {
     pub accepts: Vec<String>,
     pub files: Vec<String>,
     pub class: TaskClass,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boost: Option<crate::dispatch::BoostPlan>,
 }
 
 impl From<&Task> for TaskSnapshot {
@@ -144,6 +146,7 @@ impl From<&Task> for TaskSnapshot {
             accepts: task.acceptance.clone(),
             files: task.files.clone(),
             class: task.class,
+            boost: task.boost.map(crate::dispatch::BoostPlan::new),
         }
     }
 }
@@ -237,6 +240,8 @@ pub struct QaAuditPacket {
     pub artifact_path: Option<String>,
     pub artifact_exists: bool,
     pub test_hints: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boost: Option<crate::dispatch::BoostPlan>,
 }
 
 struct TaskLock {
@@ -751,6 +756,7 @@ pub fn qa_packet(root: &Path, task_id: &str) -> Result<QaAuditPacket, String> {
         artifact_path,
         artifact_exists,
         test_hints,
+        boost: task.boost.map(crate::dispatch::BoostPlan::new),
     })
 }
 

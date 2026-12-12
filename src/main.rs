@@ -711,6 +711,18 @@ fn run_qa_packet(mut args: &[OsString]) -> ExitCode {
                 if let Some(artifact) = &pkt.artifact_path {
                     println!("artifact: {artifact} (exists={})", pkt.artifact_exists);
                 }
+                if let Some(b) = &pkt.boost {
+                    println!(
+                        "boost: rounds={} challenger={}/{}/{}/{} stop={} strong_tier={}",
+                        b.rounds,
+                        b.challenger.tier,
+                        b.challenger.effort,
+                        b.challenger.context,
+                        b.challenger.evidence,
+                        b.stop,
+                        b.strong_tier
+                    );
+                }
                 if !pkt.test_hints.is_empty() {
                     println!("test_hints: {}", pkt.test_hints.join(", "));
                 }

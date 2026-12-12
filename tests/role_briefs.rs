@@ -100,3 +100,19 @@ fn workflow_has_wave_handoff() {
         ],
     );
 }
+
+#[test]
+fn boost_loop_described_in_worker_and_qa_auditor() {
+    for id in ["worker", "qa-auditor"] {
+        body_has(
+            id,
+            &[
+                "Boost challenge rounds",
+                "no new failing evidence",
+                "at N rounds",
+                "strong tier",
+                "disputed verdict",
+            ],
+        );
+    }
+}
