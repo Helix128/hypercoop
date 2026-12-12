@@ -46,3 +46,57 @@ fn worker_has_task_type_briefs() {
         ],
     );
 }
+
+fn blueprint_has(suffix: &str, phrases: &[&str]) {
+    let (name, source) = EMBEDDED
+        .iter()
+        .find(|(name, _)| name.ends_with(suffix))
+        .unwrap_or_else(|| panic!("missing {suffix}"));
+    let blueprint = parse(name, source).expect("frontmatter parses");
+    for phrase in phrases {
+        assert!(blueprint.body.contains(phrase), "{suffix} lacks {phrase:?}");
+    }
+}
+
+#[test]
+fn qa_auditor_requires_literal_evidence() {
+    body_has(
+        "qa-auditor",
+        &[
+            "the exact test command and its real output",
+            "skipped, ignored or mocked without a justification recorded in `docs/PRD.md`",
+            "verdict FAIL",
+            "the finding names the test",
+        ],
+    );
+}
+
+#[test]
+fn discovery_has_grill_mode() {
+    blueprint_has(
+        "skills/discovery.md",
+        &[
+            "Grill mode",
+            "Explore the code first and never ask what the code answers",
+            "one question at a time",
+            "recommended answer listed first plus a free answer",
+            "orders the next question by dependency",
+            "after 12 questions by default",
+            ".hypercoop/interview/<slug>.md",
+            "(question, options, recommended, chosen, evidence)",
+            "trace to a logged decision or to code evidence",
+        ],
+    );
+}
+
+#[test]
+fn workflow_has_wave_handoff() {
+    blueprint_has(
+        "rules/workflow.md",
+        &[
+            ".hypercoop/handoff/wave-N.md",
+            "(done, decisions, open risks, next wave)",
+            "starts from that file, not from the prior transcript",
+        ],
+    );
+}
