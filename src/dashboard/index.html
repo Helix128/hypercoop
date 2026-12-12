@@ -72,6 +72,19 @@
     <section class="rail-section" aria-labelledby="team-title">
       <h2 id="team-title">Team</h2>
       <ul class="team" id="team"></ul>
+      <section class="capacity" id="capacity" aria-labelledby="capacity-title" hidden>
+        <h3 id="capacity-title">Session seats</h3>
+        <p class="capacity-count" id="capacity-count"></p>
+        <form id="capacity-form" hidden novalidate>
+          <label class="field" for="member-limit">Member limit</label>
+          <div class="capacity-edit">
+            <input id="member-limit" name="member_limit" type="number" inputmode="numeric" aria-describedby="capacity-hint capacity-feedback" required>
+            <button class="button button-primary" id="capacity-save" type="submit">Save</button>
+          </div>
+          <p class="capacity-hint" id="capacity-hint"></p>
+          <p class="capacity-feedback" id="capacity-feedback" role="status" aria-live="polite"></p>
+        </form>
+      </section>
       <details class="revoked" id="revoked" hidden>
         <summary>Removed from session <span class="count" id="revoked-count"></span></summary>
         <ul id="revoked-list"></ul>
