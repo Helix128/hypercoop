@@ -103,6 +103,8 @@ let source = null;
 let lastLoad = 0;
 let pending = null;
 let invitationCountdown = null;
+let invitationRequestId = 0;
+let rotationPending = false;
 
 // ---------- formatting ----------
 
@@ -485,6 +487,13 @@ function clearInvitation(closeDialog = true) {
   if (closeDialog && dialog.open) dialog.close();
 }
 
+function invalidateInvitationRequests() {
+  invitationRequestId += 1;
+  rotationPending = false;
+  $('rotate-invitation').disabled = false;
+  clearInvitation();
+}
+
 function showInvitation(key, expiresAt) {
   clearInvitation();
   const expiry = new Date(expiresAt * 1000);
@@ -558,15 +567,21 @@ async function releaseTask(task, displayedVersion, holderName) {
 }
 
 async function rotateInvitation() {
+  if (rotationPending) return;
   if (!window.confirm('Rotate the invitation key? The current key will stop working.')) return;
+  rotationPending = true;
+  const requestId = invitationRequestId;
+  $('rotate-invitation').disabled = true;
   const feedback = $('host-feedback');
   feedback.textContent = 'Rotating invitation…';
   try {
     const response = await fetch('/api/v1/dashboard/rotate', {
       method: 'POST', headers: requestHeaders(), body: '{}', cache: 'no-store',
     });
+    if (requestId !== invitationRequestId) return;
     if (!response.ok) { feedback.textContent = actionFailure(response, 'rotate'); return; }
     const result = await response.json();
+    if (requestId !== invitationRequestId) return;
     const expiresAt = result.expires_at;
     if (typeof result.key !== 'string' || !Number.isSafeInteger(expiresAt) || expiresAt <= now()
       || !Number.isFinite(new Date(expiresAt * 1000).getTime())) {
@@ -576,7 +591,12 @@ async function rotateInvitation() {
     feedback.textContent = 'Invitation rotated. Share the new key before it expires.';
     showInvitation(result.key, expiresAt);
   } catch {
-    feedback.textContent = 'Cannot reach the server. The invitation was not rotated.';
+    if (requestId === invitationRequestId) feedback.textContent = 'Cannot reach the server. The invitation was not rotated.';
+  } finally {
+    if (requestId === invitationRequestId) {
+      rotationPending = false;
+      $('rotate-invitation').disabled = false;
+    }
   }
 }
 
@@ -1259,8 +1279,8 @@ async function load() {
     return;
   }
   const view = await response.json();
-  if (ui.view && ui.view.name !== view.name) {
-    clearInvitation();
+  if (ui.view && (ui.view.name !== view.name || ui.view.member_id !== view.member_id)) {
+    invalidateInvitationRequests();
     resetCapacityForm();
   }
   trackChanges(view);
@@ -1319,7 +1339,7 @@ function setLive(state, text) {
 
 function showSignIn(message = '') {
   if (source) { source.close(); source = null; }
-  clearInvitation();
+  invalidateInvitationRequests();
   resetCapacityForm();
   ui.view = null;
   ui.shown = false;
@@ -1390,6 +1410,7 @@ async function signIn(event) {
 }
 
 async function signOut() {
+  invalidateInvitationRequests();
   try {
     await fetch('/api/v1/dashboard/logout', { method: 'POST' });
   } finally {
