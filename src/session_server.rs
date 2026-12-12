@@ -449,6 +449,13 @@ struct DashboardSettings {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DashboardRelease {
+    task_id: String,
+    version: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Credential {
     session: String,
     token: String,
@@ -667,7 +674,15 @@ async fn handle(
             let view = blocking(move || Ok(state.store.dashboard(&name, &token)?)).await?;
             return json(StatusCode::OK, &view);
         }
-        (Method::POST, true, "/api/v1/dashboard/settings") => {
+        (
+            Method::POST,
+            true,
+            path @ ("/api/v1/dashboard/settings"
+            | "/api/v1/dashboard/revoke"
+            | "/api/v1/dashboard/rotate"
+            | "/api/v1/dashboard/release"),
+        ) => {
+            let path = path.to_owned();
             let (name, token) = dashboard_cookie(&request)?;
             state.admit(Some(&token))?;
             require_json(&request)?;
@@ -700,14 +715,43 @@ async fn handle(
             {
                 return Err(HttpError::new(StatusCode::FORBIDDEN, "request not allowed"));
             }
-            let settings: DashboardSettings = parse(&read_body(request).await?)?;
+            let body = read_body(request).await?;
             return blocking(move || {
-                state
-                    .store
-                    .set_member_limit(&name, &token, settings.member_limit)?;
-                let view = state.store.dashboard(&name, &token)?;
-                let _ = state.events.send((name, view.version));
-                json(StatusCode::OK, &view)
+                let value = match path.as_str() {
+                    "/api/v1/dashboard/settings" => {
+                        let settings: DashboardSettings = parse(&body)?;
+                        state
+                            .store
+                            .set_member_limit(&name, &token, settings.member_limit)?;
+                        serde_json::to_value(state.store.dashboard(&name, &token)?)
+                            .map_err(|_| internal())?
+                    }
+                    "/api/v1/dashboard/revoke" => {
+                        let request: Revoke = parse(&body)?;
+                        state.store.revoke(&name, &token, &request.member_id)?;
+                        serde_json::json!({})
+                    }
+                    "/api/v1/dashboard/rotate" => {
+                        let _: Rotate = parse(&body)?;
+                        serde_json::to_value(state.store.rotate_invitation(&name, &token)?)
+                            .map_err(|_| internal())?
+                    }
+                    "/api/v1/dashboard/release" => {
+                        let request: DashboardRelease = parse(&body)?;
+                        state.store.dashboard_release(
+                            &name,
+                            &token,
+                            &request.task_id,
+                            request.version,
+                        )?;
+                        serde_json::json!({})
+                    }
+                    _ => unreachable!(),
+                };
+                if let Ok(version) = state.store.version(&name) {
+                    let _ = state.events.send((name, version));
+                }
+                json(StatusCode::OK, &value)
             })
             .await;
         }

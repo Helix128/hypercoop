@@ -921,6 +921,28 @@ impl SessionStore {
         })
     }
 
+    /// Releases the reservation visible at the supplied dashboard version atomically.
+    pub fn dashboard_release(
+        &self,
+        name: &str,
+        token: &str,
+        task_id: &str,
+        version: u64,
+    ) -> Result<(), StoreError> {
+        self.update(name, |session| {
+            require_host(session, token)?;
+            if session.version != version {
+                return Err(StoreError::Conflict("dashboard state has changed".into()));
+            }
+            if !session.reservations.contains_key(task_id) {
+                return Err(StoreError::Conflict("task is no longer claimed".into()));
+            }
+            session.reservations.remove(task_id);
+            session.progress.remove(task_id);
+            Ok(())
+        })
+    }
+
     /// Records self-reported progress. Only the current holder, with the live claim ID.
     #[allow(clippy::too_many_arguments)] // flat signature mirrors the progress API fields
     pub fn report_progress(

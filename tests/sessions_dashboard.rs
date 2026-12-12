@@ -791,3 +791,185 @@ fn settings_validate_scheme_and_fetch_site() {
         );
     }
 }
+
+#[test]
+fn host_actions_are_protected_and_release_is_stale_safe() {
+    let setup = start();
+    let host_cookie = cookie(token(&setup.host));
+    let member_cookie = cookie(token(&setup.member));
+    let host_headers = [
+        &host_cookie[..],
+        "Origin: http://localhost",
+        "X-Hypercoop-Request: dashboard",
+    ];
+    let member_headers = [
+        &member_cookie[..],
+        "Origin: http://localhost",
+        "X-Hypercoop-Request: dashboard",
+    ];
+    let mut stream = open(
+        setup.address,
+        "GET",
+        "/api/v1/dashboard/events",
+        &[&host_cookie],
+        "",
+    );
+    let mut events = String::new();
+    read_until(&mut stream, &mut events, "event: version", 1);
+    let rotate = "/api/v1/dashboard/rotate";
+    let revoke = "/api/v1/dashboard/revoke";
+    let release = "/api/v1/dashboard/release";
+    for (path, body) in [
+        (rotate, json!({})),
+        (revoke, json!({"member_id": setup.member["member_id"]})),
+        (release, json!({"task_id":"T001", "version": 0})),
+    ] {
+        assert_eq!(
+            call(setup.address, "POST", path, &member_headers, &body).0,
+            403
+        );
+        assert_eq!(
+            call(
+                setup.address,
+                "POST",
+                path,
+                &[
+                    &host_cookie,
+                    "Origin: http://evil.test",
+                    "X-Hypercoop-Request: dashboard"
+                ],
+                &body
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            call(
+                setup.address,
+                "POST",
+                path,
+                &[
+                    &bearer(token(&setup.host)),
+                    "Origin: http://localhost",
+                    "X-Hypercoop-Request: dashboard"
+                ],
+                &body
+            )
+            .0,
+            401
+        );
+    }
+    let claim_path = format!("/api/v1/sessions/{NAME}/claim");
+    let claim = call(
+        setup.address,
+        "POST",
+        &claim_path,
+        &[&bearer(token(&setup.member))],
+        &json!({"task_id":"T001"}),
+    );
+    assert_eq!(claim.0, 200);
+    let progress_path = format!("/api/v1/sessions/{NAME}/progress");
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            &progress_path,
+            &[&bearer(token(&setup.member))],
+            &json!({"task":"T001", "claim":claim.2["id"], "percent":50})
+        )
+        .0,
+        200
+    );
+    let state = || {
+        call(
+            setup.address,
+            "GET",
+            "/api/v1/dashboard/state",
+            &[&host_cookie],
+            &json!({}),
+        )
+        .2
+    };
+    let before = state();
+    let version = before["version"].as_u64().unwrap();
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            release,
+            &host_headers,
+            &json!({"task_id":"T001", "version":version - 1})
+        )
+        .0,
+        409
+    );
+    assert_eq!(state()["tasks"][0]["progress_percent"], 50);
+    let response = call(
+        setup.address,
+        "POST",
+        release,
+        &host_headers,
+        &json!({"task_id":"T001", "version":version}),
+    );
+    assert_eq!(response.0, 200);
+    read_until(&mut stream, &mut events, "event: version", 4);
+    assert!(response.1.contains("cache-control: no-store"));
+    let after = state();
+    assert_eq!(after["tasks"][0]["status"], "ready");
+    assert!(after["tasks"][0]["progress_percent"].is_null());
+    assert!(!after.to_string().contains(claim.2["id"].as_str().unwrap()));
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            release,
+            &host_headers,
+            &json!({"task_id":"T001", "version":version})
+        )
+        .0,
+        409
+    );
+    let rotated = call(setup.address, "POST", rotate, &host_headers, &json!({}));
+    assert_eq!(rotated.0, 200);
+    assert!(rotated.1.contains("cache-control: no-store"));
+    assert_ne!(rotated.2["key"], setup.host["invitation"]["key"]);
+    assert!(rotated.2["expires_at"].as_u64().unwrap() > 0);
+    assert!(
+        !state()
+            .to_string()
+            .contains(rotated.2["key"].as_str().unwrap())
+    );
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            revoke,
+            &host_headers,
+            &json!({"member_id":setup.host["member_id"]})
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        call(
+            setup.address,
+            "POST",
+            revoke,
+            &host_headers,
+            &json!({"member_id":setup.member["member_id"]})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            setup.address,
+            "GET",
+            "/api/v1/dashboard/state",
+            &[&member_cookie],
+            &json!({})
+        )
+        .0,
+        401
+    );
+}
