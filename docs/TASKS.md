@@ -66,9 +66,10 @@
 - [x] T058: Add protected session host endpoints for revoke, rotate and stale-safe release with tests | depends: T056 | accepts: AC-031 | files: src/session_store.rs, src/session_server.rs, tests/sessions_dashboard.rs
 - [x] T059: Add confirmed host management actions and ephemeral invitation display to dashboard | depends: T057 | accepts: AC-031 | files: src/dashboard/app.js, src/dashboard/index.html, src/dashboard/app.css
 
-- [ ] T060: Implement temporary loopback connection service, secure client handoff and lifecycle with tests | depends: T059 | accepts: AC-032, AC-033 | files: src/session_connect.rs, src/lib.rs, src/session_client.rs, tests/session_connect.rs
+- [x] T060: Implement temporary loopback connection service, secure client handoff and lifecycle with tests | depends: T059 | accepts: AC-032, AC-033 | files: src/session_connect.rs, src/lib.rs, src/session_client.rs, tests/session_connect.rs
 - [ ] T061: Implement local create and join form with accessible validation, destination confirmation, errors and cancellation | depends: T059 | accepts: AC-032, AC-033 | files: src/connect/index.html, src/connect/app.css, src/connect/app.js
 - [ ] T062: Wire session_connect MCP tool and test end to end, update agent guidance | depends: T060,T061 | accepts: AC-032, AC-033 | files: src/mcp.rs, tests/sessions_mcp.rs, tests/cli.rs, docs/sessions.md, README.md
+- [ ] T063: Close the listener before remote connection, avoid idle polling, cancel before submission on pagehide and verify cleanup | depends: T060,T061 | accepts: AC-034 | files: src/session_connect.rs, src/connect/app.js, tests/session_connect.rs
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.
