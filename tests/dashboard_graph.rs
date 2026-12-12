@@ -112,7 +112,10 @@ fn criterion_without_text_falls_back_to_nd() {
         pick("const nd ="),
         pick("function criterionText(c)"),
     );
-    match std::process::Command::new("node").args(["-e", &script]).status() {
+    match std::process::Command::new("node")
+        .args(["-e", &script])
+        .status()
+    {
         Ok(status) => assert!(status.success(), "criterionText stub check failed"),
         Err(_) => eprintln!("node missing: skipped vm check"),
     }
