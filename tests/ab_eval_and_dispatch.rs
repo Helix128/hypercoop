@@ -346,6 +346,8 @@ fn task(id: &str, deps: &[&str], files: &[&str], class: TaskClass) -> Task {
         files: files.iter().map(|&s| s.into()).collect(),
         class,
         subtasks: Vec::new(),
+        milestone: None,
+        boost: None,
     }
 }
 
