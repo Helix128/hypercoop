@@ -131,7 +131,7 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
                 Vec::new()
             } else {
                 raw.split(',')
-                    .map(|entry| normalize_file_path(entry).map_err(&error))
+                    .map(|entry| normalize_file_path(entry).map_err(error))
                     .collect::<Result<Vec<_>, _>>()?
             };
             files = Some(parsed);
@@ -146,7 +146,7 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
             if subtasks.is_some() {
                 return Err(error("duplicate subtasks field"));
             }
-            subtasks = Some(parse_subtasks(raw.trim()).map_err(&error)?);
+            subtasks = Some(parse_subtasks(raw.trim()).map_err(error)?);
         } else {
             return Err(error(
                 "unexpected field; expected files:, class:, or subtasks:",
