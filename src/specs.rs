@@ -179,9 +179,7 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
     }
     let class = class.unwrap_or_default();
     if boost.is_some() && class == TaskClass::Research {
-        return Err(error(
-            "boost is not allowed on research or read-only tasks",
-        ));
+        return Err(error("boost is not allowed on research or read-only tasks"));
     }
 
     Ok(Task {

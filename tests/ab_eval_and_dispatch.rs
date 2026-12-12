@@ -698,7 +698,12 @@ fn boost_exposed_in_dispatch_json_and_omitted_when_absent() {
         &DispatchOptions::default(),
     )
     .unwrap();
-    assert!(serde_json::to_value(&none).unwrap().get("boost_tasks").is_none());
+    assert!(
+        serde_json::to_value(&none)
+            .unwrap()
+            .get("boost_tasks")
+            .is_none()
+    );
 
     let snap = hypercoop::state::TaskSnapshot::from(&{
         let mut t = task("T004", &[], &[], TaskClass::Impl);

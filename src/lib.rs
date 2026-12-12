@@ -3,6 +3,7 @@ pub mod blueprints;
 pub mod config;
 pub mod contracts;
 pub mod dispatch;
+pub mod graph;
 pub mod session_client;
 pub mod session_connect;
 pub mod session_server;

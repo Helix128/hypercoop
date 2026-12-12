@@ -6,7 +6,12 @@ fn row(extra: &str) -> String {
 
 #[test]
 fn present_fields() {
-    let t = parse_task("f", 1, &row(" | milestone: m1 beta | boost: 2 | files: a.rs")).unwrap();
+    let t = parse_task(
+        "f",
+        1,
+        &row(" | milestone: m1 beta | boost: 2 | files: a.rs"),
+    )
+    .unwrap();
     assert_eq!(t.milestone.as_deref(), Some("m1 beta"));
     assert_eq!(t.boost, Some(2));
 }
