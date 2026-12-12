@@ -25,6 +25,7 @@ fn plan() -> SessionPlan {
             .iter()
             .map(|row| parse_task("TASKS.md", 1, row).unwrap().into())
             .collect(),
+        criteria: Default::default(),
     }
 }
 

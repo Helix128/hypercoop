@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::contracts::Hashes;
+use crate::graph::{EdgeKind, GraphNode, TaskGraph};
 use crate::specs::{self, Task, TaskClass};
 
 const INVITATION_TTL: u64 = 24 * 60 * 60;
@@ -74,6 +75,10 @@ pub struct SessionTask {
     pub class: TaskClass,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtasks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<u8>,
 }
 
 impl From<Task> for SessionTask {
@@ -87,6 +92,8 @@ impl From<Task> for SessionTask {
             files: task.files,
             class: task.class,
             subtasks: task.subtasks,
+            milestone: task.milestone,
+            boost: task.boost,
         }
     }
 }
@@ -102,8 +109,8 @@ impl From<SessionTask> for Task {
             files: task.files,
             class: task.class,
             subtasks: task.subtasks,
-            milestone: None,
-            boost: None,
+            milestone: task.milestone,
+            boost: task.boost,
         }
     }
 }
@@ -114,6 +121,9 @@ pub struct SessionPlan {
     pub repository: String,
     pub hashes: Hashes,
     pub tasks: Vec<SessionTask>,
+    /// Text of the accepted `AC-XXX` criteria, for the dashboard task card.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub criteria: BTreeMap<String, String>,
 }
 
 impl SessionPlan {
@@ -148,6 +158,12 @@ impl SessionPlan {
                 "- [{checkbox}] {}: {} | depends: {dependencies} | accepts: {acceptance} | files: {files} | class: {}",
                 task.id, task.description, task.class
             );
+            if let Some(milestone) = &task.milestone {
+                row.push_str(&format!(" | milestone: {milestone}"));
+            }
+            if let Some(boost) = task.boost {
+                row.push_str(&format!(" | boost: {boost}"));
+            }
             if !task.subtasks.is_empty() {
                 row.push_str(&format!(" | subtasks: {}", task.subtasks.join("; ")));
             }
@@ -164,6 +180,14 @@ impl SessionPlan {
                 .any(|dep| !ids.contains(dep.as_str()))
         }) {
             return Err(StoreError::Invalid("unknown task dependency"));
+        }
+        if self.criteria.len() > 500
+            || self
+                .criteria
+                .iter()
+                .any(|(id, text)| !valid_text(id, 16) || !valid_text(text, 4096))
+        {
+            return Err(StoreError::Invalid("invalid criteria"));
         }
         let tasks: Vec<Task> = self.tasks.iter().cloned().map(Task::from).collect();
         specs::compute_waves(&tasks)
@@ -282,6 +306,9 @@ pub struct DashboardView {
     pub member_id: String,
     pub role: SessionRole,
     pub tasks: Vec<DashboardTask>,
+    /// Typed edges from the `hypercoop graph` model: `depends`, `files` and `ac`.
+    pub edges: Vec<DashboardEdge>,
+    pub lanes: Vec<DashboardLane>,
     pub members: Vec<DashboardMember>,
     pub revoked: Vec<SessionMember>,
     pub plan_revision: u64,
@@ -316,6 +343,45 @@ pub struct DashboardTask {
     pub progress_note: Option<String>,
     pub subtasks_done: Vec<u32>,
     pub progress_updated_at: Option<u64>,
+    /// Accepted criteria with their PRD text (`text` is `null` when the plan lacks it).
+    pub criteria: Vec<DashboardCriterion>,
+    pub milestone: Option<String>,
+    pub boost: Option<u8>,
+    /// Graph lane label: the milestone, else the class.
+    pub lane: String,
+    /// `milestone` or `class`.
+    pub lane_kind: &'static str,
+    pub wave: usize,
+    /// `null` means not tracked: sessions do not record QA reviews.
+    pub qa_attempts: Option<u32>,
+    /// `null` means not tracked: sessions do not record escalation.
+    pub escalated: Option<bool>,
+    /// `null` means not tracked: sessions do not record usage cost.
+    pub usage_cost: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardCriterion {
+    pub id: String,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardEdge {
+    pub from: String,
+    pub to: String,
+    /// `depends`, `files` or `ac`.
+    pub kind: &'static str,
+    /// Shared files or AC ids; `null` for `depends`.
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardLane {
+    pub kind: String,
+    pub label: String,
+    pub first_wave: usize,
+    pub tasks: Vec<String>,
 }
 
 /// Self-reported progress of a claimed task; cleared when the claim ends or the subtasks change.
@@ -641,6 +707,41 @@ impl SessionStore {
     pub fn dashboard(&self, name: &str, token: &str) -> Result<DashboardView, StoreError> {
         let session = load(&self.connect()?, name)?;
         let viewer = session.member(token)?;
+        let graph_tasks: Vec<Task> = session.plan.tasks.iter().cloned().map(Task::from).collect();
+        let graph = TaskGraph::build(&graph_tasks, &BTreeMap::new()).ok();
+        let nodes: BTreeMap<&str, &GraphNode> = graph
+            .iter()
+            .flat_map(|g| g.nodes.iter())
+            .map(|node| (node.id.as_str(), node))
+            .collect();
+        let edges = graph
+            .iter()
+            .flat_map(|g| g.edges.iter())
+            .filter_map(|edge| {
+                let kind = match edge.kind {
+                    EdgeKind::Depends => "depends",
+                    EdgeKind::Files => "files",
+                    EdgeKind::Ac => "ac",
+                    EdgeKind::State => return None,
+                };
+                Some(DashboardEdge {
+                    from: edge.from.clone(),
+                    to: edge.to.clone(),
+                    kind,
+                    label: edge.label.clone(),
+                })
+            })
+            .collect();
+        let lanes = graph
+            .iter()
+            .flat_map(|g| g.lanes.iter())
+            .map(|lane| DashboardLane {
+                kind: lane.kind.clone(),
+                label: lane.label.clone(),
+                first_wave: lane.first_wave,
+                tasks: lane.nodes.clone(),
+            })
+            .collect();
         let tasks = session
             .plan
             .tasks
@@ -702,6 +803,29 @@ impl SessionStore {
                     progress_note: entry.and_then(|e| e.note.clone()),
                     subtasks_done: entry.map(|e| e.subtasks_done.clone()).unwrap_or_default(),
                     progress_updated_at: entry.map(|e| e.updated_at),
+                    criteria: task
+                        .acceptance
+                        .iter()
+                        .map(|id| DashboardCriterion {
+                            id: id.clone(),
+                            text: session.plan.criteria.get(id).cloned(),
+                        })
+                        .collect(),
+                    milestone: task.milestone.clone(),
+                    boost: task.boost,
+                    lane: task
+                        .milestone
+                        .clone()
+                        .unwrap_or_else(|| task.class.as_str().to_owned()),
+                    lane_kind: if task.milestone.is_some() {
+                        "milestone"
+                    } else {
+                        "class"
+                    },
+                    wave: nodes.get(task.id.as_str()).map_or(0, |n| n.wave),
+                    qa_attempts: None,
+                    escalated: None,
+                    usage_cost: None,
                 }
             })
             .collect();
@@ -736,6 +860,8 @@ impl SessionStore {
             member_id: viewer.id.clone(),
             role: viewer.role,
             tasks,
+            edges,
+            lanes,
             members,
             revoked: session.revoked.clone(),
             plan_revision: session.plan_revision,
@@ -1501,6 +1627,7 @@ mod tests {
                 tasks: h,
             },
             tasks,
+            criteria: Default::default(),
         }
     }
 
@@ -1514,6 +1641,8 @@ mod tests {
             files: vec!["src/a.rs".into()],
             class: TaskClass::Impl,
             subtasks: subtasks.iter().map(|s| s.to_string()).collect(),
+            milestone: None,
+            boost: None,
         }
     }
 
