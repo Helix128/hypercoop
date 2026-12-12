@@ -11,11 +11,7 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 let flow = null;
 let flowState = 'loading';
-let flowDeadline = 0;
 let deadlineTimer = null;
-let submitController = null;
-let deferredSubmitOutcome = null;
-let cancelReturnState = null;
 let dashboardHref = null;
 
 function setFeedback(message) {
@@ -38,7 +34,7 @@ function clearSecret() {
 }
 
 function clearDeadline() {
-  if (deadlineTimer) clearInterval(deadlineTimer);
+  if (deadlineTimer) clearTimeout(deadlineTimer);
   deadlineTimer = null;
 }
 
@@ -65,20 +61,12 @@ function failed(message = 'The connection could not be completed. Start a new co
 
 function expired() {
   if (flowState === 'complete' || flowState === 'cancelled' || flowState === 'failed') return;
-  submitController?.abort();
   terminal('expired', 'Connection expired', 'This temporary page has expired. Start a new connection from your agent.');
 }
 
 function startDeadline() {
-  flowDeadline = Date.now() + FLOW_TIMEOUT_MS;
-  const update = () => {
-    const seconds = Math.max(0, Math.ceil((flowDeadline - Date.now()) / 1000));
-    if (!seconds) { expired(); return; }
-    const minutes = Math.ceil(seconds / 60);
-    setStatus(`This temporary page expires in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`);
-  };
-  update();
-  deadlineTimer = setInterval(update, 1000);
+  setStatus('This temporary page expires in 3 minutes.');
+  deadlineTimer = setTimeout(expired, FLOW_TIMEOUT_MS);
 }
 
 function validDestination(server) {
@@ -103,11 +91,13 @@ async function loadContext() {
     const response = await fetch('/context', {
       method: 'POST', headers: requestHeaders(), body: '{}', cache: 'no-store',
     });
+    if (flowState !== 'loading') return;
     if (!response.ok) {
       terminal('expired', 'Connection unavailable', 'This connection request is invalid or expired. Start a new connection from your agent.');
       return;
     }
     const context = await response.json();
+    if (flowState !== 'loading') return;
     const destination = validDestination(context.server);
     if (!destination || !['create', 'join'].includes(context.action)
       || typeof context.project !== 'string' || !context.project) {
@@ -160,10 +150,6 @@ function safeDashboardUrl(value) {
 
 function finishSubmit(result) {
   if (flowState === 'complete' || flowState === 'cancelled' || flowState === 'expired' || flowState === 'failed') return;
-  if (flowState === 'cancelling') {
-    deferredSubmitOutcome = { ok: true, result };
-    return;
-  }
   if (!result || result.ok !== true) {
     failed();
     return;
@@ -208,10 +194,6 @@ function finishSubmit(result) {
 }
 
 function submitFailed() {
-  if (flowState === 'cancelling') {
-    deferredSubmitOutcome = { ok: false };
-    return;
-  }
   failed();
 }
 
@@ -249,13 +231,13 @@ async function submit(event) {
   clearSecret();
   flowState = 'submitting';
   formControlsDisabled(true);
-  $('connect-cancel').disabled = false;
+  $('connect-cancel').hidden = true;
+  clearDeadline();
   $('connect-submit').textContent = 'Connecting…';
   setStatus('Sending the request to the confirmed destination…');
-  submitController = new AbortController();
   try {
     const response = await fetch('/submit', {
-      method: 'POST', headers: requestHeaders(), body: payload, cache: 'no-store', signal: submitController.signal,
+      method: 'POST', headers: requestHeaders(), body: payload, cache: 'no-store',
     });
     if (flowState === 'expired' || flowState === 'cancelled') return;
     if (!response.ok) { submitFailed(); return; }
@@ -263,15 +245,13 @@ async function submit(event) {
     finishSubmit(result);
   } catch {
     if (flowState !== 'cancelled' && flowState !== 'expired') submitFailed();
-  } finally {
-    submitController = null;
   }
 }
 
 async function cancel() {
-  if (!capability || !['ready', 'submitting'].includes(flowState)) return;
-  cancelReturnState = flowState;
+  if (!capability || flowState !== 'ready') return;
   flowState = 'cancelling';
+  clearDeadline();
   clearSecret();
   $('connect-cancel').disabled = true;
   setStatus('Cancelling this connection…');
@@ -281,21 +261,21 @@ async function cancel() {
       method: 'POST', headers: requestHeaders(), body: '{}', cache: 'no-store',
     });
     if (!response.ok) throw new Error('cancel failed');
-    submitController?.abort();
     terminal('cancelled', 'Connection cancelled', 'This request has ended. Start a new connection from your agent if you still want to proceed.');
   } catch {
-    if (flowState !== 'cancelling') return;
-    flowState = cancelReturnState || 'ready';
-    const deferred = deferredSubmitOutcome;
-    deferredSubmitOutcome = null;
-    if (deferred) {
-      if (deferred.ok) finishSubmit(deferred.result);
-      else submitFailed();
-      return;
-    }
     terminal('failed', 'Could not cancel connection', 'Could not confirm cancellation. Close this page; the request will expire automatically. Start a new connection from your agent if needed.');
   }
 }
+
+window.addEventListener('pagehide', () => {
+  if (!capability || !['loading', 'ready'].includes(flowState)) return;
+  flowState = 'cancelling';
+  clearDeadline();
+  clearSecret();
+  void fetch('/cancel', {
+    method: 'POST', headers: requestHeaders(), body: '{}', cache: 'no-store', keepalive: true,
+  }).catch(() => {});
+});
 
 $('connect-form').addEventListener('submit', submit);
 $('connect-cancel').addEventListener('click', cancel);

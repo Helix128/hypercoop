@@ -72,6 +72,7 @@ pub fn start(
     drop(state);
     let action = action.to_owned();
     let thread_capability = capability.clone();
+    let wake_address = host.clone();
     std::thread::spawn(move || {
         serve(
             listener,
@@ -85,6 +86,7 @@ pub fn start(
     });
     if !session_client::open_browser(&url) {
         set_status(&capability, "failed");
+        let _ = TcpStream::connect(wake_address);
         return Err("could not open browser".into());
     }
     Ok(json!({"status":"pending"}))
@@ -128,6 +130,7 @@ struct Submit {
     secret: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     listener: TcpListener,
     host: String,
@@ -137,35 +140,60 @@ fn serve(
     server: String,
     assets: [&'static str; 3],
 ) {
-    let deadline = Instant::now() + LIFETIME;
-    while Instant::now() < deadline && pending(&root, &capability) {
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                handle(
-                    &mut stream,
-                    &host,
-                    &capability,
-                    &root,
-                    &action,
-                    &server,
-                    assets,
-                    deadline,
-                );
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        set_status(&capability, "failed");
+        return;
+    };
+    runtime.block_on(async {
+        let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+            set_status(&capability, "failed");
+            return;
+        };
+        let mut listener = Some(listener);
+        let deadline = Instant::now() + LIFETIME;
+        while let Some(active) = listener.as_ref() {
+            let accepted =
+                tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), active.accept())
+                    .await;
+            if !pending(&root, &capability) {
+                return;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            Err(_) => {
+            let (stream, _) = match accepted {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(_)) => {
+                    set_status(&capability, "failed");
+                    return;
+                }
+                Err(_) => {
+                    set_status(&capability, "expired");
+                    return;
+                }
+            };
+            let Ok(mut stream) = stream.into_std() else {
+                set_status(&capability, "failed");
+                return;
+            };
+            if stream.set_nonblocking(false).is_err() {
                 set_status(&capability, "failed");
                 return;
             }
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            handle(
+                &mut stream,
+                &host,
+                &capability,
+                &root,
+                &action,
+                &server,
+                assets,
+                deadline,
+                &mut listener,
+            );
         }
-    }
-    if pending(&root, &capability) {
-        set_status(&capability, "expired");
-    }
+    });
 }
 
 #[allow(clippy::too_many_arguments)] // Request handling shares the immutable flow context.
@@ -178,8 +206,9 @@ fn handle(
     server: &str,
     assets: [&'static str; 3],
     deadline: Instant,
+    listener: &mut Option<tokio::net::TcpListener>,
 ) {
-    let Some((head, body)) = read_request(stream) else {
+    let Some((head, body)) = read_request(stream, deadline) else {
         reply(
             stream,
             400,
@@ -273,6 +302,7 @@ fn handle(
             if serde_json::from_slice::<serde_json::Map<String, Value>>(&body)
                 .is_ok_and(|m| m.is_empty()) =>
         {
+            drop(listener.take());
             set_status(capability, "cancelled");
             json!({"ok":true})
         }
@@ -286,6 +316,7 @@ fn handle(
                 );
                 return;
             };
+            drop(listener.take());
             let result = if action == "create" {
                 SharedSession::create(root, server, &submit.name, &submit.owner, &submit.secret)
                     .map(|invitation| {
@@ -331,8 +362,8 @@ fn handle(
     );
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
-    let deadline = Instant::now() + Duration::from_secs(2);
+fn read_request(stream: &mut TcpStream, flow_deadline: Instant) -> Option<(Vec<u8>, Vec<u8>)> {
+    let deadline = (Instant::now() + Duration::from_secs(2)).min(flow_deadline);
     let mut data = Vec::new();
     let mut buffer = [0u8; 1024];
     let header_end = loop {
