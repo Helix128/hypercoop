@@ -1264,7 +1264,7 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ClientError> {
     serde_json::from_slice(bytes).map_err(|_| invalid_response())
 }
 
-fn server_origin(raw: &str) -> Result<String, ClientError> {
+pub fn server_origin(raw: &str) -> Result<String, ClientError> {
     if raw.len() > 512 || raw.contains(['#', '?']) {
         return Err(invalid_server());
     }
