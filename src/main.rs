@@ -9,6 +9,7 @@ mod status;
 mod update;
 
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
@@ -20,6 +21,7 @@ use hypercoop::{
     ab_eval::{self, AbEvalRequest},
     config::{self, DispatchPriority, WorkflowMode},
     dispatch::{self, ClientKind, DispatchOptions},
+    graph,
     session_client::{SharedSession, open_or_print},
     state::{self, QaResult},
     usage::{self, UsageEntry},
@@ -33,6 +35,7 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop approve [--by <name>]
      hypercoop mode [<auto|strict>]
      hypercoop dispatch [--client <codex|claude|agy>] [--client-limit <N>] [--priority <balanced|time|quota>] [--impl-max <N>] [--research-max <N>] [--json]
+     hypercoop graph [--format mermaid] [--edges depends,files,ac,state]
      hypercoop ab-eval [--save] [--json]
      hypercoop ab-eval show <DECISION_ID> [--json]
      hypercoop ready [--max <N>] [--json]
@@ -59,7 +62,7 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
 
 --qa-passed attests that QA passed for the integrated task commit.";
 
-const SUBCOMMANDS: [&str; 22] = [
+const SUBCOMMANDS: [&str; 23] = [
     "serve",
     "session",
     "admin",
@@ -69,6 +72,7 @@ const SUBCOMMANDS: [&str; 22] = [
     "approve",
     "mode",
     "dispatch",
+    "graph",
     "ab-eval",
     "ready",
     "claim",
@@ -181,6 +185,7 @@ fn main() -> ExitCode {
         }
         "mode" => run_mode(rest),
         "dispatch" => run_dispatch(rest),
+        "graph" => run_graph(rest),
         "ab-eval" => run_ab_eval(rest),
         "ready" => run_ready(rest),
         "claim" => run_claim(rest),
@@ -482,6 +487,42 @@ fn print_ab_outcome(outcome: &ab_eval::AbEvalOutcome, json: bool) {
         }
         if let Some(path) = &outcome.saved_path {
             println!("saved: {path}");
+        }
+    }
+}
+
+fn run_graph(mut args: &[OsString]) -> ExitCode {
+    let mut format = false;
+    let mut edges = None;
+    while let Some((flag, rest)) = args.split_first() {
+        args = rest;
+        let Some((val, rest)) = args.split_first() else {
+            return usage_error();
+        };
+        args = rest;
+        match (flag.to_str(), val.to_str()) {
+            (Some("--format"), Some("mermaid")) if !format => format = true,
+            (Some("--edges"), Some(list)) if edges.is_none() => {
+                match graph::parse_edge_kinds(list) {
+                    Ok(kinds) => edges = Some(kinds),
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            _ => return usage_error(),
+        }
+    }
+    let kinds = edges.unwrap_or_else(|| BTreeSet::from([graph::EdgeKind::Depends]));
+    match graph::TaskGraph::load(Path::new(".")) {
+        Ok(graph) => {
+            print!("{}", graph.to_mermaid(&kinds));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
         }
     }
 }
