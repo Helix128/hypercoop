@@ -73,6 +73,18 @@ fn flow_protects_capability_and_cancels_without_exposing_secrets() {
     assert!(!status(tmp.path()).to_string().contains(cap));
     assert!(request("/cancel", &origin, cap, "{}").contains("\"ok\":true"));
     assert_eq!(status(tmp.path()), json!({"status":"cancelled"}));
+    assert!(TcpStream::connect(host).is_err());
+    start(tmp.path(), "join", "http://127.0.0.1:8787", ["", "", ""]).unwrap();
+    let next = std::fs::read_to_string(tmp.path().join("url")).unwrap();
+    let (base, cap) = next.split_once("/#").unwrap();
+    let host = base.strip_prefix("http://").unwrap();
+    let mut stream = TcpStream::connect(host).unwrap();
+    let body = r#"{"name":"demo","owner":"test","secret":"bad"}"#;
+    write!(stream, "POST /submit HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nX-Hypercoop-Flow: {cap}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.contains("error"));
+    assert!(TcpStream::connect(host).is_err());
     unsafe {
         std::env::remove_var("HYPERCOOP_BROWSER");
     }
