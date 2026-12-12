@@ -78,7 +78,7 @@
 - [x] T068: Expose boost rounds and challenger advice in `dispatch`, `ready` and `qa-packet` (text and JSON), and state the boost loop in the `worker` and `qa-auditor` blueprints | depends: T066, T067 | accepts: AC-040 | files: src/dispatch.rs, src/state.rs, src/main.rs, blueprints/agents/worker.md, blueprints/agents/qa-auditor.md, tests/ab_eval_and_dispatch.rs, tests/role_briefs.rs
 - [x] T069: Add the graph model (lanes, typed edges, status classes) and `hypercoop graph` with Mermaid output | depends: T067, T068 | accepts: AC-041 | files: src/graph.rs, src/lib.rs, src/main.rs, tests/graph.rs
 - [x] T070: Feed the dashboard state with AC text, files, class, milestone, boost, QA attempts, usage cost and typed edges from the graph model | depends: T069 | accepts: AC-042 | files: src/session_store.rs, src/session_server.rs, tests/sessions_dashboard.rs
-- [ ] T071: Dashboard UI: lanes, edge-type toggles, hover highlight, claim and QA overlay, and the full task card | depends: T070 | accepts: AC-042 | files: src/dashboard/app.js, src/dashboard/index.html, src/dashboard/app.css, tests/dashboard_graph.rs
+- [x] T071: Dashboard UI: lanes, edge-type toggles, hover highlight, claim and QA overlay, and the full task card | depends: T070 | accepts: AC-042 | files: src/dashboard/app.js, src/dashboard/index.html, src/dashboard/app.css, tests/dashboard_graph.rs
 - [ ] T072: Align README, ACCEPTANCE and ARCHITECTURE with AC-036 to AC-042 | depends: T071 | accepts: AC-036, AC-037, AC-038, AC-039, AC-040, AC-041, AC-042 | files: README.md, ACCEPTANCE.md, docs/ARCHITECTURE.md
 
 ## Deployment notes
