@@ -96,6 +96,8 @@ pub struct ImplDispatchPlan {
     pub worker_model_tier: String,
     pub qa_auditor_model_tier: String,
     pub escalation_model_tier: String,
+    pub worker_effort: String,
+    pub qa_effort: String,
     pub reason: String,
 }
 
@@ -105,11 +107,24 @@ pub struct ResearchTaskRoute {
     pub artifact_path: String,
 }
 
+/// Advice for auditing a research artifact: cheap, sampled, delta on retry (AC-035).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ResearchQaPlan {
+    pub mode: String,
+    pub sample_size: usize,
+    pub model_tier: String,
+    pub effort: String,
+    pub retry_mode: String,
+    pub escalate_tier: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ResearchDispatchPlan {
     pub effective_cap: usize,
     pub task_count: usize,
     pub model_tier: String,
+    pub effort: String,
+    pub qa: ResearchQaPlan,
     pub context_mode: String,
     pub no_heavy_fork: bool,
     pub return_contract: String,
@@ -372,14 +387,25 @@ pub fn analyze_dag(
             hub_tasks,
             coupled_empty_files_tasks,
             worker_model_tier: "standard".into(),
-            qa_auditor_model_tier: "strong".into(),
+            qa_auditor_model_tier: "standard".into(),
             escalation_model_tier: "strong".into(),
+            worker_effort: "medium".into(),
+            qa_effort: "medium".into(),
             reason: impl_reason,
         },
         research_plan: ResearchDispatchPlan {
             effective_cap: research_cap,
             task_count: research_routes.len(),
             model_tier: "cheapest_viable".into(),
+            effort: "low".into(),
+            qa: ResearchQaPlan {
+                mode: "sampled".into(),
+                sample_size: 8,
+                model_tier: "cheapest_viable".into(),
+                effort: "low".into(),
+                retry_mode: "delta".into(),
+                escalate_tier: "standard".into(),
+            },
             context_mode: "fresh_clean".into(),
             no_heavy_fork: true,
             return_contract: "compact_summary_and_pointer".into(),

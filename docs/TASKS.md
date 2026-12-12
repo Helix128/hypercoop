@@ -70,6 +70,9 @@
 - [x] T061: Implement local create and join form with accessible validation, destination confirmation, errors and cancellation | depends: T059 | accepts: AC-032, AC-033 | files: src/connect/index.html, src/connect/app.css, src/connect/app.js
 - [x] T062: Wire session_connect MCP tool and test end to end, update agent guidance | depends: T060,T061 | accepts: AC-032, AC-033 | files: src/mcp.rs, tests/sessions_mcp.rs, tests/cli.rs, docs/sessions.md, README.md
 - [x] T063: Close the listener before remote connection, avoid idle polling, cancel before submission on pagehide and verify cleanup | depends: T060,T061 | accepts: AC-034 | files: src/session_connect.rs, src/connect/app.js, tests/session_connect.rs
+- [ ] T064: Change dispatch tiers per AC-035: `ImplDispatchPlan` gets `worker_effort`/`qa_effort` and `qa_auditor_model_tier` standard, `ResearchDispatchPlan` gets `effort` and a `qa` block (mode, sample_size, model_tier, effort, retry_mode, escalate_tier), print them in the `dispatch` text output, and update the tests that fix the old values | depends: - | accepts: AC-035 | files: src/dispatch.rs, src/main.rs, src/state.rs, tests/ab_eval_and_dispatch.rs, tests/cli.rs, tests/role_config.rs
+- [ ] T065: Align the `qa-auditor` blueprint, workflow rule, README and ACCEPTANCE with AC-035: sampled and delta audit for research artifacts, strong only on dispute, and config roles overriding plan advice | depends: T064 | accepts: AC-035, AC-020 | files: blueprints/agents/qa-auditor.md, blueprints/rules/workflow.md, README.md, ACCEPTANCE.md
+
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.

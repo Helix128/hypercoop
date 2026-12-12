@@ -60,8 +60,10 @@ Then `hypercoop dispatch` reads that graph and decides how much parallelism is s
 ```text
 priority: balanced | tasks: 4/4 | critical_path: 2 | waves: 2
 impl: strategy=parallel_waves, order=producer_to_consumer, cap=4, tasks=3, max_width=2, gain=1
+impl_tiers: worker=standard, qa=standard, escalation=strong, worker_effort=medium, qa_effort=medium
 impl_reason: disjoint explicit-files impl waves (width=2, gain=1); producer-to-consumer cap=4
-research: cap=12, tasks=1, model_tier=cheapest_viable, context=fresh_clean, no_heavy_fork=true
+research: cap=12, tasks=1, model_tier=cheapest_viable, effort=low, context=fresh_clean, no_heavy_fork=true
+research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=low, retry=delta, escalate=standard
 ```
 
 T001 and T003 touch different files, so they run side by side, each in its own Git worktree. T002 waits for T001. T004 only reads, so it skips the worktree, runs on a cheaper model with a clean context, and writes its findings to `.hypercoop/artifacts/T004.md`. If the graph were small or tightly coupled, Hypercoop would fall back to one worker plus a reviewer.

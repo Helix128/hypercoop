@@ -368,14 +368,33 @@ fn run_dispatch(mut args: &[OsString]) -> ExitCode {
                     plan.impl_plan.max_disjoint_width,
                     plan.impl_plan.critical_path_gain
                 );
+                println!(
+                    "impl_tiers: worker={}, qa={}, escalation={}, worker_effort={}, qa_effort={}",
+                    plan.impl_plan.worker_model_tier,
+                    plan.impl_plan.qa_auditor_model_tier,
+                    plan.impl_plan.escalation_model_tier,
+                    plan.impl_plan.worker_effort,
+                    plan.impl_plan.qa_effort
+                );
                 println!("impl_reason: {}", plan.impl_plan.reason);
                 println!(
-                    "research: cap={}, tasks={}, model_tier={}, context={}, no_heavy_fork={}",
+                    "research: cap={}, tasks={}, model_tier={}, effort={}, context={}, no_heavy_fork={}",
                     plan.research_plan.effective_cap,
                     plan.research_plan.task_count,
                     plan.research_plan.model_tier,
+                    plan.research_plan.effort,
                     plan.research_plan.context_mode,
                     plan.research_plan.no_heavy_fork
+                );
+                let qa = &plan.research_plan.qa;
+                println!(
+                    "research_qa: mode={}, sample={}, model_tier={}, effort={}, retry={}, escalate={}",
+                    qa.mode,
+                    qa.sample_size,
+                    qa.model_tier,
+                    qa.effort,
+                    qa.retry_mode,
+                    qa.escalate_tier
                 );
             }
             ExitCode::SUCCESS

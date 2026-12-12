@@ -114,7 +114,7 @@ fn each_target_emits_its_native_tree_and_all_deduplicates() {
     }
 
     let codex = read(all.path(), CODEX[5]).parse::<toml::Table>().unwrap();
-    assert_eq!(codex["model_reasoning_effort"].as_str(), Some("high"));
+    assert_eq!(codex["model_reasoning_effort"].as_str(), Some("medium"));
     assert!(
         codex["developer_instructions"]
             .as_str()
@@ -2263,10 +2263,18 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
         dispatch_json["research_plan"]["model_tier"],
         "cheapest_viable"
     );
+    assert_eq!(dispatch_json["research_plan"]["qa"]["mode"], "sampled");
+    assert_eq!(
+        dispatch_json["impl_plan"]["qa_auditor_model_tier"],
+        "standard"
+    );
 
     let dispatch_text = cli_out(root, &["dispatch", "--priority", "quota"], 0);
     assert!(dispatch_text.contains("impl: strategy=s_plus_v"));
     assert!(dispatch_text.contains("cap=1"));
+    assert!(dispatch_text.contains("impl_tiers: worker=standard, qa=standard, escalation=strong, worker_effort=medium, qa_effort=medium"));
+    assert!(dispatch_text.contains("effort=low, context=fresh_clean"));
+    assert!(dispatch_text.contains("research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=low, retry=delta, escalate=standard"));
 
     // 2. ab-eval CLI (stdin -> --save -> ab-eval show)
     let ab_req = serde_json::json!({

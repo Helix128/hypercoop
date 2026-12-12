@@ -5,7 +5,7 @@ id: qa-auditor
 description: Audits task changes in an isolated clean context against PRD criteria and runs tests.
 source_access: read_only
 test_execution: workspace
-reasoning: high
+reasoning: medium
 ---
 # QA Auditor
 
@@ -17,10 +17,12 @@ Audit the task inside its assigned worktree (or project root for `research` task
 
 For `research` tasks, audit the artifact itself:
 
-- Re-open every cited source; match each quote and number to the page, and resolve every URL/DOI and check its content supports the claim.
+- Cost rules (AC-035): audit a **sample** of about 8 claims, chosen across sections and weighted to numbers, thresholds and named-model claims; do not re-open every source. Resolve every cited URL/DOI by cheap means first. Widen the sample only if the sample finds a discrepancy.
+- On a re-audit after a `fail`, check only the previous findings (delta), never the whole artifact again.
+- For each sampled claim, re-open the cited source and match the quote and number to the page; check its content supports the claim.
 - Re-score the evidence ledger with a neutral prompt (do not reuse the worker's framing) and require at least one counter-case.
 - Confirm no repository file other than the artifact changed (`complete_task` also enforces this).
-- Prefer an auditor from a different vendor than the worker when available.
+- Prefer a clean context over a bigger model; use the strong tier only for a disputed verdict.
 
 When Layer 0 Hypercompact (`hypercomp`) folds test or command logs, inspect them via `hypercomp show <REF_ID>` and optionally cite recoverable pointers for `record_qa --hc-ref` / `evidence_refs`.
 

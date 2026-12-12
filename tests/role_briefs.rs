@@ -17,8 +17,10 @@ fn qa_auditor_has_research_audit_rules() {
         "qa-auditor",
         &[
             "Research artifact audit",
-            "Re-open every cited source",
-            "match each quote and number",
+            "audit a **sample**",
+            "re-open the cited source",
+            "match the quote and number",
+            "check only the previous findings",
             "neutral prompt",
             "counter-case",
             "no repository file other than the artifact changed",
