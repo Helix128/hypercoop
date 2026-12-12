@@ -46,7 +46,7 @@ Stack: framework-free HTML, CSS, and JavaScript with no build step, embedded in 
 Browser authentication:
 - `POST /api/v1/dashboard/login` accepts only `application/json` with `{session, token}`. It validates the credential under the `join` limit and responds with `Set-Cookie: hc_dash=<session>:<token>; HttpOnly; Secure; SameSite=Strict; Path=/api/v1/dashboard; Max-Age=43200`. Requiring JSON blocks form-based CSRF. It returns 401 with the same body whether the session is missing or the credential is wrong.
 - `POST /api/v1/dashboard/logout` clears the cookie.
-- The cookie is accepted only on `GET /api/v1/dashboard/state` and `GET /api/v1/dashboard/events`. Write routes ignore cookies and require Bearer. Every request revalidates the credential against the store.
+- The dashboard cookie authorizes state and events, plus the protected dashboard host actions in AC-030 and AC-031. Session API writes still require Bearer. Every request revalidates the credential against the store.
 - The server rejects multiple `Cookie` headers or multiple `hc_dash` values and validates the format `^[a-z0-9-]{1,48}:[0-9a-f]{64}$`. On dashboard routes it uses only the cookie, even if Bearer is also present.
 - The cookie holds the member's full credential. This is accepted because it is `HttpOnly`, `SameSite=Strict`, path-scoped, and served under a strict CSP.
 - A valid cookie counts against the per-credential quota. Heartbeat and event revalidations query the store without consuming quota. Static assets and `/api/health` count only against the global quota.

@@ -83,7 +83,13 @@ The host can run `hypercoop session rotate` to invalidate the previous invitatio
 
 ## Dashboard
 
-The server's root page is a read-only dashboard for the linked session. Each member signs in with their own credential: run `hypercoop session dashboard` in your linked clone and paste the session name and credential into the sign-in form. The credential is the same one the CLI uses, so keep it out of chats and agent prompts. Signing in sets a cookie that lasts 12 hours and is only sent to the dashboard's own API; signing out removes it.
+The server's root page is a dashboard with read-only access for ordinary members for the linked session. Each member signs in with their own credential: run `hypercoop session dashboard` in your linked clone and paste the session name and credential into the sign-in form. The credential is the same one the CLI uses, so keep it out of chats and agent prompts. Signing in sets a cookie that lasts 12 hours and is only sent to the dashboard's own API; signing out removes it.
+
+#### Session host controls
+
+New sessions have five seats including the host. Existing sessions keep their previous capacity of 64. The host can set a limit between current membership and 64. A seat represents a registered membership, including when offline. Clients in separate worktrees of a linked clone share one seat and the same permissions. Give each concurrent editor its own worktree and branch. Joining again from an independent clone uses another seat. See [membership storage](../src/session_store.rs) and [clone binding](../src/session_client.rs).
+
+The host can revoke a member to free their seat and release their claims, or release one claim to let someone else take over. Coordinate first because local edits stay on the original machine. Rotate the invitation to invalidate the old key, then copy the replacement before dismissing it and share it privately. Rotation leaves existing memberships intact. See [host actions](../src/session_server.rs).
 
 The dashboard shows:
 
