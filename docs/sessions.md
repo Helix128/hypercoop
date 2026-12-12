@@ -9,9 +9,13 @@ Shared sessions coordinate task state, not source files or remote execution. Eac
 
 ## Ask your agent
 
-The easiest way to create or join a session is to ask your agent: "create a shared session called my-project on https://<your-server>" or "join the session my-project". The agent calls the `session_create` or `session_join` MCP tool, which does the work itself and tells you only the session name, whether the dashboard opened, and, for create, the path of the file that holds the invitation. No secret passes through the chat.
+Ask “Join a session on https://coop.example.org for this project” or “Create a session on https://coop.example.org”. The agent calls `session_connect` with the project root, action and server. Keep the agent running on the machine with your browser. In the local form, verify the project and exact server address before entering the session name, your display name and the invitation key (join) or server admin token (create, Linux only). Never enter the key in chat. Cancel if the address is unfamiliar.
 
-That works once you have done a one-time setup, which keeps secrets in files only you can read:
+The form waits up to three minutes. The listener closes before remote login, on cancellation or on timeout. Closing an unused tab requests cancellation when the browser can deliver it. After submission the client can finish even if you close the tab. On success, open the signed-in dashboard. After creation the invitation is saved to `<config>/hypercoop/last-invitation`. Share it privately. If you cancel or the form expires, ask the agent to start again. The agent can check `session_connect` with `action=status` and the same root in the same MCP process. The form does not grant permanent trust to the server. See the [local connection service](../src/session_connect.rs) and [MCP tools](../src/mcp.rs).
+
+### Existing private files
+
+For automation with private files, use `session_create` or `session_join`. Configure these once:
 
 1. **Create:** save the admin token in `<config>/hypercoop/admin-token`, where `<config>` is `$XDG_CONFIG_HOME` or `~/.config`. Make the directory and file private: `mkdir -p -m 700 ~/.config/hypercoop`, then `umask 077` and write the token there (mode 600). Run `hypercoop session trust <your-server>` once so Hypercoop is allowed to send the token to that server.
 2. **Join:** save the invitation key you received in `<config>/hypercoop/invitation` (mode 600) and, if the server is not on your machine, run `hypercoop session trust <your-server>` once.

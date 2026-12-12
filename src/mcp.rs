@@ -962,6 +962,15 @@ fn list_tools() -> Value {
             "annotations": {"readOnlyHint": false}
         }));
     }
+    result["tools"].as_array_mut().unwrap().push(json!({
+        "name": "session_connect",
+        "description": "Preferred interactive way to create (Linux) or join a shared session. Pass action, project root and HTTPS server origin. The human verifies the destination and enters the session name, owner and secret in a temporary local browser form. Never ask for secrets in chat. Returns promptly. Keep this MCP process running and check action=status using the same root after the user submits. Avoid rapid polling. The form expires in three minutes.",
+        "inputSchema": {"type":"object", "required":["action"], "additionalProperties":false,
+            "properties":{"action":{"type":"string","enum":["create","join","status"]},
+                "root":root_property_schema(), "server":{"type":"string","minLength":1,"description":"Required for create and join. HTTPS origin, or HTTP on loopback only."}}},
+        "outputSchema":{"type":"object","required":["status"],"properties":{"status":{"type":"string","enum":["pending","connected","cancelled","expired","failed","idle"]}}},
+        "annotations":{"readOnlyHint":false}
+    }));
     result
 }
 
@@ -985,6 +994,34 @@ fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> Rp
     }
 
     match name {
+        "session_connect" => {
+            reject_unknown_keys(args, &["action", "root", "server"])?;
+            let action = required_non_empty_str(args, "action", "action is required")?;
+            if action == "create" {
+                operator_gate(platform, &["session_create"]).map_err(rpc_invalid)?;
+            }
+            let root = checked_root(args)?;
+            match action {
+                "status" => {
+                    if args.contains_key("server") {
+                        return Err(rpc_invalid("status only takes root"));
+                    }
+                    Ok(tool_success(hypercoop::session_connect::status(root)))
+                }
+                "create" | "join" => {
+                    let server = required_non_empty_str(args, "server", "server is required")?;
+                    let assets = [
+                        include_str!("connect/index.html"),
+                        include_str!("connect/app.css"),
+                        include_str!("connect/app.js"),
+                    ];
+                    to_tool_result(hypercoop::session_connect::start(
+                        root, action, server, assets,
+                    ))
+                }
+                _ => Err(rpc_invalid("action must be create, join or status")),
+            }
+        }
         "session_create" | "session_join" => {
             reject_unknown_keys(args, &["server", "name", "owner", "secret_file"])?;
             let secret_file = optional_non_empty_str(
@@ -1789,7 +1826,7 @@ mod tests {
         }))
         .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 16);
 
         let expected = [
             (VALIDATE_SPECS, true),
@@ -1803,6 +1840,7 @@ mod tests {
             (EVALUATE_AB, false),
             (GET_QA_PACKET, true),
             (RECORD_USAGE, false),
+            ("session_connect", false),
             ("session_create", false),
             ("session_join", false),
             ("session_plan", false),
