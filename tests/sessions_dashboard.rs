@@ -1034,7 +1034,8 @@ fn dashboard_state_carries_card_fields_and_typed_edges() {
         t1["criteria"],
         json!([{"id": "AC-001", "text": "First criterion text"}])
     );
-    assert_eq!(t1["qa_attempts"], 0);
+    assert_eq!(t1["qa_attempts"], Value::Null);
+    assert_eq!(t1["escalated"], Value::Null);
     assert_eq!(t1["usage_cost"], Value::Null);
     assert_eq!(t1["wave"], 0);
     assert_eq!(tasks[1]["lane"], "impl");

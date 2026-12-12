@@ -352,10 +352,11 @@ pub struct DashboardTask {
     /// `milestone` or `class`.
     pub lane_kind: &'static str,
     pub wave: usize,
-    /// Reviews recorded in the session; sessions do not track QA, so this stays 0.
-    pub qa_attempts: u32,
-    pub escalated: bool,
-    /// Recorded usage cost; sessions do not track usage, so this stays `null`.
+    /// `null` means not tracked: sessions do not record QA reviews.
+    pub qa_attempts: Option<u32>,
+    /// `null` means not tracked: sessions do not record escalation.
+    pub escalated: Option<bool>,
+    /// `null` means not tracked: sessions do not record usage cost.
     pub usage_cost: Option<f64>,
 }
 
@@ -822,8 +823,8 @@ impl SessionStore {
                         "class"
                     },
                     wave: nodes.get(task.id.as_str()).map_or(0, |n| n.wave),
-                    qa_attempts: 0,
-                    escalated: false,
+                    qa_attempts: None,
+                    escalated: None,
                     usage_cost: None,
                 }
             })
