@@ -85,6 +85,11 @@
           <p class="capacity-feedback" id="capacity-feedback" role="status" aria-live="polite"></p>
         </form>
       </section>
+      <section class="host-actions" id="host-actions" aria-labelledby="host-actions-title" hidden>
+        <h3 id="host-actions-title">Host controls</h3>
+        <button class="button button-quiet" id="rotate-invitation" type="button">Rotate invitation</button>
+        <p class="host-feedback" id="host-feedback" role="status" aria-live="polite"></p>
+      </section>
       <details class="revoked" id="revoked" hidden>
         <summary>Removed from session <span class="count" id="revoked-count"></span></summary>
         <ul id="revoked-list"></ul>
@@ -157,6 +162,17 @@
     </div>
   </aside>
 </div>
+
+<dialog class="invitation-dialog" id="invitation-dialog" aria-labelledby="invitation-title" aria-describedby="invitation-note">
+  <div class="invitation-content">
+    <h2 id="invitation-title">New invitation key</h2>
+    <p id="invitation-note">Share this key with teammates who should join this session. It is shown only here and expires at the time below.</p>
+    <code class="invitation-key" id="invitation-key"></code>
+    <p class="invitation-expiry">Expires <time id="invitation-expiry"></time></p>
+    <p class="invitation-countdown" id="invitation-countdown"></p>
+    <button class="button button-primary" id="invitation-dismiss" type="button">Close and clear key</button>
+  </div>
+</dialog>
 
 </body>
 </html>
