@@ -102,6 +102,8 @@ impl From<SessionTask> for Task {
             files: task.files,
             class: task.class,
             subtasks: task.subtasks,
+            milestone: None,
+            boost: None,
         }
     }
 }

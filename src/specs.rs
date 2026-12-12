@@ -45,6 +45,8 @@ pub struct Task {
     pub files: Vec<String>,
     pub class: TaskClass,
     pub subtasks: Vec<String>,
+    pub milestone: Option<String>,
+    pub boost: Option<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -120,6 +122,8 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
     let mut files: Option<Vec<String>> = None;
     let mut class: Option<TaskClass> = None;
     let mut subtasks: Option<Vec<String>> = None;
+    let mut milestone: Option<String> = None;
+    let mut boost: Option<u8> = None;
     for field in parts {
         let trimmed = field.trim();
         if let Some(raw) = trimmed.strip_prefix("files:") {
@@ -147,11 +151,37 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
                 return Err(error("duplicate subtasks field"));
             }
             subtasks = Some(parse_subtasks(raw.trim()).map_err(error)?);
+        } else if let Some(raw) = trimmed.strip_prefix("milestone:") {
+            if milestone.is_some() {
+                return Err(error("duplicate milestone field"));
+            }
+            let raw = raw.trim();
+            if raw.is_empty() || raw.chars().any(char::is_control) {
+                return Err(error("invalid milestone, expected a non-empty name"));
+            }
+            milestone = Some(raw.to_owned());
+        } else if let Some(raw) = trimmed.strip_prefix("boost:") {
+            if boost.is_some() {
+                return Err(error("duplicate boost field"));
+            }
+            boost = Some(
+                raw.trim()
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| (1..=3).contains(n))
+                    .ok_or_else(|| error("invalid boost, expected an integer from 1 to 3"))?,
+            );
         } else {
             return Err(error(
-                "unexpected field; expected files:, class:, or subtasks:",
+                "unexpected field; expected files:, class:, subtasks:, milestone:, or boost:",
             ));
         }
+    }
+    let class = class.unwrap_or_default();
+    if boost.is_some() && class == TaskClass::Research {
+        return Err(error(
+            "boost is not allowed on research or read-only tasks",
+        ));
     }
 
     Ok(Task {
@@ -161,8 +191,10 @@ pub fn parse_task<'a>(file: &'a str, line: usize, source: &'a str) -> Result<Tas
         dependencies: dependencies.into_iter().map(String::from).collect(),
         acceptance: acceptance.into_iter().map(String::from).collect(),
         files: files.unwrap_or_default(),
-        class: class.unwrap_or_default(),
+        class,
         subtasks: subtasks.unwrap_or_default(),
+        milestone,
+        boost,
     })
 }
 
@@ -403,6 +435,8 @@ mod tests {
             files: files.iter().map(|&s| s.into()).collect(),
             class: TaskClass::Impl,
             subtasks: Vec::new(),
+            milestone: None,
+            boost: None,
         }
     }
 
@@ -423,6 +457,8 @@ mod tests {
                     files: Vec::new(),
                     class: TaskClass::Impl,
                     subtasks: Vec::new(),
+                    milestone: None,
+                    boost: None,
                 }
             );
         }
