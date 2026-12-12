@@ -1109,6 +1109,9 @@ function renderBoard(view, model, changed) {
   else update();
 }
 
+// Criterion text is not tracked when the session lacks the PRD wording: report n/d.
+function criterionText(c) { return missing(c.text) ? nd(c.text) : String(c.text); }
+
 function renderInspector() {
   const desk = $('desk');
   const panel = $('inspector');
@@ -1188,7 +1191,8 @@ function renderInspector() {
   $('inspect-acceptance').replaceChildren(...criteria.map((c) => {
     const li = el('li', 'criterion');
     li.append(el('strong', '', c.id));
-    if (!missing(c.text)) li.append(' ', el('span', 'criterion-text', c.text));
+    const text = el('span', missing(c.text) ? 'criterion-text nd' : 'criterion-text', criterionText(c));
+    li.append(' ', text);
     return li;
   }));
   $('inspect-files').replaceChildren(...(task.files.length ? task.files.map((f) => el('li', '', f)) : [el('li', '', 'None listed')]));

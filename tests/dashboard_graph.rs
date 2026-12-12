@@ -95,3 +95,25 @@ fn overlay_and_card_report_untracked_values_as_nd() {
     assert!(!js.contains("task.qa_attempts || 0") && !js.contains("task.usage_cost || 0"));
     assert!(css.contains(".node-owner") && css.contains(".criterion"));
 }
+
+#[test]
+fn criterion_without_text_falls_back_to_nd() {
+    let (_, js, _) = assets();
+    assert!(js.contains("'criterion-text nd'"));
+    assert!(js.contains("function criterionText(c)"));
+    // Evaluate the real helpers against stub criteria when node is available.
+    let pick = |name: &str| {
+        let start = js.find(name).unwrap_or_else(|| panic!("no {name}"));
+        js[start..].lines().next().unwrap().to_string()
+    };
+    let script = format!(
+        "{}\n{}\n{}\nconst a=criterionText({{id:'AC-1',text:null}}),b=criterionText({{id:'AC-2'}}),c=criterionText({{id:'AC-3',text:'Full text'}});\nif(a!=='n/d'||b!=='n/d'||c!=='Full text')process.exit(1);",
+        pick("const missing ="),
+        pick("const nd ="),
+        pick("function criterionText(c)"),
+    );
+    match std::process::Command::new("node").args(["-e", &script]).status() {
+        Ok(status) => assert!(status.success(), "criterionText stub check failed"),
+        Err(_) => eprintln!("node missing: skipped vm check"),
+    }
+}
