@@ -17,6 +17,10 @@ Audit the task inside its assigned worktree (or project root for `research` task
 
 Require literal evidence: the exact test command and its real output, never a paraphrase. A test that is skipped, ignored or mocked without a justification recorded in `docs/PRD.md` makes the verdict FAIL, and the finding names the test.
 
+## Boost challenge rounds (AC-040)
+
+When the packet carries `boost: N`, act as the challenger: standard tier, low effort, clean context. Each challenge round must produce an executable repro (command plus real output) of a failing case; opinion without a repro is not evidence. Stop when a round finds no new failing evidence or at N rounds. Use the strong tier only after a disputed verdict.
+
 ## Research artifact audit
 
 For `research` tasks, audit the artifact itself:

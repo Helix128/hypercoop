@@ -671,3 +671,41 @@ fn usage_persists_preserves_non_null_fields_and_summarizes_run() {
     );
     fs::remove_file(&lock_path).unwrap();
 }
+
+#[test]
+fn boost_exposed_in_dispatch_json_and_omitted_when_absent() {
+    let cfg = Config::default();
+    let mut boosted = task("T001", &[], &["src/a.rs"], TaskClass::Impl);
+    boosted.boost = Some(2);
+    let plain = task("T002", &[], &["src/b.rs"], TaskClass::Impl);
+    let plan = analyze_dag(&[boosted, plain], &cfg, &DispatchOptions::default()).unwrap();
+    let v = serde_json::to_value(&plan).unwrap();
+    let routes = v["boost_tasks"].as_array().unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0]["task_id"], "T001");
+    let b = &routes[0]["boost"];
+    assert_eq!(b["rounds"], 2);
+    assert_eq!(b["challenger"]["tier"], "standard");
+    assert_eq!(b["challenger"]["effort"], "low");
+    assert_eq!(b["challenger"]["context"], "clean");
+    assert_eq!(b["challenger"]["evidence"], "executable repro");
+    assert_eq!(b["stop"], "no new failing evidence or N rounds");
+    assert_eq!(b["strong_tier"], "only after a disputed verdict");
+
+    let none = analyze_dag(
+        &[task("T003", &[], &["src/c.rs"], TaskClass::Impl)],
+        &cfg,
+        &DispatchOptions::default(),
+    )
+    .unwrap();
+    assert!(serde_json::to_value(&none).unwrap().get("boost_tasks").is_none());
+
+    let snap = hypercoop::state::TaskSnapshot::from(&{
+        let mut t = task("T004", &[], &[], TaskClass::Impl);
+        t.boost = Some(3);
+        t
+    });
+    assert_eq!(serde_json::to_value(&snap).unwrap()["boost"]["rounds"], 3);
+    let snap = hypercoop::state::TaskSnapshot::from(&task("T005", &[], &[], TaskClass::Impl));
+    assert!(serde_json::to_value(&snap).unwrap().get("boost").is_none());
+}
