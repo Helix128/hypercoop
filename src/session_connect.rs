@@ -34,7 +34,7 @@ pub fn start(
     if !matches!(action, "create" | "join") {
         return Err("invalid action".into());
     }
-    if cfg!(windows) && action == "create" {
+    if !cfg!(target_os = "linux") && action == "create" {
         return Err("session create requires Linux".into());
     }
     let server =
