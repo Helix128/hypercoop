@@ -307,6 +307,97 @@ mod secret_files {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn guided_create_and_join_share_a_live_mcp_process_without_exposing_secrets() {
+        use std::io::{BufRead, BufReader};
+        let s = setup();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .arg("mcp")
+            .current_dir(s._dir.path())
+            .env("XDG_CONFIG_HOME", &s.config)
+            .env("HYPERCOOP_BROWSER", &s.browser)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut stdin = child.stdin.take().unwrap();
+        let mut id = 0;
+        let mut invoke = |args: Value| {
+            id += 1;
+            let msg = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"session_connect","arguments":args}});
+            writeln!(stdin, "{msg}").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(!line.contains(&s.admin) && !line.contains('#'));
+            let response: Value = serde_json::from_str(&line).unwrap();
+            response["result"]["structuredContent"].clone()
+        };
+        for (root, action, owner) in [(&s.host, "create", "Host"), (&s.peer, "join", "Peer")] {
+            let state = || json!({"root":root,"action":"status"});
+            assert_eq!(invoke(state()), json!({"status":"idle"}));
+            let args = json!({"root":root,"action":action,"server":s.origin});
+            assert_eq!(invoke(args), json!({"status":"pending"}));
+            let launch = fs::read_to_string(&s.log).unwrap();
+            let (url, cap) = launch.lines().last().unwrap().split_once('#').unwrap();
+            let origin = url.trim_end_matches('/');
+            let secret = if action == "create" {
+                s.admin.clone()
+            } else {
+                fs::read_to_string(s.config.join("hypercoop/last-invitation"))
+                    .unwrap()
+                    .lines()
+                    .find_map(|s| s.strip_prefix("key: "))
+                    .unwrap()
+                    .to_string()
+            };
+            let mut response = ureq::post(format!("{origin}/submit"))
+                .header("Origin", origin)
+                .header("Content-Type", "application/json")
+                .header("X-Hypercoop-Flow", cap)
+                .send(
+                    json!({"name":"demo","owner":owner,"secret":secret})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            let result: Value =
+                serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
+            assert_eq!(result["ok"], true);
+            assert!(
+                result["dashboard_url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&s.origin)
+            );
+            assert_eq!(invoke(state()), json!({"status":"connected"}));
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&s.admin));
+    }
+
+    #[test]
+    fn guided_flow_refuses_secrets_and_insecure_remote_origins() {
+        let s = setup();
+        let response = call(
+            &s.config,
+            "session_connect",
+            json!({"action":"join","root":s.peer,"server":s.origin,"secret":s.admin}),
+        );
+        assert!(response.get("error").is_some());
+        assert!(!response.to_string().contains(&s.admin));
+        let response = call(
+            &s.config,
+            "session_connect",
+            json!({"action":"join","root":s.peer,"server":"http://example.com"}),
+        );
+        assert_eq!(response["result"]["isError"], true);
+    }
+
     #[test]
     fn default_files_drive_create_and_join_without_exposing_secrets() {
         let s = setup();
@@ -779,8 +870,8 @@ mod secret_files {
     fn plan_tools_are_listed_with_strict_schemas() {
         let tools = tools_list(&setup().config);
         let tools = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 15);
-        for name in ["session_plan", "session_progress"] {
+        assert_eq!(tools.len(), 16);
+        for name in ["session_plan", "session_progress", "session_connect"] {
             let tool = tools.iter().find(|t| t["name"] == name).unwrap();
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert!(tool["outputSchema"].is_object());
