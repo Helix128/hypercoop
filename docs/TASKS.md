@@ -63,6 +63,8 @@
 
 - [ ] T056: Persist session capacity, enforce admission and implement protected dashboard settings HTTP API with tests | depends: T055 | accepts: AC-029, AC-030 | files: src/session_store.rs, src/session_server.rs, tests/sessions_store.rs, tests/sessions_http.rs, tests/sessions_dashboard.rs
 - [ ] T057: Implement dashboard occupancy and host settings controls with accessible feedback and live refresh | depends: T055 | accepts: AC-030 | files: src/dashboard/app.js, src/dashboard/index.html, src/dashboard/app.css
+- [ ] T058: Add protected session host endpoints for revoke, rotate and stale-safe release with tests | depends: T056 | accepts: AC-031 | files: src/session_store.rs, src/session_server.rs, tests/sessions_dashboard.rs
+- [ ] T059: Add confirmed host management actions and ephemeral invitation display to dashboard | depends: T057 | accepts: AC-031 | files: src/dashboard/app.js, src/dashboard/index.html, src/dashboard/app.css
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.

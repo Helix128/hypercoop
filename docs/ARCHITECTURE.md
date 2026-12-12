@@ -113,3 +113,5 @@ Linux is the full platform; Windows 11 is a client platform (AC-028). Server ope
 ## Session capacity (AC-029, AC-030)
 
 Store member_limit in the session row and enforce it in the admission transaction. Dashboard state exposes member_limit and member_limit_max. POST /api/v1/dashboard/settings accepts JSON {"member_limit":5} with a host dashboard cookie, matching Origin and custom X-Hypercoop-Request header set to dashboard. Return JSON on success and notify live viewers. See [OWASP guidance on custom request headers and origin checks](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html). Membership follows the common Git directory as defined in src/session_client.rs.
+
+Use the same protected POST rules as settings for /api/v1/dashboard/revoke {member_id}, /api/v1/dashboard/rotate {} returning {key,expires_at}, and /api/v1/dashboard/release {task_id,version} checking the current dashboard version and live reservation identity. Reuse session store operations. Clear invitation display on dismissal or logout.
