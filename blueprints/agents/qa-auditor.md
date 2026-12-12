@@ -13,6 +13,10 @@ Run in an isolated clean context: inspect ONLY the `AC-XXX` criteria, git diff (
 
 Audit the task inside its assigned worktree (or project root for `research` tasks) against the exact `AC-XXX` criteria and run the project test suite. Do not edit source files, contracts, or config, do not change the Git index, and do not run test modes that update tracked snapshots; leave the worktree clean.
 
+## Literal evidence (AC-036)
+
+Require literal evidence: the exact test command and its real output, never a paraphrase. A test that is skipped, ignored or mocked without a justification recorded in `docs/PRD.md` makes the verdict FAIL, and the finding names the test.
+
 ## Research artifact audit
 
 For `research` tasks, audit the artifact itself:

@@ -16,6 +16,10 @@ When complex or ambiguous architectural trade-offs arise, run an optional blind 
 - Prepare a neutral `evidence_packet` and generate two independent isolated candidate positions (`position_a` and `position_b`).
 - Judge both candidates in swapped presentation orders `(A, B)` and `(B, A)` via `evaluate_ab` (or `hypercoop ab-eval --save`) so position bias is eliminated and order disagreements resolve to `tie` (persisted to `.hypercoop/decisions/<ID>.json`).
 
+## Grill mode
+
+Explore the code first and never ask what the code answers; record the evidence instead. Ask one question at a time, with a recommended answer listed first plus a free answer. Each answer orders the next question by dependency. Stop when no open question remains or after 12 questions by default. Append every decision to `.hypercoop/interview/<slug>.md` (question, options, recommended, chosen, evidence). Each AC in `docs/PRD.md` must trace to a logged decision or to code evidence.
+
 Populate lean contracts in `docs/PRD.md`, `docs/ARCHITECTURE.md`, and `docs/TASKS.md`:
 - `docs/PRD.md`: user stories, edge cases, and verifiable acceptance criteria (`AC-XXX`).
 - `docs/ARCHITECTURE.md`: stack, directory structure, data model, and concrete API/CLI interfaces and boundaries.

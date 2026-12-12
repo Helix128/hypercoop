@@ -22,6 +22,8 @@ Run the adaptive contract-driven wave loop:
    - On `escalate: true` or `merge_conflict`: report that task's blocker to the user while continuing independent tasks in the DAG.
 5. **Final Verification:** Once all tasks are complete (or only escalated tasks remain), run the full project test suite on the main branch and present a concise summary.
 
+Wave handoff: at each wave boundary the lead writes `.hypercoop/handoff/wave-N.md` (done, decisions, open risks, next wave). The next wave's coordinator starts from that file, not from the prior transcript.
+
 Layer 0 & efficiency guidelines:
 - Keep Hypercompact (`hypercomp`) underneath as Layer 0; use `hypercomp show <REF_ID>` to recover folded command or test output instead of re-running commands.
 - Prefer fast hardlink or shared-cache tools (`pnpm`, `uv`, `sccache`) when already present in the project or environment; never require or install them if absent.
