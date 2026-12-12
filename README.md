@@ -83,6 +83,12 @@ When a worker finishes, a reviewer gets `hypercoop qa-packet T001`: the acceptan
 
 If a technical decision is contested, `hypercoop ab-eval --save` can judge two isolated positions in both presentation orders and records a `tie` when the verdict flips. Token and cost usage per task is tracked with `hypercoop record-usage` and shown by `hypercoop usage` and `hypercoop status`.
 
+Task lines also accept an optional `milestone: <name>` and, on `class: impl` tasks only, `boost: N` (1 to 3). A boosted task adds up to N challenger rounds: each runs at `standard` tier and `low` effort in a clean context, must deliver an executable repro or test rather than an opinion, and stops when a round finds no new failing evidence. `strong` is used only after a disputed verdict. The rounds show up as `boost_tasks` in `dispatch --json` and as `boost` in `ready --json` and `qa-packet`.
+
+The `qa-auditor` verdict rests on literal evidence: the exact test command and its real output. Skipped, ignored or mocked tests without a justification in `docs/PRD.md` fail the task and the finding names the test. The `discovery` skill has a grill mode: it reads the code first, asks one question at a time with a recommended answer first, stops after 12 questions by default, and logs each decision in `.hypercoop/interview/<slug>.md`. At each wave boundary the lead writes `.hypercoop/handoff/wave-N.md` (done, decisions, open risks, next wave) and the next wave starts from that file, not from the transcript.
+
+`hypercoop graph [--format mermaid] [--edges depends,files,ac,state]` prints the task graph as a Mermaid flowchart without a server: one lane per milestone (or per class), solid `depends:` edges, dashed edges for shared `files:` or shared AC, and a style per status. `--edges` defaults to `depends`. The dashboard draws the same graph with lanes, toggles for the `depends`, `files` and `ac` edges (only `depends` on by default), link highlighting on hover, a claim and QA overlay on the nodes (owner, QA attempts, escalated), and a task card with class, milestone, boost rounds, owner, QA attempts, escalated, progress, usage cost, the accepted AC text and `files:`. QA attempts, escalated, usage cost, boost rounds and missing AC text that the session does not track show as `n/d`, never as 0 or false. In the CLI, `--edges state` adds owner and QA to the node labels rather than drawing edges.
+
 [ARCHITECTURE.md](ARCHITECTURE.md) maps every command to its MCP tool and describes each module.
 
 <h2 id="client-setup">Client Alignment & Layer 0 Coexistence</h2>
