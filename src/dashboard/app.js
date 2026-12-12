@@ -102,6 +102,9 @@ const ui = {
 let source = null;
 let lastLoad = 0;
 let pending = null;
+let invitationCountdown = null;
+let invitationRequestId = 0;
+let rotationPending = false;
 
 // ---------- formatting ----------
 
@@ -406,6 +409,8 @@ function renderQueue(view, model) {
 
 function renderTeam(view, model) {
   const team = $('team');
+  const host = view.role === 'host';
+  $('host-actions').hidden = !host;
   team.replaceChildren(...view.members.map((member) => {
     const held = view.tasks.filter((t) => t.status === 'claimed' && t.holder === member.id);
     const stalled = held.filter(model.stalled).length;
@@ -434,12 +439,165 @@ function renderTeam(view, model) {
     button.addEventListener('click', () => focusMember(member.id));
     const li = el('li');
     li.append(button);
+    if (host) {
+      const actions = el('div', 'member-actions');
+      if (member.id !== view.member_id && member.role !== 'host') {
+        const revoke = el('button', 'button button-quiet member-action', 'Remove member');
+        revoke.type = 'button';
+        revoke.setAttribute('aria-label', `Remove ${member.owner || member.id} from this session`);
+        revoke.addEventListener('click', () => revokeMember(member));
+        actions.append(revoke);
+      }
+      if (held.length) {
+        for (const task of held) {
+          const release = el('button', 'button button-quiet member-action', `Release ${task.id}`);
+          release.type = 'button';
+          release.addEventListener('click', () => releaseTask(task, view.version, member.owner || member.id));
+          actions.append(release);
+        }
+      }
+      if (actions.childElementCount) li.append(actions);
+    }
     return li;
   }));
   const revoked = view.revoked || [];
   $('revoked').hidden = revoked.length === 0;
   $('revoked-count').textContent = String(revoked.length);
   $('revoked-list').replaceChildren(...revoked.map((m) => el('li', '', m.owner || m.id)));
+}
+
+function resetCapacityForm() {
+  const input = $('member-limit');
+  if (!input) return;
+  input.value = '';
+  input.dataset.dirty = 'false';
+  input.removeAttribute('aria-invalid');
+  $('capacity-feedback').textContent = '';
+  $('host-feedback').textContent = '';
+}
+
+function clearInvitation(closeDialog = true) {
+  if (invitationCountdown) clearInterval(invitationCountdown);
+  invitationCountdown = null;
+  $('invitation-key').textContent = '';
+  $('invitation-expiry').textContent = '';
+  $('invitation-expiry').removeAttribute('datetime');
+  $('invitation-countdown').textContent = '';
+  const dialog = $('invitation-dialog');
+  if (closeDialog && dialog.open) dialog.close();
+}
+
+function invalidateInvitationRequests() {
+  invitationRequestId += 1;
+  rotationPending = false;
+  $('rotate-invitation').disabled = false;
+  clearInvitation();
+}
+
+function showInvitation(key, expiresAt) {
+  clearInvitation();
+  const expiry = new Date(expiresAt * 1000);
+  if (!Number.isFinite(expiry.getTime())) return;
+  $('invitation-key').textContent = key;
+  $('invitation-expiry').dateTime = expiry.toISOString();
+  $('invitation-expiry').textContent = expiry.toLocaleString();
+  const update = () => {
+    const seconds = expiresAt - now();
+    if (seconds <= 0) {
+      clearInvitation();
+      $('host-feedback').textContent = 'The invitation key expired and was cleared.';
+      return;
+    }
+    const remaining = `Valid for ${duration(seconds)} more.`;
+    if ($('invitation-countdown').textContent !== remaining) $('invitation-countdown').textContent = remaining;
+  };
+  update();
+  if (!$('invitation-dialog').open) $('invitation-dialog').showModal();
+  invitationCountdown = setInterval(update, 1000);
+}
+
+function requestHeaders() {
+  return { 'Content-Type': 'application/json', 'X-Hypercoop-Request': 'dashboard' };
+}
+
+function actionFailure(response, action) {
+  if (response.status === 401) return 'Your sign-in expired. Sign in again and retry.';
+  if (response.status === 403) return 'Only the session host can do this.';
+  if (response.status === 409) return action === 'release'
+    ? 'This task changed after the page loaded. Refreshing the session; review it and try again.'
+    : 'The session changed before this action completed. Refresh and try again.';
+  return 'The action could not be completed. Try again.';
+}
+
+async function revokeMember(member) {
+  if (!window.confirm(`Remove ${member.owner || member.id} from this session? Their claims will be released.`)) return;
+  const feedback = $('host-feedback');
+  feedback.textContent = `Removing ${member.owner || member.id}…`;
+  try {
+    const response = await fetch('/api/v1/dashboard/revoke', {
+      method: 'POST', headers: requestHeaders(), body: JSON.stringify({ member_id: member.id }),
+    });
+    if (!response.ok) { feedback.textContent = actionFailure(response, 'revoke'); return; }
+    feedback.textContent = `${member.owner || member.id} was removed from the session.`;
+    refresh();
+  } catch {
+    feedback.textContent = 'Cannot reach the server. The member was not removed.';
+  }
+}
+
+async function releaseTask(task, displayedVersion, holderName) {
+  if (!window.confirm(`Release ${task.id} from ${holderName}? Their reported progress will be cleared.`)) return;
+  const feedback = $('host-feedback');
+  feedback.textContent = `Releasing ${task.id}…`;
+  try {
+    const response = await fetch('/api/v1/dashboard/release', {
+      method: 'POST', headers: requestHeaders(),
+      body: JSON.stringify({ task_id: task.id, version: displayedVersion }),
+    });
+    if (!response.ok) {
+      feedback.textContent = actionFailure(response, 'release');
+      if (response.status === 409) refresh();
+      return;
+    }
+    feedback.textContent = `${task.id} was released and its progress cleared.`;
+    refresh();
+  } catch {
+    feedback.textContent = `Cannot reach the server. ${task.id} was not released.`;
+  }
+}
+
+async function rotateInvitation() {
+  if (rotationPending) return;
+  if (!window.confirm('Rotate the invitation key? The current key will stop working.')) return;
+  rotationPending = true;
+  const requestId = invitationRequestId;
+  $('rotate-invitation').disabled = true;
+  const feedback = $('host-feedback');
+  feedback.textContent = 'Rotating invitation…';
+  try {
+    const response = await fetch('/api/v1/dashboard/rotate', {
+      method: 'POST', headers: requestHeaders(), body: '{}', cache: 'no-store',
+    });
+    if (requestId !== invitationRequestId) return;
+    if (!response.ok) { feedback.textContent = actionFailure(response, 'rotate'); return; }
+    const result = await response.json();
+    if (requestId !== invitationRequestId) return;
+    const expiresAt = result.expires_at;
+    if (typeof result.key !== 'string' || !Number.isSafeInteger(expiresAt) || expiresAt <= now()
+      || !Number.isFinite(new Date(expiresAt * 1000).getTime())) {
+      feedback.textContent = 'The server returned an invalid invitation response.';
+      return;
+    }
+    feedback.textContent = 'Invitation rotated. Share the new key before it expires.';
+    showInvitation(result.key, expiresAt);
+  } catch {
+    if (requestId === invitationRequestId) feedback.textContent = 'Cannot reach the server. The invitation was not rotated.';
+  } finally {
+    if (requestId === invitationRequestId) {
+      rotationPending = false;
+      $('rotate-invitation').disabled = false;
+    }
+  }
 }
 
 function renderCapacity(view) {
@@ -1121,6 +1279,10 @@ async function load() {
     return;
   }
   const view = await response.json();
+  if (ui.view && (ui.view.name !== view.name || ui.view.member_id !== view.member_id)) {
+    invalidateInvitationRequests();
+    resetCapacityForm();
+  }
   trackChanges(view);
   ui.view = view;
   $('signin').hidden = true;
@@ -1177,6 +1339,8 @@ function setLive(state, text) {
 
 function showSignIn(message = '') {
   if (source) { source.close(); source = null; }
+  invalidateInvitationRequests();
+  resetCapacityForm();
   ui.view = null;
   ui.shown = false;
   ui.previous = null;
@@ -1246,6 +1410,7 @@ async function signIn(event) {
 }
 
 async function signOut() {
+  invalidateInvitationRequests();
   try {
     await fetch('/api/v1/dashboard/logout', { method: 'POST' });
   } finally {
@@ -1264,6 +1429,9 @@ for (const node of document.querySelectorAll('svg.glyph')) {
 $('login').addEventListener('submit', signIn);
 $('logout').addEventListener('click', signOut);
 $('capacity-form').addEventListener('submit', saveCapacity);
+$('rotate-invitation').addEventListener('click', rotateInvitation);
+$('invitation-dismiss').addEventListener('click', () => clearInvitation());
+$('invitation-dialog').addEventListener('close', () => clearInvitation(false));
 $('member-limit').addEventListener('input', (event) => {
   event.currentTarget.dataset.dirty = 'true';
   event.currentTarget.removeAttribute('aria-invalid');

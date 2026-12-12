@@ -296,6 +296,8 @@ kbd {
 .member-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-role { font-size: 12px; color: var(--ink-3); font-weight: 600; }
 .member-meta { grid-column: 1 / -1; font-size: 13px; color: var(--ink-3); }
+.member-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 8px; }
+.member-action { min-height: 32px; padding: 5px 9px; font-size: 12px; }
 .load { display: flex; gap: 3px; align-items: center; grid-row: 1; grid-column: 2; }
 .load i { width: 6px; height: 14px; border-radius: 2px; background: var(--violet); }
 .load i.is-empty { background: none; border: 1px solid var(--edge-strong); }
@@ -326,6 +328,38 @@ kbd {
 .capacity-feedback { min-height: 0; color: var(--ink-2); font-size: 13px; }
 .capacity-feedback:empty { display: none; }
 .capacity-feedback[role="alert"] { color: var(--amber); }
+.host-actions { display: grid; gap: 8px; padding: 12px 10px; border-top: 1px solid var(--edge); }
+.host-actions h3 { font-family: var(--display); font-size: 18px; }
+.host-feedback { min-height: 0; color: var(--ink-2); font-size: 13px; }
+.host-feedback:empty { display: none; }
+
+.invitation-dialog {
+  width: min(520px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--edge-strong);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 0.55);
+}
+.invitation-dialog::backdrop { background: rgb(8 7 13 / 0.78); }
+.invitation-content { display: grid; gap: 14px; padding: 24px; }
+.invitation-content h2 { font-family: var(--display); font-size: 28px; }
+.invitation-content > p { color: var(--ink-2); font-size: 14px; }
+.invitation-key {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  border: 1px solid var(--edge-strong);
+  border-radius: 10px;
+  background: var(--ground);
+  color: var(--lilac);
+  font-size: 16px;
+  user-select: all;
+}
+.invitation-expiry { font-variant-numeric: tabular-nums; }
+.invitation-countdown { color: var(--amber) !important; }
+.invitation-content button { justify-self: start; }
 
 .revoked summary { cursor: pointer; color: var(--ink-3); font-size: 14px; font-weight: 600; padding: 6px 10px; border-radius: 8px; }
 .revoked summary:hover { color: var(--ink-2); }
