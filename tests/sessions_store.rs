@@ -211,6 +211,7 @@ fn membership_limit_preserves_existing_sessions_and_reuses_revoked_slots() {
     let database = directory.path().join("sessions.sqlite");
     let store = SessionStore::open(&database).unwrap();
     let host = store.create(NAME, "Host", plan()).unwrap();
+    store.set_member_limit(NAME, &host.token, 64).unwrap();
     let members: Vec<_> = (0..63)
         .map(|index| join(&store, &host, &format!("Member {index}")))
         .collect();
@@ -231,6 +232,7 @@ fn membership_limit_preserves_existing_sessions_and_reuses_revoked_slots() {
         )
         .unwrap();
     let mut state: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    state.as_object_mut().unwrap().remove("member_limit");
     let entries = state["members"].as_array_mut().unwrap();
     for index in 0..2 {
         let mut extra = entries[1].clone();
@@ -2029,4 +2031,48 @@ fn delete_removes_only_the_named_session() {
     assert_eq!(store.list_sessions().unwrap().session_count, 1);
     // the name is free again
     store.create(NAME, "Diego", plan()).unwrap();
+}
+
+#[test]
+fn capacity_is_atomic_persistent_and_host_controlled() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("sessions.sqlite");
+    let store = SessionStore::open(&database).unwrap();
+    let host = store.create(NAME, "Host", plan()).unwrap();
+    let member = join(&store, &host, "Member");
+    assert_eq!(store.dashboard(NAME, &host.token).unwrap().member_limit, 5);
+    assert!(matches!(
+        store.set_member_limit(NAME, &member.token, 6),
+        Err(StoreError::Forbidden)
+    ));
+    assert!(matches!(
+        store.set_member_limit(NAME, &host.token, 1),
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.set_member_limit(NAME, &host.token, 65),
+        Err(StoreError::Invalid(_))
+    ));
+    store.set_member_limit(NAME, &host.token, 3).unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let workers = ["One", "Two"].map(|owner| {
+        let store = store.clone();
+        let key = host.invitation.as_ref().unwrap().key.clone();
+        let barrier = barrier.clone();
+        thread::spawn(move || {
+            barrier.wait();
+            store.join(NAME, &key, owner, REPOSITORY, &plan().hashes)
+        })
+    });
+    let results = workers.map(|worker| worker.join().unwrap());
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let reopened = SessionStore::open(&database).unwrap();
+    assert_eq!(
+        reopened.dashboard(NAME, &host.token).unwrap().member_limit,
+        3
+    );
+    reopened
+        .revoke(NAME, &host.token, &member.member_id)
+        .unwrap();
+    join(&reopened, &host, "Replacement");
 }

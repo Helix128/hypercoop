@@ -443,6 +443,12 @@ struct Rotate {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DashboardSettings {
+    member_limit: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Credential {
     session: String,
     token: String,
@@ -660,6 +666,34 @@ async fn handle(
             state.admit(Some(&token))?;
             let view = blocking(move || Ok(state.store.dashboard(&name, &token)?)).await?;
             return json(StatusCode::OK, &view);
+        }
+        (Method::POST, true, "/api/v1/dashboard/settings") => {
+            let (name, token) = dashboard_cookie(&request)?;
+            state.admit(Some(&token))?;
+            require_json(&request)?;
+            let same_origin = single_header(&request, "origin")
+                .and_then(|origin| {
+                    origin
+                        .strip_prefix("https://")
+                        .or_else(|| origin.strip_prefix("http://"))
+                })
+                .zip(single_header(&request, "host"))
+                .is_some_and(|(origin, host)| {
+                    !host.is_empty() && origin.eq_ignore_ascii_case(host)
+                });
+            if !same_origin || single_header(&request, "x-hypercoop-request") != Some("dashboard") {
+                return Err(HttpError::new(StatusCode::FORBIDDEN, "request not allowed"));
+            }
+            let settings: DashboardSettings = parse(&read_body(request).await?)?;
+            return blocking(move || {
+                state
+                    .store
+                    .set_member_limit(&name, &token, settings.member_limit)?;
+                let view = state.store.dashboard(&name, &token)?;
+                let _ = state.events.send((name, view.version));
+                json(StatusCode::OK, &view)
+            })
+            .await;
         }
         (Method::GET, true, "/api/v1/dashboard/events") => {
             return events(state, permit, extend, &request).await;
