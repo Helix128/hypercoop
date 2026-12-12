@@ -355,6 +355,7 @@ function render(changed = false) {
   renderRevision(view);
   renderQueue(view, model);
   renderTeam(view, model);
+  renderCapacity(view);
   renderMap(view, model);
   renderBoard(view, model, changed);
   renderInspector();
@@ -439,6 +440,69 @@ function renderTeam(view, model) {
   $('revoked').hidden = revoked.length === 0;
   $('revoked-count').textContent = String(revoked.length);
   $('revoked-list').replaceChildren(...revoked.map((m) => el('li', '', m.owner || m.id)));
+}
+
+function renderCapacity(view) {
+  const section = $('capacity');
+  const limit = Number(view.member_limit);
+  const max = Number(view.member_limit_max);
+  if (!Number.isInteger(limit) || !Number.isInteger(max)) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  $('capacity-count').textContent = `${view.members.length} of ${limit} seats used`;
+  const host = view.role === 'host';
+  const form = $('capacity-form');
+  form.hidden = !host;
+  if (!host) return;
+
+  const input = $('member-limit');
+  input.min = String(view.members.length);
+  input.max = String(max);
+  $('capacity-hint').textContent = `Choose ${view.members.length} to ${max} members.`;
+  if (input.dataset.dirty !== 'true') input.value = String(limit);
+}
+
+async function saveCapacity(event) {
+  event.preventDefault();
+  const input = $('member-limit');
+  const feedback = $('capacity-feedback');
+  const value = Number(input.value);
+  if (!input.value || !Number.isInteger(value) || value < Number(input.min) || value > Number(input.max)) {
+    input.setAttribute('aria-invalid', 'true');
+    feedback.textContent = `Enter a whole number from ${input.min} to ${input.max}.`;
+    input.focus();
+    return;
+  }
+  input.removeAttribute('aria-invalid');
+  const button = $('capacity-save');
+  button.disabled = true;
+  feedback.textContent = 'Saving member limit…';
+  try {
+    const response = await fetch('/api/v1/dashboard/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Hypercoop-Request': 'dashboard' },
+      body: JSON.stringify({ member_limit: value }),
+    });
+    if (!response.ok) {
+      feedback.textContent = response.status === 403
+        ? 'Only the session host can change the member limit.'
+        : response.status === 401
+          ? 'Your sign-in expired. Sign in again to change the member limit.'
+          : response.status === 400
+            ? `The limit must be between ${input.min} and ${input.max}.`
+            : 'Could not save the member limit. Try again.';
+      return;
+    }
+    input.dataset.dirty = 'false';
+    feedback.textContent = 'Member limit saved.';
+    refresh();
+  } catch {
+    feedback.textContent = 'Cannot reach the server. Your change was not saved.';
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderMap(view, model) {
@@ -1199,6 +1263,12 @@ for (const node of document.querySelectorAll('svg.glyph')) {
 
 $('login').addEventListener('submit', signIn);
 $('logout').addEventListener('click', signOut);
+$('capacity-form').addEventListener('submit', saveCapacity);
+$('member-limit').addEventListener('input', (event) => {
+  event.currentTarget.dataset.dirty = 'true';
+  event.currentTarget.removeAttribute('aria-invalid');
+  $('capacity-feedback').textContent = '';
+});
 $('view-map').addEventListener('click', () => setMode('map'));
 const mapEl = $('map');
 mapEl.addEventListener('pointerdown', dragStart);
