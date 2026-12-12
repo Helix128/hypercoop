@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#14111f">
+<title>Connect a Hypercoop session</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main class="connect-shell">
+  <header class="brand" aria-label="Hypercoop session connection">
+    <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span class="brand-name">Hypercoop</span>
+    <span class="brand-divider" aria-hidden="true"></span>
+    <span class="brand-context">Session connection</span>
+  </header>
+
+  <section class="connect-card" aria-labelledby="page-title">
+    <p class="eyebrow">A local handoff from your agent</p>
+    <h1 id="page-title">Connect your team</h1>
+    <p class="intro">Review where this request will go, then enter the session details yourself. The local handoff sends your secret only to the destination shown below.</p>
+
+    <div class="request-summary" id="request-summary" hidden aria-labelledby="request-title">
+      <h2 id="request-title">Confirm this request</h2>
+      <dl>
+        <div><dt>Action</dt><dd id="connect-action"></dd></div>
+        <div><dt>Server destination</dt><dd id="connect-server"></dd></div>
+        <div><dt>Project</dt><dd id="connect-project"></dd></div>
+      </dl>
+    </div>
+
+    <p class="connect-status" id="connect-status" role="status" aria-live="polite">Checking the connection request…</p>
+    <p class="connect-feedback" id="connect-feedback" role="alert" hidden></p>
+    <button class="button button-quiet cancel-loading" id="connect-cancel" type="button" hidden>Cancel connection</button>
+
+    <form id="connect-form" action="/submit" method="post" hidden novalidate>
+      <label class="field" for="connect-name">Session name
+        <input id="connect-name" name="name" maxlength="48" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="name-hint" required>
+      </label>
+      <p class="hint" id="name-hint">Use lowercase letters, numbers, and dashes.</p>
+
+      <label class="field" for="connect-owner">Your name
+        <input id="connect-owner" name="owner" maxlength="64" autocomplete="name" required>
+      </label>
+
+      <label class="field" for="connect-secret"><span id="secret-label">Secret</span>
+        <input id="connect-secret" name="secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="secret-hint" required>
+      </label>
+      <p class="hint" id="secret-hint"></p>
+
+      <label class="confirm-box" for="connect-confirm">
+        <input id="connect-confirm" name="confirm" type="checkbox" required>
+        <span id="confirm-text">I confirm this destination for this request.</span>
+      </label>
+
+      <div class="form-actions">
+        <button class="button button-primary" id="connect-submit" type="submit">Continue</button>
+      </div>
+    </form>
+
+    <section class="completion" id="completion" hidden aria-labelledby="completion-title">
+      <h2 id="completion-title">Session connected</h2>
+      <p id="completion-message"></p>
+      <p class="completion-warning" id="completion-warning" role="alert" hidden></p>
+      <label class="confirm-box warning-ack" id="warning-ack-wrap" for="connect-warning-ack" hidden>
+        <input id="connect-warning-ack" type="checkbox">
+        <span>I understand this warning and still want to open the dashboard.</span>
+      </label>
+      <a class="button button-primary" id="dashboard-link" target="_blank" rel="noopener noreferrer" hidden>Open signed-in dashboard</a>
+    </section>
+
+    <p class="privacy-note">This page is temporary. Your secret goes from this local handoff only to the destination shown above. It is cleared from the form when you submit or cancel.</p>
+  </section>
+  <footer class="page-footer">This connection page runs locally on your computer.</footer>
+</main>
+</body>
+</html>
