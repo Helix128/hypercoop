@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Setup](setup.md) · [Platform support](#platform-support)
 
-Use `hypercoop serve` to follow work in a read-only dashboard or coordinate a team over HTTPS. The dashboard shows the task graph, current claims, and work ready to start. For local CLI work you can skip the server.
+Use `hypercoop serve` to follow work or coordinate a team over HTTPS. The dashboard is read-only for ordinary members. Hosts have additional controls. Everyone can see the task graph, current claims, and work ready to start. For local CLI work you can skip the server.
 
 Each participant needs a separate clone, matching validated contracts, and an `origin` remote that identifies the same repository. The server manages task reservations and progress. Each clone runs its own agents and Git operations.
 
