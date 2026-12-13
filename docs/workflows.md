@@ -40,8 +40,8 @@ Run `hypercoop validate` to check the task graph and acceptance references. In s
 ```text
 priority: balanced | tasks: 4/4 | critical_path: 2 | waves: 2
 impl: strategy=parallel_waves, order=producer_to_consumer, cap=4, tasks=3, max_width=2, gain=1
-impl_reason: disjoint explicit-files impl waves (width=2, gain=1); producer-to-consumer cap=4
 impl_tiers: worker=standard, qa=standard, escalation=strong, worker_effort=medium, qa_effort=medium
+impl_reason: disjoint explicit-files impl waves (width=2, gain=1); producer-to-consumer cap=4
 research: cap=12, tasks=1, model_tier=cheapest_viable, effort=low, context=fresh_clean, no_heavy_fork=true
 research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=low, retry=delta, escalate=standard
 ```
