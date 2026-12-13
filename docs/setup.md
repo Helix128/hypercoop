@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Quick start](../README.md#install-and-launch) · [Windows 11](sessions.md#windows-setup)
 
-The Linux installer checks the release archive against its SHA-256 checksum. By default it installs `hypercoop` in `~/.local/bin`. Set `HYPERCOOP_VERSION` to pin a release tag and `HYPERCOOP_INSTALL_DIR` to choose the destination. Make sure that directory is on your `PATH`.
+Release binaries need glibc 2.35 or newer, such as Debian 12 or Ubuntu 22.04. The Linux installer checks the release archive against its SHA-256 checksum. By default it installs `hypercoop` in `~/.local/bin`. Set `HYPERCOOP_VERSION` to pin a release tag and `HYPERCOOP_INSTALL_DIR` to choose the destination. Make sure that directory is on your `PATH`.
 
 ## One project
 
