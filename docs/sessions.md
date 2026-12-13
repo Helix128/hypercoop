@@ -280,7 +280,7 @@ Install the unit as `hypercoop.service`, then `sudo systemctl daemon-reload` and
 
 ### Restore
 
-A restore returns the session to the moment of the backup. Membership credentials are stored in the database, so a member or invitation revoked after the backup works again once the backup is restored, and later reservations and completions disappear. This is a known limit. Close it before reopening access:
+A restore returns the session to the moment of the backup. Membership credentials are stored in the database, so a member revoked or an invitation rotated after the backup works again once the backup is restored, and later reservations and completions disappear. This is a known limit. Close it before reopening access:
 
 1. Stop the service and keep the public hostname disabled. Restore into a clean state directory with mode 0600 on the database, and check `sqlite3 sessions.sqlite "PRAGMA integrity_check"` returns `ok`.
 2. Start the service on loopback with the same admin token file.
