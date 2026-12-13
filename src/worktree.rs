@@ -289,7 +289,7 @@ pub fn merge_task_branch_gated_locked(
     }
     let main_head = run_git_checked(root, &["rev-parse", "HEAD"])?;
     let branch_head = run_git_checked(root, &["rev-parse", branch])?;
-    ensure_main_safe_to_merge(root, &main_head, branch)?;
+    ensure_main_safe_to_merge(root, &main_head, &branch_head)?;
 
     let merge_tree_out = run_git_raw(
         root,
@@ -302,7 +302,7 @@ pub fn merge_task_branch_gated_locked(
             "-z",
             "--no-messages",
             &main_head,
-            branch,
+            &branch_head,
         ],
     )?;
 
@@ -375,9 +375,17 @@ pub fn merge_task_branch_gated_locked(
         ));
     }
 
+    // Merge only the commit that was tested; a moved branch keeps its newer work and worktree.
+    let current_branch = run_git_checked(root, &["rev-parse", branch])?;
+    if current_branch != branch_head {
+        return Err(format!(
+            "task branch {branch} moved during integration gate (expected {branch_head}, found {current_branch}); re-run QA on the new commit"
+        ));
+    }
+
     let message = format!("hypercoop: complete {task_id} - {description}");
     let merge_output =
-        run_git_with_identity_fallback(root, &["merge", "--no-ff", branch, "-m", &message])?;
+        run_git_with_identity_fallback(root, &["merge", "--no-ff", &branch_head, "-m", &message])?;
     if !merge_output.status.success() {
         let msg = if merge_in_progress(root)? {
             let details = merge_conflict_details(root, &merge_output);

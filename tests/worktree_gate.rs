@@ -240,6 +240,8 @@ fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
     )
     .unwrap();
 
+    let tested_head = git(root, &["rev-parse", "hc/t001"]);
+
     // Gate runs inside temporary detached _gate_T001 worktree containing merged state.
     let done = complete_task_with_gate(
         root,
@@ -261,6 +263,12 @@ fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
     assert!(!done.merge_conflict);
     assert!(done.merge_commit.is_some());
     assert_eq!(done.completed, 1);
+    // The merge records exactly the tested task commit as its second parent.
+    let merge_commit = done.merge_commit.as_deref().unwrap();
+    assert_eq!(
+        git(root, &["rev-parse", &format!("{merge_commit}^2")]),
+        tested_head
+    );
 
     // Worktree, gate worktree, integration lock, and hc/t001 branch are all cleaned up.
     assert!(!wt_abs.exists());
@@ -396,6 +404,46 @@ fn failing_integration_gate_aborts_cleanly_without_touching_main_or_tasks_md() {
         fs::read_to_string(root.join("docs/TASKS.md"))
             .unwrap()
             .contains("- [ ] T001:")
+    );
+}
+
+#[test]
+fn task_branch_moving_during_gate_aborts_and_keeps_newer_branch_and_worktree() {
+    let repo = init_git_project(
+        "- AC-001: Merge only the tested commit.\n",
+        "- [ ] T001: Feature | depends: - | accepts: AC-001 | files: feature.txt\n",
+    );
+    let root = repo.path();
+
+    let claimed = claim_task(root, "T001", Some("w1"), true, false).unwrap();
+    let wt_abs = root.join(claimed.worktree.as_deref().unwrap());
+    fs::write(wt_abs.join("feature.txt"), "ok\n").unwrap();
+    git(&wt_abs, &["add", "feature.txt"]);
+    git(&wt_abs, &["commit", "-m", "implement feature"]);
+
+    let main_head_before = git(root, &["rev-parse", "HEAD"]);
+    let tested_head = git(root, &["rev-parse", "hc/t001"]);
+    record_qa(root, "T001", QaResult::Pass, "qa ok", None, None).unwrap();
+
+    // The gate command itself advances the task branch, simulating a concurrent worker commit.
+    let move_branch = format!(
+        "git -C \"{}\" commit --allow-empty -q -m late-commit",
+        wt_abs.display()
+    );
+    let err = complete_task_with_gate(root, "T001", true, false, Some(&move_branch)).unwrap_err();
+    assert!(err.contains("moved during integration gate"), "{err}");
+
+    let newer_head = git(root, &["rev-parse", "hc/t001"]);
+    assert_ne!(newer_head, tested_head);
+    assert_eq!(git(&wt_abs, &["rev-parse", "HEAD"]), newer_head);
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), main_head_before);
+    assert!(!root.join("feature.txt").exists());
+    assert!(wt_abs.exists());
+    assert!(!root.join(".hypercoop/worktrees/_gate_T001").exists());
+    assert!(!root.join(INTEGRATION_LOCK_PATH).exists());
+    assert_eq!(
+        load(root, "T001").unwrap().unwrap().status,
+        TaskState::QaPassed
     );
 }
 
