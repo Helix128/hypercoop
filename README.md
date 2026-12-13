@@ -38,9 +38,9 @@ The limiter and API guide can start together if they touch separate files. Middl
 
 ### Workflows
 
-In v0.6.1, ask discovery to use grill mode for a guided interview. Use `hypercoop graph` to visualize dependencies and [boost](docs/workflows.md#challenge-a-change) to challenge an implementation.
+Use `hypercoop graph` to visualize dependencies and [boost](docs/workflows.md#challenge-a-change) to challenge an implementation.
 
-The [source build](docs/setup.md#from-source) adds three skills beyond the `v0.6.1` release. Use [Grill Me](docs/workflows.md#grill-me) to settle one design decision at a time, [Teamwork](docs/workflows.md#teamwork) to take a feature through review, or [Swarm](docs/workflows.md#swarm) to distribute an existing plan.
+Release `v1.0.0` includes three named skills. Use [Grill Me](docs/workflows.md#grill-me) to settle one design decision at a time, [Teamwork](docs/workflows.md#teamwork) to take a feature through review, or [Swarm](docs/workflows.md#swarm) to distribute an existing plan.
 
 ### Shared sessions and dashboard
 

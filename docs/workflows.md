@@ -2,11 +2,11 @@
 
 [Documentation](README.md) · [Setup](setup.md) · [Shared sessions](sessions.md)
 
-Release `v0.6.1` includes discovery, task planning, review, and integration. The three named skills below require a [source build](setup.md#from-source) and a fresh `hypercoop init` for your client. They are instructions your coding agent loads. They do not add CLI subcommands or replace native slash commands. Ask for a skill by its full name in chat.
+Release `v1.0.0` includes discovery, task planning, review, integration, and the three named skills below. After upgrading from an earlier release, run `hypercoop init` again for your client to install them. They are instructions your coding agent loads. They do not add CLI subcommands or replace native slash commands. Ask for a skill by its full name in chat.
 
 ## Grill Me
 
-In v0.6.1, ask the discovery skill to use grill mode. The source build also gives this interview a dedicated name. Both follow the same default limit of 12 questions. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
+You can also ask the discovery skill to use grill mode. Both follow the same default limit of 12 questions. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
 
 > Use hypercoop-grill-me to challenge the design of our API rate limit. Ask me one question at a time and recommend an answer.
 
