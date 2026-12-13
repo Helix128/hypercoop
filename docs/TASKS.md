@@ -84,8 +84,8 @@
 - [x] T073: Ship three namespaced workflow skills and verify generated profiles | depends: - | accepts: AC-043 | files: src/blueprints.rs, blueprints/skills/hypercoop-grill-me.md, blueprints/skills/hypercoop-teamwork.md, blueprints/skills/hypercoop-swarm.md, tests/cli.rs, src/init.rs, src/emitters/mod.rs
 - [x] T074: Align HyperAI documentation and compare alternatives | depends: - | accepts: AC-044 | files: README.md, docs/README.md, docs/setup.md, docs/workflows.md, docs/sessions.md, docs/alternatives.md
 
-- [ ] T075: Make failed updates preserve the installed executable and verify the native Windows and Linux paths | depends: - | accepts: AC-045 | files: src/update.rs
-- [ ] T076: Pin the integration check and merge to the same worktree revision | depends: - | accepts: AC-046 | files: src/worktree.rs, tests/worktree_gate.rs
+- [x] T075: Make failed updates preserve the installed executable and verify the native Windows and Linux paths | depends: - | accepts: AC-045 | files: src/update.rs
+- [x] T076: Pin the integration check and merge to the same worktree revision | depends: - | accepts: AC-046 | files: src/worktree.rs, tests/worktree_gate.rs
 
 ## Deployment notes
 
