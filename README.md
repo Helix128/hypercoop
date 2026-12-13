@@ -10,7 +10,7 @@ Part of [HyperAI](#hyperai). Use Hypercoop on its own or pair it with [Hypercomp
 
 <h2 id="install-and-launch"><img alt="Install and launch" src="docs/assets/headings/h2-install-and-launch.svg" height="44"></h2>
 
-On Linux (amd64 or arm64), install the latest [release](https://github.com/Helix128/hypercoop/releases). The installer verifies the archive checksum, writes to `~/.local/bin`, and configures your clients for all projects. For a single repository, follow the [project setup guide](docs/setup.md#one-project) instead.
+On Linux (amd64 or arm64, glibc 2.35 or newer such as Debian 12 or Ubuntu 22.04), install the latest [release](https://github.com/Helix128/hypercoop/releases). The installer verifies the archive checksum, writes to `~/.local/bin`, and configures your clients for all projects. For a single repository, follow the [project setup guide](docs/setup.md#one-project) instead.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/install.sh | sh

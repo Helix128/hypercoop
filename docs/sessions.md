@@ -276,7 +276,17 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-Install the unit as `hypercoop.service`, then `sudo systemctl daemon-reload` and `sudo systemctl enable --now hypercoop`. Check `systemctl status hypercoop` and `curl --fail http://127.0.0.1:8787/api/health` on the host. Restart with `sudo systemctl restart hypercoop`; retain the state directory and token across restarts. Protect and back up the SQLite database and token according to the operator's environment.
+Install the unit as `hypercoop.service`, then `sudo systemctl daemon-reload` and `sudo systemctl enable --now hypercoop`. Check `systemctl status hypercoop` and `curl --fail http://127.0.0.1:8787/api/health` on the host. Restart with `sudo systemctl restart hypercoop`; retain the state directory and token across restarts. Protect and back up the SQLite database and token according to the operator's environment. Take backups with the SQLite online backup API (for example `sqlite3 sessions.sqlite ".backup backup.sqlite"`) or copy the database while the service is stopped, and keep them in a private location because they hold membership and task metadata.
+
+### Restore
+
+A restore returns the session to the moment of the backup. Membership credentials are stored in the database, so a member revoked or an invitation rotated after the backup works again once the backup is restored, and later reservations and completions disappear. This is a known limit. Close it before reopening access:
+
+1. Stop the service and keep the public hostname disabled. Restore into a clean state directory with mode 0600 on the database, and check `sqlite3 sessions.sqlite "PRAGMA integrity_check"` returns `ok`.
+2. Start the service on loopback with the same admin token file.
+3. Reapply every revocation made after the backup and rotate the invitation. Check the member list against your records.
+4. Reconcile coordination state with Git: compare reservations and completed tasks with the task branches and `main`, and release or re-record tasks as needed.
+5. Verify an authenticated read of a known session from a member clone (for example `hypercoop session plan check`, which requires an active member credential) before re-enabling the public hostname.
 
 ## Deployment checklist
 
@@ -284,7 +294,8 @@ Checks to perform on your own deployment:
 
 - Confirm the binary and service start on the host, and the public HTTPS hostname reaches the intended loopback origin. Check health locally and from outside.
 - From two clones, create and join a session, compare ready tasks, race to claim one task, verify one winner and the reported owner, then release it.
-- Restart the service while a reservation exists and confirm the reservation persists. Stop the service while a participant has committed local work; verify a claim fails closed and the branch and commit remain intact. Restart and inspect state.
+- Restart the service while a reservation exists and confirm the reservation persists with an authenticated read from a member clone, not only the anonymous health check. Stop the service while a participant has committed local work; verify a claim fails closed and the branch and commit remain intact. Restart and inspect state.
 - Review, test and integrate the participant's commit, record completion with `--qa-passed`, and verify the dependent task becomes ready on both clients.
+- Rehearse the restore procedure above on a copy of a backup, including a member revoked after the backup.
 - Rotate the invitation, verify the old invitation fails, revoke a participant by member ID, and confirm their credential no longer works and their reservation is freed.
 - Sign in to the dashboard through the public HTTPS hostname. Claim a task from another clone and confirm the dashboard updates within a few seconds without reloading, which shows the event stream passes through the tunnel unbuffered. Revoke a member with the dashboard open and confirm their page returns to sign-in.
