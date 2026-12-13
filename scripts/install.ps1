@@ -72,16 +72,23 @@ finally {
 }
 
 Write-Output "Installed hypercoop in $installDir"
-if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('HYPERCOOP_SKIP_SETUP'))) {
+$hint = 'hypercoop setup --global --target all && hypercoop init --global --target all'
+if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('HYPERCOOP_SKIP_SETUP'))) {
+    $status = 'Agent setup was skipped.'
+} else {
     # Register the MCP server and install rules/skills/agents for every project.
     & $target setup --global --target all
     if ($LASTEXITCODE -eq 0) { & $target init --global --target all }
-    if ($LASTEXITCODE -ne 0) {
-        [Console]::Error.WriteLine('Global setup failed; run: hypercoop setup --global --target all && hypercoop init --global --target all')
+    if ($LASTEXITCODE -eq 0) {
+        $status = 'hypercoop is set up globally. Start your agent in any project.'
+    } else {
+        [Console]::Error.WriteLine("Global setup did not finish. Review the messages above, then run: $hint")
+        [Console]::Error.WriteLine('Add --force to init to replace files that differ from this release.')
+        $status = 'Global setup is incomplete.'
     }
 }
 if (($env:PATH -split ';') -contains $installDir) {
-    Write-Output 'Ready: hypercoop is set up globally. Start your agent in any project.'
+    Write-Output "Ready: $status"
 } else {
-    Write-Output "Add $installDir to PATH; hypercoop is already set up globally."
+    Write-Output "Add $installDir to PATH. $status"
 }
