@@ -86,6 +86,7 @@
 
 - [x] T075: Make failed updates preserve the installed executable and verify the native Windows and Linux paths | depends: - | accepts: AC-045 | files: src/update.rs
 - [x] T076: Pin the integration check and merge to the same worktree revision | depends: - | accepts: AC-046 | files: src/worktree.rs, tests/worktree_gate.rs
+- [ ] T077: Set the Linux glibc baseline and document point-in-time restores | depends: - | accepts: AC-047, AC-048 | files: .github/workflows/release.yml, README.md, docs/setup.md, docs/sessions.md
 
 ## Deployment notes
 
