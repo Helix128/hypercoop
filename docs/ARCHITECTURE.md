@@ -132,3 +132,8 @@ The temporary listener waits for readiness or a deadline. Drop it on validated s
 ## HyperAI workflows
 
 Embed namespaced Markdown skills through the existing blueprint catalog and client emitters. Keep discovery scoped to specs and orchestration in the main context. The host owns agents and permissions. Existing dispatch, claims, QA and integration remain authoritative. Public guides separate tagged binaries from source features.
+
+## Production readiness
+
+- The Windows updater executes the embedded PowerShell script as one script block and reports terminating failures to Rust. A failed install restores the running executable after the child has exited. Both updater processes skip agent setup. On Linux the updater targets the current executable's directory by default and accepts the existing installation-directory override.
+- Local integration snapshots both commit IDs under the integration lock. Use the task commit ID for the predicted merge and the final merge. Recheck the task ref before updating the checkout and avoid deleting newer task work during cleanup.
