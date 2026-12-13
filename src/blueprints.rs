@@ -16,6 +16,18 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         include_str!("../blueprints/skills/discovery.md"),
     ),
     (
+        "skills/hypercoop-grill-me.md",
+        include_str!("../blueprints/skills/hypercoop-grill-me.md"),
+    ),
+    (
+        "skills/hypercoop-teamwork.md",
+        include_str!("../blueprints/skills/hypercoop-teamwork.md"),
+    ),
+    (
+        "skills/hypercoop-swarm.md",
+        include_str!("../blueprints/skills/hypercoop-swarm.md"),
+    ),
+    (
         "agents/architect.md",
         include_str!("../blueprints/agents/architect.md"),
     ),
@@ -89,6 +101,7 @@ pub enum Context {
 #[serde(rename_all = "snake_case")]
 pub enum WriteScope {
     Specs,
+    Workflow,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,10 +166,14 @@ pub fn parse<'a>(file: &'a str, source: &'a str) -> Result<Blueprint<'a>, Diagno
             writes,
             ..
         } => {
-            if description.trim().is_empty() || writes != &[WriteScope::Specs] {
+            let scope = match id.as_str() {
+                "hypercoop-teamwork" | "hypercoop-swarm" => WriteScope::Workflow,
+                _ => WriteScope::Specs,
+            };
+            if description.trim().is_empty() || writes != &[scope] {
                 return Err(error(
                     2,
-                    "the skill requires a description and writes: [specs]",
+                    "the skill requires a description and its declared write scope",
                 ));
             }
             ("skills", schema_version, id)
@@ -238,6 +255,18 @@ mod tests {
             };
             assert!(ids.insert(id));
         }
+    }
+
+    #[test]
+    fn interview_skills_cannot_request_workflow_writes() {
+        let source = include_str!("../blueprints/skills/hypercoop-grill-me.md");
+        assert!(
+            parse(
+                "skills/hypercoop-grill-me.md",
+                &source.replace("[specs]", "[workflow]")
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -586,6 +586,17 @@ mod tests {
         ] {
             assert!(home.join(path).is_file(), "{path}");
         }
+        for name in [
+            "hypercoop-grill-me",
+            "hypercoop-teamwork",
+            "hypercoop-swarm",
+        ] {
+            for dir in [".agents", ".claude"] {
+                let path = home.join(format!("{dir}/skills/{name}/SKILL.md"));
+                let skill = std::fs::read_to_string(path).unwrap();
+                assert!(skill.contains(&format!("\nname: {name}\n")));
+            }
+        }
         assert!(!home.join("docs").exists());
         assert!(!home.join(".hypercoop").exists());
         assert!(!home.join("CLAUDE.md").exists());
