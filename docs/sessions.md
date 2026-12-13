@@ -1,11 +1,12 @@
 # Shared sessions
 
-`hypercoop serve` runs a small HTTP server with two jobs:
+[Documentation](README.md) · [Setup](setup.md) · [Platform support](#platform-support)
 
-- **See your own work.** Run it on your machine and open the dashboard in a browser to follow the task graph, what is in progress, and what is ready next, without reading `docs/TASKS.md` or JSON output.
-- **Work with other people.** Host it where your team can reach it. Everyone links their clone to the same session, claims tasks through the server so two people never take the same one, and watches the same live dashboard.
+Use `hypercoop serve` to follow work or coordinate a team over HTTPS. The dashboard is read-only for ordinary members. Hosts have additional controls. Everyone can see the task graph, current claims, and work ready to start. For local CLI work you can skip the server.
 
-Shared sessions coordinate task state, not source files or remote execution. Each participant needs a separate clone of the same repository, matching validated contracts and an `origin` remote identifying that repository. A session is a long-lived workspace for one repository identity and one team. It is not a snapshot of one plan: it persists on the server until the server owner deletes it (see [Admin dashboard](#admin-dashboard)), and the plan inside it changes through revisions (see [Revise the plan](#revise-the-plan)). Create a new session only for a different repository or a different team. A change of plan, a new feature, or a pivot is not a reason for a new session; revise the plan instead. Existing local mode continues when no session is linked.
+Each participant needs a separate clone, matching validated contracts, and an `origin` remote that identifies the same repository. The server manages task reservations and progress. Each clone runs its own agents and Git operations.
+
+**Keep one session per repository and team.** [Revise the plan](#revise-the-plan) when the scope changes. Create a new session only for a different repository or team. A session persists until the server operator removes it through the [admin dashboard](#admin-dashboard).
 
 ## Ask your agent
 

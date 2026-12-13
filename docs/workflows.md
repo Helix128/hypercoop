@@ -1,0 +1,82 @@
+# Hypercoop workflows
+
+[Documentation](README.md) · [Setup](setup.md) · [Shared sessions](sessions.md)
+
+Release `v0.6.1` includes discovery, task planning, review, and integration. The three named skills below require a [source build](setup.md#from-source) and a fresh `hypercoop init` for your client. They are instructions your coding agent loads. They do not add CLI subcommands or replace native slash commands. Ask for a skill by its full name in chat.
+
+## Grill Me
+
+In v0.6.1, ask the discovery skill to use grill mode. The source build also gives this interview a dedicated name. Both follow the same default limit of 12 questions. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
+
+> Use hypercoop-grill-me to challenge the design of our API rate limit. Ask me one question at a time and recommend an answer.
+
+Start here when a design choice can change the implementation. For example, should two API keys on one account share a quota? The answer determines the storage key and which tests belong in the plan. Resolve that decision before moving to the next one.
+
+## Teamwork
+
+> Use hypercoop-teamwork to implement account-level rate limits, test HTTP 429 responses, and update the guide. Have a separate reviewer check the result.
+
+Choose this for an end-to-end feature. The coordinator checks the requirements, plans dependencies, and hands each completed task to an independent reviewer. Your client controls access to tools and workers. Hypercoop never starts another AI client.
+
+## Swarm
+
+> Use hypercoop-swarm on the validated plan. Run independent work in parallel within the available budget. Report what must wait.
+
+Choose this when the tasks are already defined. The coordinator checks `hypercoop dispatch` and `hypercoop ready` before assigning work. Overlapping files or a dependency chain can reduce the plan to one worker and a reviewer. If independent review is unavailable, keep the task open for review.
+
+## Rate limit example
+
+The discovery skill writes numbered, testable criteria to `docs/PRD.md` and the interface choices to `docs/ARCHITECTURE.md`. The following excerpt from `docs/TASKS.md` assumes those three criteria already exist.
+
+```text
+- [ ] T001: Add token-bucket limiter | depends: - | accepts: AC-001 | files: src/limiter.rs
+- [ ] T002: Wire limiter into middleware | depends: T001 | accepts: AC-002 | files: src/middleware.rs
+- [ ] T003: Document limits in the API guide | depends: - | accepts: AC-003 | files: docs/api.md
+- [ ] T004: Survey existing limiter crates | depends: - | accepts: AC-001 | class: research
+```
+
+Run `hypercoop validate` to check the task graph and acceptance references. In strict mode only a human can approve the contracts. In auto mode valid contracts can proceed. A typical `hypercoop dispatch` result looks like this.
+
+```text
+priority: balanced | tasks: 4/4 | critical_path: 2 | waves: 2
+impl: strategy=parallel_waves, order=producer_to_consumer, cap=4, tasks=3, max_width=2, gain=1
+impl_reason: disjoint explicit-files impl waves (width=2, gain=1); producer-to-consumer cap=4
+impl_tiers: worker=standard, qa=standard, escalation=strong, worker_effort=medium, qa_effort=medium
+research: cap=12, tasks=1, model_tier=cheapest_viable, effort=low, context=fresh_clean, no_heavy_fork=true
+research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=low, retry=delta, escalate=standard
+```
+
+T001 and T003 can use separate worktrees. T002 waits for T001. T004 is read-only research, with findings in `.hypercoop/artifacts/T004.md`. The client may impose tighter limits than the plan recommends.
+
+## Challenge a change
+
+Add `| boost: 2` to an implementation task for up to two independent challenge rounds. The allowed range is 1 to 3. A challenger supplies an executable reproduction or test. Stop when a round finds no new failing evidence. Inspect `boost_tasks` in `hypercoop dispatch --json`.
+
+## Inspect the graph
+
+Add `| milestone: API` to group related tasks. Run `hypercoop graph --edges depends,files,ac,state` for Mermaid output with dependencies, shared files, shared criteria, and status labels. The default shows dependencies only. In the [dashboard](sessions.md#dashboard), toggle edges and select a task for details. A value of `n/d` means the session lacks that data.
+
+## Review and integration
+
+```mermaid
+flowchart LR
+    Spec["PRD + TASKS\n(validated)"] --> Disp["dispatch"]
+    Disp --> Work["workers\n(one worktree each)"]
+    Work --> QA["QA packet:\ncriteria + diff only"]
+    QA -- "fail, up to max_qa_retries" --> Work
+    QA -- "pass" --> Gate{"git merge-tree\n+ optional test cmd"}
+    Gate -- "clean" --> Main["merge to main,\ncheck off task"]
+    Gate -- "conflict or red" --> Work
+```
+
+Use `hypercoop qa-packet T001` for the reviewer. Check the acceptance criteria and test hints. Provide the actual diff or research artifact alongside the packet. A diff summary alone is insufficient. Include the exact test command and its output. Explain skipped, ignored, or mocked checks in the PRD before accepting them. Give the reviewer a clean context without the worker’s conversation. Record the verdict with `hypercoop record-qa`. Failed reviews return to the worker until the configured retry limit triggers escalation.
+
+After a pass, use `hypercoop complete T001 --test-cmd 'cargo test'` for a Rust project. Substitute the project’s own test command. For worktree changes, Hypercoop checks the proposed merge with `git merge-tree` and runs the supplied command in a temporary worktree before updating `main`. Omitting the command skips that test step.
+
+At each wave boundary, write completed work, decisions, risks, and next steps to `.hypercoop/handoff/wave-N.md`. Start the next wave from that file.
+
+## Decisions and usage
+
+Use `hypercoop ab-eval --save` to record a comparison of two positions judged in both presentation orders. A verdict that flips becomes a tie. Record measured costs and tokens with `hypercoop record-usage` and inspect the totals with `hypercoop usage` or `hypercoop status`.
+
+See the [architecture](../ARCHITECTURE.md) for the CLI and MCP interfaces.
