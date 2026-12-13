@@ -1,0 +1,19 @@
+---
+schema_version: 1
+kind: skill
+id: hypercoop-swarm
+description: Execute an existing Hypercoop task graph in bounded waves with independent verification. Use when I request Hypercoop Swarm or parallel execution of a validated plan.
+context: main
+writes: [workflow]
+---
+# Swarm
+
+Example request — “Use hypercoop-swarm on the current tasks with at most two workers.”
+
+Stay in the main conversation and follow the installed workflow rules. Use Hypercoop MCP tools or the CLI equivalents below. Delegate only through the host client within its permissions. Never launch AI clients or let workers recursively expand the team.
+
+1. Run `hypercoop validate` before dispatch. If contracts are missing or invalid, report the gap and suggest Teamwork. If strict approval is missing or stale, wait for a human. Never approve or bypass a gate.
+2. Read `hypercoop dispatch --json` and `hypercoop ready --json` each wave. Respect the smallest applicable dispatch, user and client limits. Count active and pending agents across branches, including reviewers. Reserve capacity before spawning. Use one worker at a time for coupled tasks, unclear file boundaries, sequential dispatch or limited capacity.
+3. Claim each ready task with `hypercoop claim TASK_ID` before assigning it. Skip failed claims and refresh. Give each implementation worker its own claimed worktree, allowed files, criteria and tests. Parallelize only disjoint ready scopes. Give research workers clean contexts and only their assigned `.hypercoop/artifacts/TASK_ID.md` for output. If delegation is unavailable, work sequentially within the same claim rules.
+4. Follow the plan’s boost rounds and research review policy. Send the criteria from `hypercoop qa-packet TASK_ID`, the actual diff or research artifact, and test commands with literal results to a fresh independent reviewer. Exclude worker conversations. If independent review is unavailable, leave the task pending for human review. Never self-certify. Use `hypercoop record-qa` for the verdict and `hypercoop record-usage` for known usage. Return failures to the same worker with precise findings until escalation.
+5. After a pass, integrate one task at a time with `hypercoop complete TASK_ID`, supplying the project's integrated test command via `--test-cmd` for implementation. Preserve failed worktrees. Report conflicts or escalation and continue independent tasks. Write the wave handoff to `.hypercoop/handoff/wave-N.md` with completed work, decisions, risks and next steps. Stop when nothing can advance. Report integrated, pending and blocked task IDs with the next action and test results.

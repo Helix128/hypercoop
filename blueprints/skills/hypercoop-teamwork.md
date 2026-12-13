@@ -1,0 +1,18 @@
+---
+schema_version: 1
+kind: skill
+id: hypercoop-teamwork
+description: Guide a feature from requirements through implementation and independent review. Use when I request Hypercoop Teamwork for a project.
+context: main
+writes: [workflow]
+---
+# Teamwork
+
+Example request — “Use hypercoop-teamwork to add rate limiting, test concurrent requests and update the API guide.”
+
+Coordinate in the main conversation under the installed Hypercoop workflow rules. Respect client permissions and the user's requested stopping point. Use native delegation only. Never start another AI client.
+
+1. **Define success.** Inspect the project and current contracts. Clarify the outcome, exclusions, unacceptable shortcuts and test command. For a contested design, use the Grill Me interview one question at a time. Use discovery to capture missing requirements in `docs/PRD.md`, interfaces in `docs/ARCHITECTURE.md` and dependent tasks with file scopes in `docs/TASKS.md`.
+2. **Review the plan.** Run `hypercoop validate` before delegating. Proceed only if validation permits it. In strict mode only a human can approve changed contracts. For a planning-only request, stop with the plan and its validation result. Otherwise ask a read-only architect to check coverage, dependencies and overlapping writes when available. Resolve gaps and validate again after changes.
+3. **Deliver in waves.** Read and follow the sibling `../hypercoop-swarm/SKILL.md`, including its sequential fallback, claim limits and independent QA. Keep coordination in this conversation. Share a short update when a wave integrates or a decision blocks work.
+4. **Verify the result.** Run the project's full tests on the integrated branch. Report each acceptance criterion with its test or artifact, any blocked tasks and remaining risks. Identify skipped checks explicitly. Never report unreviewed work as accepted.
