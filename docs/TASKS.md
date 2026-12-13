@@ -81,7 +81,7 @@
 - [x] T071: Dashboard UI: lanes, edge-type toggles, hover highlight, claim and QA overlay, and the full task card | depends: T070 | accepts: AC-042 | files: src/dashboard/app.js, src/dashboard/index.html, src/dashboard/app.css, tests/dashboard_graph.rs
 - [x] T072: Align README, ACCEPTANCE and ARCHITECTURE with AC-036 to AC-042 | depends: T071 | accepts: AC-036, AC-037, AC-038, AC-039, AC-040, AC-041, AC-042 | files: README.md, ACCEPTANCE.md, docs/ARCHITECTURE.md
 
-- [ ] T073: Ship three namespaced workflow skills and verify generated profiles | depends: - | accepts: AC-043 | files: src/blueprints.rs, blueprints/skills/hypercoop-grill-me.md, blueprints/skills/hypercoop-teamwork.md, blueprints/skills/hypercoop-swarm.md, tests/cli.rs, src/init.rs, src/emitters/mod.rs
+- [x] T073: Ship three namespaced workflow skills and verify generated profiles | depends: - | accepts: AC-043 | files: src/blueprints.rs, blueprints/skills/hypercoop-grill-me.md, blueprints/skills/hypercoop-teamwork.md, blueprints/skills/hypercoop-swarm.md, tests/cli.rs, src/init.rs, src/emitters/mod.rs
 - [ ] T074: Align HyperAI documentation and compare alternatives | depends: - | accepts: AC-044 | files: README.md, docs/README.md, docs/setup.md, docs/workflows.md, docs/sessions.md, docs/alternatives.md
 
 ## Deployment notes
