@@ -18,6 +18,7 @@ use crate::session_client::{self, ClientError, SharedSession};
 
 const RECORD_FILE: &str = "local-server.json";
 const RECORD_LIMIT: u64 = 4096;
+#[cfg(unix)]
 const HEALTH_WAIT: Duration = Duration::from_secs(5);
 /// A session's dashboard opens by itself at most once in this many seconds.
 pub const AUTO_OPEN_INTERVAL: u64 = 12 * 60 * 60;
@@ -465,15 +466,18 @@ mod tests {
     fn marker_opens_once_per_interval_and_can_be_released() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("marker");
-        let claim = claim_marker(&path, 1000, 100).expect("first claim");
+        // Read the stamp only after the claim is dropped: Windows locks are mandatory.
+        drop(claim_marker(&path, 1000, 100).expect("first claim"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "1000");
-        drop(claim);
         assert!(claim_marker(&path, 1050, 100).is_none(), "still fresh");
-        let claim = claim_marker(&path, 1100, 100).expect("stale after the interval");
+        drop(claim_marker(&path, 1100, 100).expect("stale after the interval"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "1100");
-        claim.release();
+        assert!(claim_marker(&path, 1150, 100).is_none(), "fresh again");
+        claim_marker(&path, 1200, 100)
+            .expect("stale again")
+            .release();
         assert!(
-            claim_marker(&path, 1101, 100).is_some(),
+            claim_marker(&path, 1201, 100).is_some(),
             "a released claim can be taken again"
         );
     }
