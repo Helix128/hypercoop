@@ -116,6 +116,8 @@ fn background_subagent_delegation_described_in_workflow_skills() {
                 "same child session",
                 "worktree path",
                 "cheapest viable",
+                "completion notice",
+                "QA findings",
             ],
         );
     }
