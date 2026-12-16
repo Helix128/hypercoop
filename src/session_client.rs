@@ -26,7 +26,7 @@ pub struct ClientError {
 }
 
 impl ClientError {
-    fn local(message: &str) -> Self {
+    pub(crate) fn local(message: &str) -> Self {
         Self {
             status: None,
             message: message.into(),
@@ -1080,6 +1080,42 @@ pub fn trust_server(raw: &str) -> Result<String, ClientError> {
         write_private_file(&directory, "trusted-servers", &text)?;
     }
     Ok(origin)
+}
+
+/// `<config>/hypercoop`, created private (0700) when missing and checked when present.
+pub(crate) fn private_config_dir() -> Result<PathBuf, ClientError> {
+    let directory = hypercoop_dir()?;
+    create_private_directory(&directory)?;
+    Ok(directory)
+}
+
+/// Writes `<config>/hypercoop/<name>` through a fresh 0600 temporary file renamed over the
+/// target, so a planted symlink is replaced, not followed.
+pub(crate) fn write_private_config_file(name: &str, text: &str) -> Result<PathBuf, ClientError> {
+    write_private_file(&private_config_dir()?, name, text)
+}
+
+/// Reads `<config>/hypercoop/<name>` when it is a private regular file of at most `limit` bytes;
+/// `Ok(None)` when it does not exist.
+pub(crate) fn read_private_config_file(
+    name: &str,
+    limit: u64,
+) -> Result<Option<String>, ClientError> {
+    read_private_file(&hypercoop_dir()?.join(name), limit)
+}
+
+/// Whether the server answers `GET /api/health` with 200 within two seconds.
+pub fn server_healthy(server: &str) -> bool {
+    let config = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build();
+    ureq::Agent::new_with_config(config)
+        .get(format!("{server}/api/health"))
+        .call()
+        .is_ok_and(|response| response.status().as_u16() == 200)
 }
 
 /// Writes the invitation to `<config>/hypercoop/last-invitation` through a fresh 0600 temporary

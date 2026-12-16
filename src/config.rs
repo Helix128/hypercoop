@@ -75,6 +75,31 @@ impl std::fmt::Display for DispatchPriority {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+/// `[dashboard]` settings for the shared-session dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardConfig {
+    /// Open the signed-in dashboard when `hypercoop mcp` starts in a linked project.
+    #[serde(default = "default_true")]
+    pub auto_open: bool,
+}
+
+impl Default for DashboardConfig {
+    fn default() -> Self {
+        Self { auto_open: true }
+    }
+}
+
+impl DashboardConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 const fn default_impl_max_parallel() -> usize {
     4
 }
@@ -161,6 +186,8 @@ pub struct Config {
     pub integration_test_cmd: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<String, RoleClients>,
+    #[serde(default, skip_serializing_if = "DashboardConfig::is_default")]
+    pub dashboard: DashboardConfig,
 }
 
 impl Default for Config {
@@ -177,6 +204,7 @@ impl Default for Config {
             client_concurrency_limit: None,
             integration_test_cmd: None,
             roles: BTreeMap::new(),
+            dashboard: DashboardConfig::default(),
         }
     }
 }
@@ -472,6 +500,7 @@ mod tests {
             client_concurrency_limit: Some(8),
             integration_test_cmd: Some("cargo test".to_owned()),
             roles: BTreeMap::new(),
+            dashboard: DashboardConfig { auto_open: false },
         };
         save(dir.path(), &custom).unwrap();
         assert_eq!(load(dir.path()).unwrap(), custom);
@@ -649,5 +678,36 @@ mod tests {
                 load_str(&format!("[roles.worker.opencode]\nmodel = \"{bad}\"\n")).unwrap_err();
             assert!(err.contains("roles.worker.opencode.model"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn dashboard_auto_open_defaults_on_and_is_never_serialized_by_default() {
+        assert!(Config::default().dashboard.auto_open);
+        assert!(load_str("").unwrap().dashboard.auto_open);
+        assert!(load_str("[dashboard]\n").unwrap().dashboard.auto_open);
+        assert!(
+            !load_str("[dashboard]\nauto_open = false\n")
+                .unwrap()
+                .dashboard
+                .auto_open
+        );
+        assert!(load_str("[dashboard]\nauto_open = 1\n").is_err());
+        assert!(load_str("[dashboard]\nopen = true\n").is_err());
+        // The default template and a saved default config stay free of the table.
+        assert!(!render_default(WorkflowMode::Auto).contains("dashboard"));
+        assert!(
+            !toml::to_string(&Config::default())
+                .unwrap()
+                .contains("dashboard")
+        );
+        let off = Config {
+            dashboard: DashboardConfig { auto_open: false },
+            ..Config::default()
+        };
+        assert!(
+            toml::to_string(&off)
+                .unwrap()
+                .contains("[dashboard]\nauto_open = false")
+        );
     }
 }

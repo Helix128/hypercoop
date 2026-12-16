@@ -808,3 +808,300 @@ fn plan_cli_child() {
     assert!(!ok);
     assert!(cli(&["session", "leave"]).0);
 }
+
+/// `hypercoop session open` (AC-058) against a real `hypercoop serve` process and a stub browser.
+#[cfg(target_os = "linux")]
+mod open_dashboard {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::{Child, Output, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct World {
+        _dir: tempfile::TempDir,
+        repo: PathBuf,
+        config: PathBuf,
+        origin: String,
+        port: u16,
+        db: PathBuf,
+        token: PathBuf,
+        admin: String,
+        browser: PathBuf,
+        log: PathBuf,
+        serve: Option<Child>,
+    }
+
+    /// Kills every process whose command line mentions `needle`, except this one.
+    fn kill_matching(needle: &str) {
+        for entry in fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            if pid != std::process::id() && String::from_utf8_lossy(&cmdline).contains(needle) {
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+            }
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.serve.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            kill_matching(self.db.to_str().unwrap());
+        }
+    }
+
+    fn private(path: &Path, content: &str, mode: u32) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let repo_path = dir.path().join("repo");
+        repo(&repo_path, "git@github.com:team/project.git");
+        let admin = "f".repeat(64);
+        let token = dir.path().join("admin-token");
+        private(&token, &admin, 0o600);
+        let browser = dir.path().join("browser.sh");
+        let log = dir.path().join("browser.log");
+        private(
+            &browser,
+            &format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()),
+            0o700,
+        );
+        World {
+            config: dir.path().join("config"),
+            origin: format!("http://127.0.0.1:{port}"),
+            port,
+            db: dir.path().join("sessions.sqlite"),
+            repo: repo_path,
+            token,
+            admin,
+            browser,
+            log,
+            serve: None,
+            _dir: dir,
+        }
+    }
+
+    fn healthy(origin: &str) -> bool {
+        hypercoop::session_client::server_healthy(origin)
+    }
+
+    impl World {
+        fn start_serve(&mut self) {
+            self.serve = Some(
+                Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+                    .env("XDG_CONFIG_HOME", &self.config)
+                    .args(["serve", "--listen", &format!("127.0.0.1:{}", self.port)])
+                    .arg("--db")
+                    .arg(&self.db)
+                    .arg("--admin-token-file")
+                    .arg(&self.token)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !healthy(&self.origin) {
+                assert!(Instant::now() < deadline, "serve did not start");
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        fn stop_serve(&mut self) {
+            let mut child = self.serve.take().unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(!healthy(&self.origin));
+        }
+
+        fn link(&self) {
+            let out = Command::new("setsid")
+                .arg(env!("CARGO_BIN_EXE_hypercoop"))
+                .current_dir(&self.repo)
+                .env("XDG_CONFIG_HOME", &self.config)
+                .args(["session", "create", "--server", &self.origin])
+                .args(["--name", "demo", "--owner", "Host", "--no-browser"])
+                .arg("--secret-file")
+                .arg(&self.token)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        fn open(&self, browser: &Path) -> Output {
+            Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+                .current_dir(&self.repo)
+                .env("XDG_CONFIG_HOME", &self.config)
+                .env("HYPERCOOP_BROWSER", browser)
+                .args(["session", "open"])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        }
+
+        fn launches(&self) -> Vec<String> {
+            fs::read_to_string(&self.log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn member_token(&self) -> String {
+            let storage = self.config.join("hypercoop/sessions");
+            let binding = fs::read_dir(storage).unwrap().next().unwrap().unwrap();
+            let value: serde_json::Value =
+                serde_json::from_slice(&fs::read(binding.path()).unwrap()).unwrap();
+            value["token"].as_str().unwrap().to_owned()
+        }
+    }
+
+    fn text(output: &[u8]) -> String {
+        String::from_utf8_lossy(output).into_owned()
+    }
+
+    #[test]
+    fn serve_records_loopback_start_and_open_prints_no_secret() {
+        let mut w = world();
+        w.start_serve();
+        let record_path = w.config.join("hypercoop/local-server.json");
+        let mode = fs::metadata(&record_path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let raw = fs::read_to_string(&record_path).unwrap();
+        let record: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            record,
+            serde_json::json!({
+                "listen": format!("127.0.0.1:{}", w.port),
+                "db": w.db,
+                "admin_token_file": w.token,
+            })
+        );
+        assert!(!raw.contains(&w.admin));
+
+        w.link();
+        let out = w.open(&w.browser);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            text(&out.stdout),
+            format!(
+                "session: demo\nserver: {}\ndashboard_opened: true\n",
+                w.origin
+            )
+        );
+        assert_eq!(text(&out.stderr), "");
+        let launches = w.launches();
+        assert_eq!(launches.len(), 1);
+        let ticket = launches[0]
+            .strip_prefix(&format!("{}/#ticket=", w.origin))
+            .expect("the browser got the origin and a ticket fragment");
+        let member = w.member_token();
+        for secret in [ticket, &member, &w.admin] {
+            assert!(!text(&out.stdout).contains(secret));
+            assert!(!text(&out.stderr).contains(secret));
+        }
+    }
+
+    #[test]
+    fn open_starts_a_dead_loopback_server_from_the_record() {
+        let mut w = world();
+        w.start_serve();
+        w.link();
+        w.stop_serve();
+        let out = w.open(&w.browser);
+        assert!(out.status.success(), "{out:?}");
+        assert!(text(&out.stdout).contains("dashboard_opened: true"));
+        assert!(healthy(&w.origin), "the server was restarted");
+        let log = fs::read_to_string(format!("{}.log", w.db.display())).unwrap();
+        assert!(!log.contains(&w.admin));
+        assert_eq!(w.launches().len(), 1);
+        // The restarted server keeps serving the same database: the session still signs in.
+        assert!(w.open(&w.browser).status.success());
+        assert_eq!(w.launches().len(), 2);
+    }
+
+    #[test]
+    fn open_without_a_usable_record_is_server_unreachable() {
+        let mut w = world();
+        w.start_serve();
+        w.link();
+        w.stop_serve();
+        let record = w.config.join("hypercoop/local-server.json");
+        let saved = fs::read_to_string(&record).unwrap();
+        // A record for a different port is not the server this origin points at.
+        let other = saved.replace(&format!(":{}\"", w.port), ":1\"");
+        assert_ne!(other, saved);
+        private(&record, &other, 0o600);
+        for case in ["mismatch", "missing", "world-readable"] {
+            match case {
+                "missing" => fs::remove_file(&record).unwrap(),
+                "world-readable" => private(&record, &saved, 0o644),
+                _ => {}
+            }
+            let out = w.open(&w.browser);
+            assert!(!out.status.success(), "{case}: {out:?}");
+            let stdout = text(&out.stdout);
+            assert!(
+                stdout.contains("reason: server_unreachable"),
+                "{case}: {stdout}"
+            );
+            assert!(
+                stdout.contains("dashboard_opened: false"),
+                "{case}: {stdout}"
+            );
+            assert!(!healthy(&w.origin), "{case}");
+            assert!(w.launches().is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn open_in_an_unlinked_project_points_to_session_connect() {
+        let w = world();
+        let out = w.open(&w.browser);
+        assert!(!out.status.success());
+        let stdout = text(&out.stdout);
+        assert!(stdout.contains("reason: not_linked"), "{stdout}");
+        assert!(!stdout.contains("session:"), "{stdout}");
+        assert!(text(&out.stderr).contains("session_connect"));
+        assert!(w.launches().is_empty());
+    }
+
+    #[test]
+    fn open_without_a_browser_says_so_and_points_to_the_terminal_command() {
+        let mut w = world();
+        w.start_serve();
+        w.link();
+        let out = w.open(Path::new("/nonexistent/browser"));
+        assert!(!out.status.success());
+        let stdout = text(&out.stdout);
+        assert!(stdout.contains("dashboard_opened: false"), "{stdout}");
+        assert!(!stdout.contains("reason:"), "{stdout}");
+        assert!(text(&out.stderr).contains("hypercoop session dashboard"));
+        assert!(!text(&out.stderr).contains("ticket"));
+    }
+
+    #[test]
+    fn usage_lists_session_open() {
+        let out = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(text(&out.stdout).contains("hypercoop session open"));
+    }
+}

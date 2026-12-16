@@ -96,6 +96,8 @@ impl Context {
 }
 
 pub fn run() -> io::Result<()> {
+    // Opens the dashboard in the background when the project is linked; never touches stdout.
+    hypercoop::local_server::spawn_auto_open(std::path::PathBuf::from("."));
     let (sender, input) = mpsc::channel();
     thread::spawn(move || {
         for line in io::stdin().lock().split(b'\n') {
@@ -963,6 +965,17 @@ fn list_tools() -> Value {
         }));
     }
     result["tools"].as_array_mut().unwrap().push(json!({
+        "name": "open_dashboard",
+        "description": "Open the shared-session dashboard, signed in, in the human's browser. Uses the session linked to the project; a loopback server that is down is restarted first. Returns the session name, the server origin and whether a browser opened, never a ticket or credential. If no browser opened, tell the human to run `hypercoop session dashboard` in a terminal.",
+        "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"root": root_property_schema()}},
+        "outputSchema": {"type": "object", "required": ["dashboard_opened"], "properties": {
+            "session": {"type": "string"}, "server": {"type": "string"},
+            "dashboard_opened": {"type": "boolean"},
+            "reason": {"enum": ["not_linked", "server_unreachable"]},
+            "hint": {"type": "string"}}},
+        "annotations": {"readOnlyHint": false}
+    }));
+    result["tools"].as_array_mut().unwrap().push(json!({
         "name": "session_connect",
         "description": "Preferred interactive way to create (Linux) or join a shared session. Pass action, project root and HTTPS server origin. The human verifies the destination and enters the session name, owner and secret in a temporary local browser form. Never ask for secrets in chat. Returns promptly. Keep this MCP process running and check action=status using the same root after the user submits. Avoid rapid polling. The form expires in three minutes.",
         "inputSchema": {"type":"object", "required":["action"], "additionalProperties":false,
@@ -994,6 +1007,14 @@ fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> Rp
     }
 
     match name {
+        "open_dashboard" => {
+            reject_unknown_keys(args, &["root"])?;
+            let root = checked_root(args)?;
+            Ok(match hypercoop::local_server::open_dashboard(root) {
+                Ok(opened) => tool_success(opened.to_json()),
+                Err(error) => tool_error(&error.to_string()),
+            })
+        }
         "session_connect" => {
             reject_unknown_keys(args, &["action", "root", "server"])?;
             let action = required_non_empty_str(args, "action", "action is required")?;
@@ -1825,7 +1846,7 @@ mod tests {
         }))
         .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
 
         let expected = [
             (VALIDATE_SPECS, true),
@@ -1839,6 +1860,7 @@ mod tests {
             (EVALUATE_AB, false),
             (GET_QA_PACKET, true),
             (RECORD_USAGE, false),
+            ("open_dashboard", false),
             ("session_connect", false),
             ("session_create", false),
             ("session_join", false),
