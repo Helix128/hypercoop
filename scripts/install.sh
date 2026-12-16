@@ -80,17 +80,33 @@ mv -f -- "$install_dir/hypercoop.tmp.$$" "$install_dir/hypercoop"
 
 printf 'Installed hypercoop in %s\n' "$install_dir"
 hint='hypercoop setup --global --target all && hypercoop init --global --target all'
+opencode_hint='hypercoop setup --global --target opencode && hypercoop init --global --target opencode'
+opencode_note=
 if [ -n "${HYPERCOOP_SKIP_SETUP:-}" ]; then
     status='Agent setup was skipped.'
 elif "$install_dir/hypercoop" setup --global --target all &&
     "$install_dir/hypercoop" init --global --target all; then
     # Registered the MCP server and installed rules/skills/agents for every project.
     status='hypercoop is set up globally. Start your agent in any project.'
+    # OpenCode is not part of `all`; set it up only when it is installed or configured.
+    if command -v opencode >/dev/null 2>&1 || [ -d "$HOME/.config/opencode" ]; then
+        if "$install_dir/hypercoop" setup --global --target opencode &&
+            "$install_dir/hypercoop" init --global --target opencode; then
+            opencode_note='OpenCode is set up globally.'
+        else
+            printf 'OpenCode setup did not finish. Review the messages above, then run: %s\n' "$opencode_hint" >&2
+            printf '%s\n' 'Add --force to init to replace files that differ from this release.' >&2
+            opencode_note='OpenCode setup is incomplete.'
+        fi
+    else
+        opencode_note='OpenCode setup skipped: OpenCode not detected.'
+    fi
 else
     printf 'Global setup did not finish. Review the messages above, then run: %s\n' "$hint" >&2
     printf '%s\n' 'Add --force to init to replace files that differ from this release.' >&2
     status='Global setup is incomplete.'
 fi
+[ -z "$opencode_note" ] || printf '%s\n' "$opencode_note"
 case ":${PATH:-}:" in
     *":$install_dir:"*) printf 'Ready: %s\n' "$status" ;;
     *) printf 'Add %s to PATH. %s\n' "$install_dir" "$status" ;;

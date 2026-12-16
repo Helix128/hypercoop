@@ -16,7 +16,7 @@ cargo build --locked
 ./scripts/verify.sh
 ```
 
-The automated tests run offline. They use temporary directories, `$HYPERCOOP_HOME`, and local `PATH` stubs. They must never run a real AI client (`claude`, `codex`, `agy`) headlessly, and neither may the verification scripts.
+The automated tests run offline. They use temporary directories, `$HYPERCOOP_HOME`, and local `PATH` stubs. They must never run a real AI client (`claude`, `codex`, `agy`, `opencode`) headlessly, and neither may the verification scripts.
 
 ---
 
@@ -34,5 +34,5 @@ The automated tests run offline. They use temporary directories, `$HYPERCOOP_HOM
 - [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, and `./scripts/verify.sh` pass.
 - [ ] User-facing identifiers (CLI, MCP, docs, blueprints) use `hypercoop`, `.hypercoop/`, and `hc/`.
 - [ ] New or changed `blueprints/` or emitters keep user content in `AGENTS.md` and `CLAUDE.md` intact and still coexist with `hypercompact` (`hypercomp`).
-- [ ] No AI client (`claude`, `codex`, `agy`) is run headlessly in tests or scripts.
+- [ ] No AI client (`claude`, `codex`, `agy`, `opencode`) is run headlessly in tests or scripts.
 - [ ] New dependencies and assets are compatible with [GPL-3.0](LICENSE).

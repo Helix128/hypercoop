@@ -73,6 +73,8 @@ finally {
 
 Write-Output "Installed hypercoop in $installDir"
 $hint = 'hypercoop setup --global --target all && hypercoop init --global --target all'
+$opencodeHint = 'hypercoop setup --global --target opencode && hypercoop init --global --target opencode'
+$opencodeNote = $null
 if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('HYPERCOOP_SKIP_SETUP'))) {
     $status = 'Agent setup was skipped.'
 } else {
@@ -81,12 +83,27 @@ if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('HYPERCOO
     if ($LASTEXITCODE -eq 0) { & $target init --global --target all }
     if ($LASTEXITCODE -eq 0) {
         $status = 'hypercoop is set up globally. Start your agent in any project.'
+        # OpenCode is not part of `all`; set it up only when it is installed or configured.
+        if ((Get-Command opencode -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $HOME '.config\opencode') -PathType Container)) {
+            & $target setup --global --target opencode
+            if ($LASTEXITCODE -eq 0) { & $target init --global --target opencode }
+            if ($LASTEXITCODE -eq 0) {
+                $opencodeNote = 'OpenCode is set up globally.'
+            } else {
+                [Console]::Error.WriteLine("OpenCode setup did not finish. Review the messages above, then run: $opencodeHint")
+                [Console]::Error.WriteLine('Add --force to init to replace files that differ from this release.')
+                $opencodeNote = 'OpenCode setup is incomplete.'
+            }
+        } else {
+            $opencodeNote = 'OpenCode setup skipped: OpenCode not detected.'
+        }
     } else {
         [Console]::Error.WriteLine("Global setup did not finish. Review the messages above, then run: $hint")
         [Console]::Error.WriteLine('Add --force to init to replace files that differ from this release.')
         $status = 'Global setup is incomplete.'
     }
 }
+if ($opencodeNote) { Write-Output $opencodeNote }
 if (($env:PATH -split ';') -contains $installDir) {
     Write-Output "Ready: $status"
 } else {

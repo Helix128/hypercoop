@@ -12,7 +12,7 @@ Framework-free HTML, CSS, and JavaScript with no build step, embedded in the Rus
 
 ## Users
 
-The primary user is the host or integrator of a team. They coordinate several teammates who each run an AI coding agent (Claude Code, Codex, Antigravity) or the Hypercoop CLI in their own clone. The dashboard serves them first; teammates use the same read-only view.
+The primary user is the host or integrator of a team. They coordinate several teammates who each run an AI coding agent (Claude Code, Codex, Antigravity, OpenCode) or the Hypercoop CLI in their own clone. The dashboard serves them first; teammates use the same read-only view.
 
 ## Product Purpose
 

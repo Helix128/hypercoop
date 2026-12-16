@@ -24,6 +24,10 @@ Choose this for an end-to-end feature. The coordinator checks the requirements, 
 
 Choose this when the tasks are already defined. The coordinator checks `hypercoop dispatch` and `hypercoop ready` before assigning work. Overlapping files or a dependency chain can reduce the plan to one worker and a reviewer. If independent review is unavailable, keep the task open for review.
 
+## Background subagents
+
+Some clients, such as OpenCode, run subagents in the background. The lead starts every worker of a wave in one batch, does not sleep or poll, and waits for the client's completion notice. To continue a failed task, it resumes the same child session with the QA findings. It gives each worker its claimed worktree path and prefers the cheapest viable model.
+
 ## Rate limit example
 
 The discovery skill writes numbered, testable criteria to `docs/PRD.md` and the interface choices to `docs/ARCHITECTURE.md`. The following excerpt from `docs/TASKS.md` assumes those three criteria already exist.

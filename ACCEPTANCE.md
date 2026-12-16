@@ -28,13 +28,18 @@ All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and l
   - `record-usage` / `usage` / `status` aggregate per-task and run-level tokens, USD, and quota without erasing prior non-null fields.
   - `record-qa --hc-ref` / `evidence_refs` validates and stores `HypercompactEvidenceRef` pointers (tested with local `hypercomp` stubs and when `hypercomp` is absent).
   - The managed blocks in `AGENTS.md` and `CLAUDE.md` leave user text exactly as it was across `init` and `init --force`.
+  - AC-050: `init --target opencode` renders the shared root files and `.opencode/agents/<role>.md` with role permissions, writes no `.codex/` or `.claude/` file, and is idempotent. `init --global --target opencode` writes no `AGENTS.md`. `all` does not include OpenCode.
+  - AC-051: `[roles.<id>.opencode]` accepts `provider/model` and renders `model#effort`. `dispatch --client opencode`, `dispatch_plan`, and `record-qa --hc-ref` accept `opencode`.
+  - AC-052: `setup --target opencode` edits a commented CRLF `opencode.jsonc` without losing comments, entries, or `hypercompact-skills`. `doctor --target opencode` reports MCP, profiles, and the Hypercompact plugin.
+  - AC-053: `tests/role_briefs.rs` pins the background-subagent delegation phrases in the swarm and teamwork skills and the workflow rule.
+  - AC-054: `tests/install_script.rs` covers OpenCode detected (success and failure) and not detected in `scripts/install.sh`. Version is 1.1.0 in `Cargo.toml`, `Cargo.lock`, and `VERSION`.
   - `setup` / `doctor` preserve `# BEGIN/END hypercompact-skills MCP` in `.codex/config.toml`, `hooks` + `hypercompact-skills` in `.claude/settings.json` + `.mcp.json`, and `~/.gemini/config/mcp_config.json` + plugin directories for `agy`.
 
 ---
 
 ## 2. Manual live-client checklist
 
-Real AI clients (`claude`, `codex`, `agy`) are never run headlessly by automated scripts or agents. When you are ready, run these interactive checks yourself in a test repository.
+Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly by automated scripts or agents. When you are ready, run these interactive checks yourself in a test repository.
 
 ### Codex CLI (`codex`)
 1. Install and configure Layer 0 and Hypercoop:
@@ -53,6 +58,14 @@ Real AI clients (`claude`, `codex`, `agy`) are never run headlessly by automated
    - Invoke `/discovery` and verify `PRD.md`, `ARCHITECTURE.md`, and `TASKS.md` (with mixed `class: research` and `class: impl` tasks).
    - Confirm `research` tasks dispatch to clean-context `haiku` / Explore workers writing `.hypercoop/artifacts/<TASK_ID>.md` and returning compact summaries, while `sonnet`/`opus` handles synthesis and isolated `qa-auditor` verification.
    - Confirm `PostToolUse` folding emits recoverable refs and `record_qa` attaches `evidence_refs` + `usage`.
+
+### OpenCode (`opencode`)
+1. Install and configure Layer 0 and Hypercoop:
+   - Install the Hypercompact OpenCode plugin and run `hypercoop init --target opencode && hypercoop setup --target opencode`.
+   - Confirm `opencode.jsonc` contains `hypercoop` next to the existing entries and `hypercoop doctor --target opencode` passes.
+2. Interactive workflow in a user-started `opencode` session:
+   - Invoke the discovery skill and confirm `.opencode/agents/` holds one profile per role.
+   - Run a wave: confirm workers start in the background in one batch, workers cannot start subagents, and `qa-auditor` completes via `get_qa_packet` -> `record_qa` -> `complete_task`.
 
 ### Antigravity CLI (`agy`)
 1. Install and configure Layer 0 and Hypercoop:
