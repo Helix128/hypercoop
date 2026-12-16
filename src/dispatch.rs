@@ -20,6 +20,7 @@ pub const ARTIFACTS_DIR: &str = ".hypercoop/artifacts";
 pub enum ClientKind {
     Codex,
     Claude,
+    Opencode,
     Agy,
 }
 
@@ -28,6 +29,7 @@ impl ClientKind {
         match value {
             "codex" => Some(Self::Codex),
             "claude" => Some(Self::Claude),
+            "opencode" => Some(Self::Opencode),
             "agy" => Some(Self::Agy),
             _ => None,
         }
@@ -37,6 +39,7 @@ impl ClientKind {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Opencode => "opencode",
             Self::Agy => "agy",
         }
     }
@@ -471,10 +474,14 @@ pub fn analyze_dag(
             .roles
             .iter()
             .map(|(id, clients)| {
-                let per_client = [("claude", &clients.claude), ("codex", &clients.codex)]
-                    .into_iter()
-                    .filter_map(|(name, setting)| Some((name.to_owned(), setting.clone()?)))
-                    .collect();
+                let per_client = [
+                    ("claude", &clients.claude),
+                    ("codex", &clients.codex),
+                    ("opencode", &clients.opencode),
+                ]
+                .into_iter()
+                .filter_map(|(name, setting)| Some((name.to_owned(), setting.clone()?)))
+                .collect();
                 (id.clone(), per_client)
             })
             .collect(),

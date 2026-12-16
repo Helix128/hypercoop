@@ -203,3 +203,26 @@ fn dispatch_shows_configured_selection_only_when_configured() {
     assert!(sel["worker"]["codex"].get("effort").is_none());
     assert!(json["impl_plan"]["worker_model_tier"].is_string());
 }
+
+#[test]
+fn dispatch_lists_configured_opencode_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    contracts(root);
+    with_roles(
+        root,
+        "\n[roles.worker.opencode]\nmodel = \"anthropic/claude-sonnet-5-5\"\neffort = \"high\"\n",
+    );
+    let plan = dispatch_plan(
+        root,
+        &DispatchOptions {
+            client: Some(hypercoop::dispatch::ClientKind::Opencode),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let json = serde_json::to_value(&plan).unwrap();
+    let sel = &json["configured_role_selection"]["worker"]["opencode"];
+    assert_eq!(sel["model"], "anthropic/claude-sonnet-5-5");
+    assert_eq!(sel["effort"], "high");
+}
