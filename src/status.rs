@@ -18,6 +18,7 @@ struct StatusReport {
     codex: &'static str,
     claude: &'static str,
     agy: &'static str,
+    opencode: &'static str,
     mode: WorkflowMode,
     contracts: String,
     completed: usize,
@@ -34,7 +35,13 @@ pub fn run(json: bool) -> Result<(), String> {
     let codex = target_status(Target::Codex)?;
     let claude = target_status(Target::Claude)?;
     let agy = target_status(Target::Agy)?;
-    let targets = [("codex", codex), ("claude", claude), ("agy", agy)];
+    let opencode = target_status(Target::Opencode)?;
+    let targets = [
+        ("codex", codex),
+        ("claude", claude),
+        ("agy", agy),
+        ("opencode", opencode),
+    ];
     let root = Path::new(".");
     let cfg = config::load(root)?;
     let inspection = approval::inspect(root);
@@ -51,6 +58,7 @@ pub fn run(json: bool) -> Result<(), String> {
             codex,
             claude,
             agy,
+            opencode,
             mode: cfg.mode,
             contracts,
             completed,

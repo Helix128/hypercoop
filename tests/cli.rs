@@ -412,12 +412,49 @@ fn status_of_an_empty_directory_is_absent() {
             "codex: absent",
             "claude: absent",
             "agy: absent",
+            "opencode: absent",
             "mode: auto",
             "contracts: absent",
             "tasks: 0 / 0",
             "next: no valid tasks yet"
         ]
     );
+}
+
+#[test]
+fn opencode_target_emits_agent_profiles_without_other_clients_and_is_idempotent() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = [
+        "AGENTS.md",
+        ".agents/rules/workflow.md",
+        ".agents/skills/discovery/SKILL.md",
+        ".opencode/agents/architect.md",
+        ".opencode/agents/worker.md",
+        ".opencode/agents/qa-auditor.md",
+        ".opencode/agents/researcher.md",
+        ".opencode/agents/product-analyst.md",
+    ];
+    summary(run(root.path(), "opencode", &[]), 15, 0, 0, 0);
+    for path in paths {
+        assert!(root.path().join(path).is_file(), "{path}");
+    }
+    assert!(!root.path().join(".codex").exists());
+    assert!(!root.path().join(".claude").exists());
+    assert!(!root.path().join("CLAUDE.md").exists());
+    let worker = read(root.path(), ".opencode/agents/worker.md");
+    assert!(worker.contains("mode: subagent"), "{worker}");
+    summary(run(root.path(), "opencode", &[]), 0, 11, 0, 4);
+    assert!(status(root.path()).contains("opencode: complete"));
+
+    let json = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+        .current_dir(root.path())
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(json.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["opencode"], "complete");
+    assert_eq!(report["codex"], "partial");
 }
 
 #[test]

@@ -45,6 +45,7 @@ pub(crate) fn run_with(
         Target::Codex => &[(target, "codex")],
         Target::Claude => &[(target, "claude")],
         Target::Agy => &[(target, "agy")],
+        Target::Opencode => &[(target, "opencode")],
     };
 
     let mut ready = true;
@@ -64,10 +65,16 @@ pub(crate) fn run_with(
     }
     for &(target, name) in targets {
         let state = status::target_status_in(root, target)?;
+        if matches!(target, Target::Opencode) {
+            ready &= state == "complete";
+            println!("{name}: {state} | MCP: not checked yet | subagent limits: not applicable");
+            continue;
+        }
         let (mcp, limits) = match target {
             Target::Codex => codex(root, home)?,
             Target::Claude => claude(root, home)?,
             Target::Agy => agy(home)?,
+            Target::Opencode => unreachable!(),
             Target::All => unreachable!(),
         };
         ready &= state == "complete" && mcp && limits.unwrap_or(true);

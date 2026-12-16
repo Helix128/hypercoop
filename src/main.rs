@@ -28,13 +28,13 @@ use hypercoop::{
 };
 
 const USAGE: &str = "\
-Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--force] [--with-git-hook]
-     hypercoop init --global [--target <codex|claude|all>] [--force]
+Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|strict>] [--force] [--with-git-hook]
+     hypercoop init --global [--target <codex|claude|opencode|all>] [--force]
      hypercoop validate [--strict]
      hypercoop status [--json]
      hypercoop approve [--by <name>]
      hypercoop mode [<auto|strict>]
-     hypercoop dispatch [--client <codex|claude|agy>] [--client-limit <N>] [--priority <balanced|time|quota>] [--impl-max <N>] [--research-max <N>] [--json]
+     hypercoop dispatch [--client <codex|claude|opencode|agy>] [--client-limit <N>] [--priority <balanced|time|quota>] [--impl-max <N>] [--research-max <N>] [--json]
      hypercoop graph [--format mermaid] [--edges depends,files,ac,state]
      hypercoop ab-eval [--save] [--json]
      hypercoop ab-eval show <DECISION_ID> [--json]
@@ -56,8 +56,8 @@ Usage: hypercoop init --target <codex|claude|agy|all> [--mode <auto|strict>] [--
      hypercoop session progress <TASK_ID> [--subtasks 1,2] [--percent N] [--note TEXT] [--json]
      hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref> --qa-passed
      hypercoop mcp
-     hypercoop setup [--target <codex|claude|agy|all>] [--local|--global] [--optimize] [--dry-run] [--force]
-     hypercoop doctor [--target <codex|claude|agy|all>]
+     hypercoop setup [--target <codex|claude|agy|opencode|all>] [--local|--global] [--optimize] [--dry-run] [--force]
+     hypercoop doctor [--target <codex|claude|agy|opencode|all>]
      hypercoop update [--version <TAG>]
 
 --qa-passed attests that QA passed for the integrated task commit.";
