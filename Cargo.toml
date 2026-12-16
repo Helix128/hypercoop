@@ -9,6 +9,7 @@ getrandom = "0.4.4"
 http-body-util = { version = "0.1.5", features = ["channel"] }
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "libsqlite3-sys"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3"

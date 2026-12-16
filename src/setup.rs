@@ -4,6 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use jsonc_parser::{
+    ParseOptions,
+    cst::{CstInputValue, CstObject, CstRootNode},
+};
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value as TomlValue};
 
@@ -15,6 +19,7 @@ pub const CLAUDE_USER_MCP: &str = ".claude.json";
 pub const CLAUDE_SETTINGS: &str = ".claude/settings.json";
 pub const AGY_MCP: &str = ".gemini/config/mcp_config.json";
 pub const AGY_SETTINGS: &str = ".gemini/settings.json";
+pub const OPENCODE_SCHEMA: &str = "https://opencode.ai/config.json";
 pub const CLAUDE_DEPTH: &str = "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH";
 pub const CLAUDE_ENABLED: &str = "enabledMcpjsonServers";
 const CODEX_HC_BEGIN: &str = "# BEGIN hypercompact-skills MCP";
@@ -124,6 +129,9 @@ pub(crate) fn run_in(
                     "AGY: use --global to register hypercoop in ~/.gemini/config/mcp_config.json.",
                 );
             }
+        }
+        if matches!(target, Target::Opencode) {
+            plans.push(plan_opencode(root, options.global, options.force)?);
         }
     }
 
@@ -373,6 +381,219 @@ fn plan_mcp(path: PathBuf, force: bool) -> Result<Plan, String> {
         ],
         force,
     )
+}
+
+pub fn opencode_config_path(dir: &Path) -> PathBuf {
+    let json = dir.join("opencode.json");
+    let jsonc = dir.join("opencode.jsonc");
+    if fs::symlink_metadata(&jsonc).is_err() && fs::symlink_metadata(&json).is_ok() {
+        json
+    } else {
+        jsonc
+    }
+}
+
+pub fn parse_jsonc(path: &Path, source: Option<&str>) -> Result<Value, String> {
+    let root = CstRootNode::parse(source.unwrap_or("{}"), &ParseOptions::default())
+        .map_err(|error| at(path, error))?;
+    match root.value() {
+        None => Ok(json!({})),
+        Some(node) if node.as_object().is_some() => {
+            Ok(node.to_serde_value().unwrap_or_else(|| json!({})))
+        }
+        Some(_) => Err(at(path, "the JSON configuration must be an object")),
+    }
+}
+
+fn command_basename(command: &str) -> &str {
+    command.rsplit(['/', '\\']).next().unwrap_or(command)
+}
+
+pub fn opencode_entry_registered(entry: &Value) -> bool {
+    let Some(command) = entry.get("command").and_then(Value::as_array) else {
+        return false;
+    };
+    matches!(
+        command
+            .first()
+            .and_then(Value::as_str)
+            .map(command_basename),
+        Some("hypercoop" | "hypercoop.exe")
+    ) && command[1..] == [json!("mcp")]
+        && entry.get("enabled").and_then(Value::as_bool) != Some(false)
+        && entry.get("type").is_none_or(|kind| kind == "local")
+}
+
+pub fn opencode_registered(config: &Value) -> bool {
+    let mcp = &config["mcp"];
+    opencode_entry_registered(&mcp["servers"]["hypercoop"])
+        || opencode_entry_registered(&mcp["hypercoop"])
+}
+
+fn opencode_entry() -> CstInputValue {
+    CstInputValue::Object(vec![
+        ("type".into(), "local".into()),
+        (
+            "command".into(),
+            CstInputValue::Array(vec!["hypercoop".into(), "mcp".into()]),
+        ),
+    ])
+}
+
+fn nested(path: &[&str], leaf: CstInputValue) -> CstInputValue {
+    path.iter().rev().fold(leaf, |value, key| {
+        CstInputValue::Object(vec![((*key).into(), value)])
+    })
+}
+
+fn plan_opencode(root: &Path, global: bool, force: bool) -> Result<Plan, String> {
+    let (path, home) = if global {
+        (
+            opencode_config_path(&root.join(".config/opencode")),
+            Some(root),
+        )
+    } else {
+        (opencode_config_path(root), None)
+    };
+    let before = read_for_plan(&path)?;
+    let text = before
+        .clone()
+        .unwrap_or_else(|| format!("{{\n  \"$schema\": \"{OPENCODE_SCHEMA}\"\n}}\n"));
+    let cst = CstRootNode::parse(&text, &ParseOptions::default()).map_err(|err| at(&path, err))?;
+    let object = match cst.value() {
+        None => cst.object_value_or_set(),
+        Some(node) => node
+            .as_object()
+            .ok_or_else(|| at(&path, "the JSON configuration must be an object"))?,
+    };
+    let mut changes = Changes::default();
+    edit_opencode_mcp(&object, force, &mut changes);
+    if let Some(home) = home {
+        let rule = home.join(".agents/rules/workflow.md");
+        edit_opencode_instructions(&object, &rule.display().to_string(), force, &mut changes);
+    }
+    let after = if changes.keys.is_empty() {
+        text
+    } else {
+        cst.to_string()
+    };
+    Ok(Plan {
+        path,
+        before,
+        after,
+        changes,
+    })
+}
+
+fn edit_opencode_mcp(object: &CstObject, force: bool, changes: &mut Changes) {
+    let Some(mcp_prop) = object.get("mcp") else {
+        object.append("mcp", nested(&["servers", "hypercoop"], opencode_entry()));
+        changes.keys.push("mcp.servers.hypercoop".into());
+        return;
+    };
+    let Some(mcp) = mcp_prop.object_value() else {
+        if force {
+            mcp_prop.set_value(nested(&["servers", "hypercoop"], opencode_entry()));
+            changes.keys.push("mcp.servers.hypercoop".into());
+        } else {
+            changes.notes.push("mcp".into());
+        }
+        return;
+    };
+    let value = mcp_prop
+        .value()
+        .and_then(|node| node.to_serde_value())
+        .unwrap_or_else(|| json!({}));
+    if opencode_registered(&json!({ "mcp": value })) {
+        return;
+    }
+    let legacy = value.as_object().is_some_and(|entries| {
+        entries.iter().any(|(key, entry)| {
+            key != "servers"
+                && key != "timeout"
+                && entry.is_object()
+                && (entry.get("type").is_some() || entry.get("command").is_some())
+        })
+    });
+    let (target, key) = if legacy {
+        (mcp, "mcp.hypercoop")
+    } else {
+        match mcp.get("servers") {
+            None => {
+                mcp.append("servers", nested(&["hypercoop"], opencode_entry()));
+                changes.keys.push("mcp.servers.hypercoop".into());
+                return;
+            }
+            Some(servers) => match servers.object_value() {
+                Some(target) => (target, "mcp.servers.hypercoop"),
+                None => {
+                    if force {
+                        servers.set_value(nested(&["hypercoop"], opencode_entry()));
+                        changes.keys.push("mcp.servers.hypercoop".into());
+                    } else {
+                        changes.notes.push("mcp.servers".into());
+                    }
+                    return;
+                }
+            },
+        }
+    };
+    match target.get("hypercoop") {
+        None => {
+            target.append("hypercoop", opencode_entry());
+            changes.keys.push(key.into());
+        }
+        Some(existing) if force => {
+            existing.set_value(opencode_entry());
+            changes.keys.push(key.into());
+        }
+        Some(existing) => {
+            let disabled = existing
+                .value()
+                .and_then(|node| node.to_serde_value())
+                .is_some_and(|entry| {
+                    entry.get("enabled").and_then(Value::as_bool) == Some(false)
+                        && opencode_entry_registered(&{
+                            let mut entry = entry.clone();
+                            entry["enabled"] = json!(true);
+                            entry
+                        })
+                });
+            changes.notes.push(if disabled {
+                format!("{key} (enabled: false)")
+            } else {
+                key.into()
+            });
+        }
+    }
+}
+
+fn edit_opencode_instructions(object: &CstObject, rule: &str, force: bool, changes: &mut Changes) {
+    let value = CstInputValue::Array(vec![rule.into()]);
+    match object.get("instructions") {
+        None => {
+            object.append("instructions", value);
+            changes.keys.push("instructions".into());
+        }
+        Some(prop) => match prop.array_value() {
+            Some(list) => {
+                let present = prop
+                    .value()
+                    .and_then(|node| node.to_serde_value())
+                    .and_then(|items| items.as_array().cloned())
+                    .is_some_and(|items| items.iter().any(|item| item == rule));
+                if !present {
+                    list.append(rule.into());
+                    changes.keys.push("instructions".into());
+                }
+            }
+            None if force => {
+                prop.set_value(value);
+                changes.keys.push("instructions".into());
+            }
+            None => changes.notes.push("instructions".into()),
+        },
+    }
 }
 
 fn plan_claude(path: PathBuf, global: bool, force: bool) -> Result<Plan, String> {
@@ -705,5 +926,244 @@ args = [\"skills\", \"mcp\"]
                 .unwrap();
         assert_eq!(mcp["mcpServers"]["hypercoop"]["command"], "hypercoop");
         assert!(!root.path().join(CLAUDE_MCP).exists());
+    }
+
+    const OPENCODE_FIXTURE: &str = concat!(
+        "{\r\n",
+        "  // header comment\r\n",
+        "  \"$schema\": \"https://opencode.ai/config.json\", /* inline */\r\n",
+        "  \"model\": \"anthropic/claude-opus-5-5\",\r\n",
+        "  \"mcp\": {\r\n",
+        "    \"servers\": {\r\n",
+        "      // skills index\r\n",
+        "      \"hypercompact-skills\": {\r\n",
+        "        \"type\": \"local\",\r\n",
+        "        \"command\": [\"/usr/bin/hypercomp\", \"skills\", \"mcp\",],\r\n",
+        "      },\r\n",
+        "    },\r\n",
+        "  },\r\n",
+        "  \"zeta\": 1, // last\r\n",
+        "}\r\n",
+    );
+
+    fn opencode_options(global: bool, dry_run: bool, force: bool) -> Options {
+        Options {
+            target: Some(Target::Opencode),
+            global,
+            dry_run,
+            force,
+            optimize: false,
+        }
+    }
+
+    fn project_with(source: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.jsonc");
+        fs::write(&path, source).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn opencode_inserts_entry_and_preserves_everything_else_with_crlf() {
+        let (dir, path) = project_with(OPENCODE_FIXTURE);
+        run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        assert!(!updated.replace("\r\n", "").contains('\n'), "{updated:?}");
+        let parsed = parse_jsonc(&path, Some(&updated)).unwrap();
+        assert_eq!(
+            parsed["mcp"]["servers"]["hypercoop"],
+            json!({"type": "local", "command": ["hypercoop", "mcp"]})
+        );
+        assert!(opencode_registered(&parsed));
+        let inserted = concat!(
+            "      \"hypercoop\": {\r\n",
+            "        \"type\": \"local\",\r\n",
+            "        \"command\": [\"hypercoop\", \"mcp\"],\r\n",
+            "      },\r\n",
+        );
+        let anchor = "      },\r\n    },\r\n  },\r\n";
+        let expected = OPENCODE_FIXTURE.replacen(
+            anchor,
+            &format!("      }},\r\n{inserted}    }},\r\n  }},\r\n"),
+            1,
+        );
+        assert_eq!(updated, expected);
+
+        let plan = plan_opencode(dir.path(), false, false).unwrap();
+        assert!(plan.changes.keys.is_empty() && plan.changes.notes.is_empty());
+        run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+    }
+
+    #[test]
+    fn opencode_creates_schema_file_and_prefers_existing_json() {
+        let dir = tempfile::tempdir().unwrap();
+        run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+        let path = dir.path().join("opencode.jsonc");
+        let parsed = parse_jsonc(&path, read(&path).unwrap().as_deref()).unwrap();
+        assert_eq!(parsed["$schema"], OPENCODE_SCHEMA);
+        assert!(opencode_registered(&parsed));
+        assert!(!dir.path().join("opencode.json").exists());
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("opencode.json"), "{\"model\": \"x\"}\n").unwrap();
+        run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+        assert!(!dir.path().join("opencode.jsonc").exists());
+        let json = fs::read_to_string(dir.path().join("opencode.json")).unwrap();
+        assert!(
+            json.contains("\"model\": \"x\"") && json.contains("hypercoop"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn opencode_absolute_entry_counts_as_registered_and_disabled_is_reported() {
+        let source = "{\n  \"mcp\": {\n    \"servers\": {\n      \"hypercoop\": {\"type\": \"local\", \"command\": [\"/home/u/.local/bin/hypercoop\", \"mcp\"]}\n    }\n  }\n}\n";
+        let (dir, path) = project_with(source);
+        let plan = plan_opencode(dir.path(), false, false).unwrap();
+        assert!(plan.changes.keys.is_empty() && plan.changes.notes.is_empty());
+        run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+
+        for (source, note) in [
+            (
+                source.replace("\"command\"", "\"enabled\": false, \"command\""),
+                "mcp.servers.hypercoop (enabled: false)",
+            ),
+            (
+                source.replace("\"mcp\"]", "\"mcp\", \"--x\"]"),
+                "mcp.servers.hypercoop",
+            ),
+        ] {
+            fs::write(&path, &source).unwrap();
+            let plan = plan_opencode(dir.path(), false, false).unwrap();
+            assert_eq!(plan.changes.notes, [note]);
+            assert!(plan.changes.keys.is_empty());
+            run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), source);
+            run_in(dir.path(), None, opencode_options(false, false, true)).unwrap();
+            let forced = fs::read_to_string(&path).unwrap();
+            let parsed = parse_jsonc(&path, Some(&forced)).unwrap();
+            assert_eq!(
+                parsed["mcp"]["servers"]["hypercoop"],
+                json!({"type": "local", "command": ["hypercoop", "mcp"]})
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_legacy_shape_writes_top_level_entry() {
+        let source = "{\n  \"mcp\": {\n    // legacy\n    \"hypercompact-skills\": {\"type\": \"local\", \"command\": [\"hypercomp\"]},\n    \"timeout\": 5\n  }\n}\n";
+        let (dir, path) = project_with(source);
+        run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        let parsed = parse_jsonc(&path, Some(&updated)).unwrap();
+        assert_eq!(
+            parsed["mcp"]["hypercoop"],
+            json!({"type": "local", "command": ["hypercoop", "mcp"]})
+        );
+        assert!(parsed["mcp"].get("servers").is_none());
+        assert!(updated.contains("// legacy") && updated.contains("\"timeout\": 5"));
+        assert!(opencode_registered(&parsed));
+
+        // A servers-only object is not legacy.
+        let (dir, path) = project_with("{\"mcp\": {\"servers\": {}, \"timeout\": 3}}");
+        run_in(dir.path(), None, opencode_options(false, false, false)).unwrap();
+        let parsed = parse_jsonc(&path, read(&path).unwrap().as_deref()).unwrap();
+        assert!(opencode_entry_registered(
+            &parsed["mcp"]["servers"]["hypercoop"]
+        ));
+        assert_eq!(parsed["mcp"]["timeout"], 3);
+    }
+
+    #[test]
+    fn opencode_non_object_mcp_is_kept_unless_forced() {
+        let (dir, path) = project_with("{\"mcp\": 5}");
+        let plan = plan_opencode(dir.path(), false, false).unwrap();
+        assert_eq!(plan.changes.notes, ["mcp"]);
+        assert_eq!(plan.after, "{\"mcp\": 5}");
+        run_in(dir.path(), None, opencode_options(false, false, true)).unwrap();
+        let parsed = parse_jsonc(&path, read(&path).unwrap().as_deref()).unwrap();
+        assert!(opencode_registered(&parsed));
+    }
+
+    #[test]
+    fn opencode_global_adds_instructions_once() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".config/opencode/opencode.jsonc");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{\n  \"instructions\": [\"a.md\"], // keep\n}\n").unwrap();
+        let rule = home.path().join(".agents/rules/workflow.md");
+        let rule = rule.display().to_string();
+        for _ in 0..2 {
+            run_in(
+                root.path(),
+                Some(home.path()),
+                opencode_options(true, false, false),
+            )
+            .unwrap();
+        }
+        let updated = fs::read_to_string(&path).unwrap();
+        let parsed = parse_jsonc(&path, Some(&updated)).unwrap();
+        assert_eq!(parsed["instructions"], json!(["a.md", rule]));
+        assert!(updated.contains("// keep"), "{updated}");
+        assert!(opencode_registered(&parsed));
+        assert!(!root.path().join("opencode.jsonc").exists());
+
+        // Missing array is created; non-array is kept unless forced.
+        fs::write(&path, "{\"instructions\": \"a.md\"}").unwrap();
+        let plan = plan_opencode(home.path(), true, false).unwrap();
+        assert_eq!(plan.changes.notes, ["instructions"]);
+        assert!(plan.after.contains("\"instructions\": \"a.md\""));
+        run_in(
+            root.path(),
+            Some(home.path()),
+            opencode_options(true, false, true),
+        )
+        .unwrap();
+        let parsed = parse_jsonc(&path, read(&path).unwrap().as_deref()).unwrap();
+        assert_eq!(parsed["instructions"], json!([rule]));
+    }
+
+    #[test]
+    fn opencode_global_prefers_existing_json_and_dry_run_writes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let json_path = home.path().join(".config/opencode/opencode.json");
+        fs::create_dir_all(json_path.parent().unwrap()).unwrap();
+        fs::write(&json_path, "{}\n").unwrap();
+        run_in(
+            root.path(),
+            Some(home.path()),
+            opencode_options(true, true, false),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&json_path).unwrap(), "{}\n");
+        assert!(!home.path().join(".config/opencode/opencode.jsonc").exists());
+
+        let fresh = tempfile::tempdir().unwrap();
+        run_in(fresh.path(), None, opencode_options(false, true, false)).unwrap();
+        assert_eq!(fs::read_dir(fresh.path()).unwrap().count(), 0);
+        run_in(
+            root.path(),
+            Some(home.path()),
+            opencode_options(true, false, false),
+        )
+        .unwrap();
+        assert!(
+            fs::read_to_string(&json_path)
+                .unwrap()
+                .contains("hypercoop")
+        );
+    }
+
+    #[test]
+    fn opencode_rejects_invalid_or_non_object_config_before_writing() {
+        for source in ["{", "[1]"] {
+            let (dir, path) = project_with(source);
+            assert!(run_in(dir.path(), None, opencode_options(false, false, true)).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        }
     }
 }
