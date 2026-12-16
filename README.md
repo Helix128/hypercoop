@@ -46,7 +46,7 @@ Release `v1.0.0` includes three named skills. Use [Grill Me](docs/workflows.md#g
 
 Work locally by default. With [shared sessions](docs/sessions.md), teammates in separate clones can reserve tasks and follow progress on a dashboard. [Session hosts](docs/sessions.md#session-host-controls) manage seats and claims. Git integration stays local. Revise the plan when requirements change. Create a new session only for a different repository or team.
 
-Ask your agent to create or join a session after [setting up private credentials](docs/sessions.md#ask-your-agent). Never paste tokens in chat. The dashboard opens with a single-use ticket unless you pass `--no-browser`. Check [plan changes](docs/sessions.md#revise-the-plan) before pushing and use [progress reports](docs/sessions.md#progress) to distinguish reported work from integrated changes.
+Ask your agent to create or join a session after [setting up private credentials](docs/sessions.md#ask-your-agent). Never paste tokens in chat. The dashboard opens with a single-use ticket unless you pass `--no-browser`. Ask your agent to open it, or let it open when the agent starts; set `[dashboard] auto_open = false` in `.hypercoop/config.toml` to turn that off ([details](docs/sessions.md#open-the-dashboard)). Check [plan changes](docs/sessions.md#revise-the-plan) before pushing and use [progress reports](docs/sessions.md#progress) to distinguish reported work from integrated changes.
 
 Upgrade the server before using the [admin dashboard](docs/sessions.md#admin-dashboard). Session deletion is permanent. Keep the admin token private, including from agents that can read files under your account.
 

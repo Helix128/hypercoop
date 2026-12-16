@@ -73,6 +73,10 @@ Project `init` writes `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/
 
 OpenCode runs subagents in the background. The lead starts every worker of a wave in one batch and waits for the completion notice. It resumes a failed task by continuing the same child session. See [workflows](workflows.md#background-subagents).
 
+## Dashboard opening
+
+With a linked session, `hypercoop mcp` opens the dashboard once per session every 12 hours when the agent starts. To turn this off, set `[dashboard] auto_open = false` in `.hypercoop/config.toml` (default `true`). `HYPERCOOP_NO_BROWSER`, `CI`, and a Linux session without a display also skip it. See [Open the dashboard](sessions.md#open-the-dashboard).
+
 ## Model and effort per role
 
 Each role uses its shipped defaults unless you configure it in `.hypercoop/config.toml`. The example below selects models separately for Claude Code and Codex. Antigravity keeps its Orchestrator. OpenCode is shown after the example. Check your account for model availability.
