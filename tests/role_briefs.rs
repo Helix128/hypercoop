@@ -124,6 +124,27 @@ fn background_subagent_delegation_described_in_workflow_skills() {
 }
 
 #[test]
+fn delegation_is_prompt_cache_friendly() {
+    for suffix in [
+        "skills/hypercoop-swarm.md",
+        "skills/hypercoop-teamwork.md",
+        "rules/workflow.md",
+    ] {
+        blueprint_has(
+            suffix,
+            &[
+                "task data last",
+                "compact report",
+                "mid-wave",
+                "agent profile",
+                "hypercomp show",
+                "artifact_evidence",
+            ],
+        );
+    }
+}
+
+#[test]
 fn boost_loop_described_in_worker_and_qa_auditor() {
     for id in ["worker", "qa-auditor"] {
         body_has(
