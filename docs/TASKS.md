@@ -101,6 +101,9 @@
 - [x] T087: Measure prompt-cache behaviour in local OpenCode sessions: cache read, cache write and uncached input tokens and cost per agent and model, hit rate over turns, cold-start writes per subagent, and gaps longer than the TTL | depends: - | accepts: AC-055 | files: - | class: research
 - [x] T088: Research cache-aware Hypercoop delegation: how worker, QA and research briefs and dispatch waves could keep a stable shared prefix (fixed preamble first, task data last), warm-up ordering versus batch launch, and model tiering trade-offs, grounded in the current dispatch and blueprint code | depends: - | accepts: AC-055 | files: - | class: research
 
+- [ ] T089: Emit the research artifact allow rule for both `.hypercoop/artifacts/*` and `*/.hypercoop/artifacts/*` in OpenCode profiles, with the exact permission list test | depends: - | accepts: AC-056 | files: src/emitters/opencode.rs, src/emitters/mod.rs
+- [ ] T090: Add prompt-cache friendly delegation guidance (stable brief prefix, task data last, compact reports, no client config edits mid-wave, recover folded output) to the swarm and teamwork skills and the workflow rule, pinned by phrase tests | depends: - | accepts: AC-057 | files: blueprints/skills/hypercoop-swarm.md, blueprints/skills/hypercoop-teamwork.md, blueprints/rules/workflow.md, tests/role_briefs.rs
+
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.
