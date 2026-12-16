@@ -130,9 +130,18 @@ fn delegation_is_prompt_cache_friendly() {
         "skills/hypercoop-teamwork.md",
         "rules/workflow.md",
     ] {
-        blueprint_has(suffix, &["task data last", "compact report", "mid-wave"]);
+        blueprint_has(
+            suffix,
+            &[
+                "task data last",
+                "compact report",
+                "mid-wave",
+                "agent profile",
+                "hypercomp show",
+                "artifact_evidence",
+            ],
+        );
     }
-    blueprint_has("skills/hypercoop-swarm.md", &["artifact_evidence"]);
 }
 
 #[test]
