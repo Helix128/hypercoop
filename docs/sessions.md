@@ -86,6 +86,37 @@ After `join`, the browser opens on your dashboard signed in, as described above;
 
 The host can run `hypercoop session rotate` to invalidate the previous invitation and display a new one privately. To revoke a member, run `hypercoop session revoke MEMBER_ID`; this invalidates the member credential and releases their reservations. A participant can obtain their member ID via `hypercoop ready --json` and provide it to the host. Revocation and invitation rotation are distinct operations.
 
+## Open the dashboard
+
+Ask the agent to “open the dashboard”. The agent calls the `open_dashboard` MCP tool, which takes an optional `root` (the project directory, default the current one). You can also run `hypercoop session open` in the project directory; it takes no arguments. Both mint a single-use sign-in ticket for the session linked to the project and open the browser on it.
+
+Both return the session name, the server origin and `dashboard_opened`. When the dashboard did not open, they also return `reason` and `hint`. The CLI prints the session, server, `dashboard_opened` and `reason` lines to standard output and the hint to standard error. `hypercoop session open` exits with a non-zero status whenever the dashboard did not open. Neither the result nor the output ever contains the ticket, the URL fragment or your credential.
+
+| `reason` | When | Hint |
+| --- | --- | --- |
+| `not_linked` | The project has no linked session. | Call `session_connect`. |
+| `server_unreachable` | The linked server is down and cannot be started. | Start the server, then run `hypercoop session open`. |
+| none | A browser could not be started. `dashboard_opened` is `false`. | Run `hypercoop session dashboard` in a terminal, because it prints your credential. |
+
+When the linked server is on loopback and does not answer `/api/health`, Hypercoop starts it from the record that `hypercoop serve` writes on each loopback start to `<config>/hypercoop/local-server.json` (mode 600). The record holds the listen address, the absolute database path and the absolute admin token file path. It never holds the token. Autostart runs only when the record's listen port matches the linked server's port. Without a record, with a different port, or on Windows, the result is `reason: "server_unreachable"`.
+
+The server starts detached as `hypercoop serve` with the recorded listen address, database and token file. Its output is appended to `<db>.log`, for example `sessions.sqlite.log`. Hypercoop waits at most 5 seconds for `/api/health`.
+
+### Automatic opening
+
+When `hypercoop mcp` starts in a project linked to a session, it opens the signed-in dashboard in a background thread. The server autostart above runs first. The MCP stream is neither delayed nor written to.
+
+The dashboard opens at most once per session every 12 hours, across all MCP processes. A marker file per session under `<config>/hypercoop/` records the last open. Clients that start several MCP processes or reconnect therefore open one tab. If the open fails, the marker is released, so the next agent start tries again.
+
+Automatic opening is skipped when:
+
+- `[dashboard] auto_open = false` is set in `.hypercoop/config.toml` (the default is `true`);
+- `HYPERCOOP_NO_BROWSER` is set;
+- `CI` is set;
+- on Linux, neither `DISPLAY` nor `WAYLAND_DISPLAY` is set.
+
+Failures are silent. Nothing is printed.
+
 ## Dashboard
 
 The server's root page is a dashboard with read-only access for ordinary members for the linked session. Each member signs in with their own credential: run `hypercoop session dashboard` in your linked clone and paste the session name and credential into the sign-in form. The credential is the same one the CLI uses, so keep it out of chats and agent prompts. Signing in sets a cookie that lasts 12 hours and is only sent to the dashboard's own API; signing out removes it.
