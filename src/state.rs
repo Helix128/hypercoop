@@ -1025,10 +1025,10 @@ pub fn validate_hc_ref(hc_ref: &HypercompactEvidenceRef) -> Result<(), String> {
         ));
     }
     if let Some(agent) = &hc_ref.agent
-        && !matches!(agent.as_str(), "claude" | "codex" | "agy")
+        && !matches!(agent.as_str(), "claude" | "codex" | "opencode" | "agy")
     {
         return Err(format!(
-            "invalid hypercompact agent '{}': expected claude, codex, or agy",
+            "invalid hypercompact agent '{}': expected claude, codex, opencode, or agy",
             agent
         ));
     }
@@ -1938,6 +1938,25 @@ mod tests {
             fs::read_to_string(repo.path().join("docs/TASKS.md"))
                 .unwrap()
                 .contains("- [ ] T001:")
+        );
+    }
+
+    #[test]
+    fn hc_ref_agent_accepts_opencode_and_rejects_unknown() {
+        let make = |agent: &str| HypercompactEvidenceRef {
+            id: "abcdef12".into(),
+            session: None,
+            agent: Some(agent.into()),
+            first: None,
+            last: None,
+        };
+        for ok in ["claude", "codex", "opencode", "agy"] {
+            validate_hc_ref(&make(ok)).unwrap();
+        }
+        let err = validate_hc_ref(&make("gemini")).unwrap_err();
+        assert!(
+            err.contains("expected claude, codex, opencode, or agy"),
+            "{err}"
         );
     }
 }

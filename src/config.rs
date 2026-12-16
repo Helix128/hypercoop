@@ -116,7 +116,7 @@ pub struct RoleSetting {
     pub effort: Option<Effort>,
 }
 
-/// Per-client settings for one role (`[roles.<id>.claude]`, `[roles.<id>.codex]`).
+/// Per-client settings for one role (`[roles.<id>.claude]`, `[roles.<id>.codex]`, `[roles.<id>.opencode]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleClients {
@@ -124,15 +124,18 @@ pub struct RoleClients {
     pub claude: Option<RoleSetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<RoleSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode: Option<RoleSetting>,
 }
 
 impl Config {
-    /// Configured setting for a role on `client` ("claude" or "codex"); `None` when unset.
+    /// Configured setting for a role on `client` ("claude", "codex" or "opencode"); `None` when unset.
     pub fn role_setting(&self, role: &str, client: &str) -> Option<&RoleSetting> {
         let clients = self.roles.get(role)?;
         match client {
             "claude" => clients.claude.as_ref(),
             "codex" => clients.codex.as_ref(),
+            "opencode" => clients.opencode.as_ref(),
             _ => None,
         }
     }
@@ -330,8 +333,26 @@ fn validate_roles(roles: &BTreeMap<String, RoleClients>) -> Result<(), String> {
                 ));
             }
         }
+        if let Some(model) = clients.opencode.as_ref().and_then(|s| s.model.as_deref())
+            && !valid_opencode_model(model)
+        {
+            return Err(format!(
+                "{CONFIG_PATH}: roles.{id}.opencode.model must be provider/model (at most 96 characters; non-empty '/'-separated segments of ASCII letters, digits, '.', '-', '_' or ':')"
+            ));
+        }
     }
     Ok(())
+}
+
+fn valid_opencode_model(model: &str) -> bool {
+    model.len() <= 96
+        && model.contains('/')
+        && model.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+        })
 }
 
 fn validate_worktree_dir(value: &str) -> Result<(), String> {
@@ -587,5 +608,46 @@ mod tests {
             load_str(&format!("[roles.worker.codex]\neffort = \"{effort}\"\n")).unwrap();
         }
         load_str("[roles.worker.codex]\nmodel = \"gpt-6.2-sol_1\"\n").unwrap();
+    }
+
+    #[test]
+    fn opencode_role_roundtrips_and_validates_model() {
+        let config = load_str(
+            "[roles.worker.opencode]\nmodel = \"openrouter/anthropic/claude-x\"\neffort = \"high\"\n",
+        )
+        .unwrap();
+        let setting = config.role_setting("worker", "opencode").unwrap();
+        assert_eq!(
+            setting.model.as_deref(),
+            Some("openrouter/anthropic/claude-x")
+        );
+        assert_eq!(setting.effort, Some(Effort::High));
+        assert!(config.role_setting("worker", "claude").is_none());
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &config).unwrap();
+        assert_eq!(load(dir.path()).unwrap(), config);
+        for ok in [
+            "anthropic/claude-sonnet-5-5",
+            "openrouter/anthropic/claude-x",
+            "ollama/qwen3:8b",
+        ] {
+            load_str(&format!("[roles.worker.opencode]\nmodel = \"{ok}\"\n")).unwrap();
+        }
+        let max = format!("a/{}", "b".repeat(94));
+        load_str(&format!("[roles.worker.opencode]\nmodel = \"{max}\"\n")).unwrap();
+        let too_long = format!("a/{}", "b".repeat(95));
+        for bad in [
+            "claude",
+            "anthropic/",
+            "/claude",
+            "a//b",
+            "anthropic/has space",
+            "anthropic/café",
+            too_long.as_str(),
+        ] {
+            let err =
+                load_str(&format!("[roles.worker.opencode]\nmodel = \"{bad}\"\n")).unwrap_err();
+            assert!(err.contains("roles.worker.opencode.model"), "{bad}: {err}");
+        }
     }
 }

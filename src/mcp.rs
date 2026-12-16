@@ -416,7 +416,7 @@ fn hc_ref_schema() -> Value {
         "properties": {
             "id": {"type": "string", "minLength": 8, "maxLength": 32},
             "session": {"type": "string", "minLength": 32, "maxLength": 32},
-            "agent": {"enum": ["claude", "codex", "agy"]},
+            "agent": {"enum": ["claude", "codex", "opencode", "agy"]},
             "first": {"type": "integer", "minimum": 1},
             "last": {"type": "integer", "minimum": 1}
         },
@@ -729,7 +729,7 @@ fn list_tools() -> Value {
                 "type": "object",
                 "properties": {
                     "root": root_property_schema(),
-                    "client": {"enum": ["codex", "claude", "agy"]},
+                    "client": {"enum": ["codex", "claude", "opencode", "agy"]},
                     "client_limit": {"type": "integer", "minimum": 1},
                     "priority": {"enum": ["balanced", "time", "quota"]},
                     "impl_max": {"type": "integer", "minimum": 1, "maximum": 4},
@@ -1322,10 +1322,9 @@ fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> Rp
             )?;
             let root = checked_root(args)?;
             let client = match optional_str(args, "client", "client must be a string")? {
-                Some(raw) => Some(
-                    ClientKind::parse(raw)
-                        .ok_or_else(|| rpc_invalid("client must be 'codex', 'claude', or 'agy'"))?,
-                ),
+                Some(raw) => Some(ClientKind::parse(raw).ok_or_else(|| {
+                    rpc_invalid("client must be 'codex', 'claude', 'opencode', or 'agy'")
+                })?),
                 None => None,
             };
             let priority = match optional_str(args, "priority", "priority must be a string")? {
@@ -1855,6 +1854,15 @@ mod tests {
             assert!(tool["outputSchema"].is_object());
             assert_eq!(tool["annotations"]["readOnlyHint"], read_only);
         }
+        let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+        let dispatch = &find(DISPATCH_PLAN)["inputSchema"]["properties"]["client"]["enum"];
+        assert!(dispatch.as_array().unwrap().iter().any(|v| v == "opencode"));
+        let record = &find(RECORD_QA)["inputSchema"]["properties"]["evidence_refs"]["items"]["properties"]
+            ["agent"]["enum"];
+        assert!(
+            record.to_string().contains("\"opencode\""),
+            "evidence_refs agent enum lacks opencode: {record}"
+        );
     }
 
     #[test]

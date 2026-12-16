@@ -714,3 +714,30 @@ fn boost_exposed_in_dispatch_json_and_omitted_when_absent() {
     let snap = hypercoop::state::TaskSnapshot::from(&task("T005", &[], &[], TaskClass::Impl));
     assert!(serde_json::to_value(&snap).unwrap().get("boost").is_none());
 }
+
+#[test]
+fn dispatch_accepts_opencode_client() {
+    assert_eq!(ClientKind::parse("opencode"), Some(ClientKind::Opencode));
+    assert_eq!(ClientKind::Opencode.as_str(), "opencode");
+    assert_eq!(ClientKind::Opencode.to_string(), "opencode");
+    assert_eq!(
+        serde_json::to_value(ClientKind::Opencode).unwrap(),
+        "opencode"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    write_contracts(
+        dir.path(),
+        "- AC-001: Works.\n",
+        "- [ ] T001: One | depends: - | accepts: AC-001 | files: src/a.rs\n",
+    );
+    config::save(dir.path(), &Config::default()).unwrap();
+    let plan = dispatch_plan(
+        dir.path(),
+        &DispatchOptions {
+            client: Some(ClientKind::Opencode),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.waves.len(), 1);
+}
