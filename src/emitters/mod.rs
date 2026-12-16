@@ -1,6 +1,7 @@
 mod agy;
 mod claude;
 mod codex;
+mod opencode;
 
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -18,6 +19,7 @@ pub enum Target {
     Codex,
     Claude,
     Agy,
+    Opencode,
     All,
 }
 
@@ -27,6 +29,7 @@ impl Target {
             "codex" => Some(Self::Codex),
             "claude" => Some(Self::Claude),
             "agy" => Some(Self::Agy),
+            "opencode" => Some(Self::Opencode),
             "all" => Some(Self::All),
             _ => None,
         }
@@ -155,6 +158,7 @@ pub fn render_with_mode(
                     Target::Codex => codex::agent(bp, config)?,
                     Target::Claude => claude::agent(bp, config)?,
                     Target::Agy => agy::agent(bp)?,
+                    Target::Opencode => opencode::agent(bp, config)?,
                     Target::All => unreachable!(),
                 },
                 _ => continue,
@@ -199,11 +203,17 @@ pub fn render_global(target: Target) -> Result<Outputs, String> {
                 ".agents/skills/discovery/SKILL.md",
             )
         };
+        let opencode = matches!(target, Target::Opencode);
         for (path, mut output) in render(target, &Config::default())? {
             if path.starts_with("docs/") || path == config::CONFIG_PATH {
                 continue;
             }
-            let path = if path == managed {
+            if opencode && path == managed {
+                continue;
+            }
+            let path = if let Some(agent) = path.strip_prefix(".opencode/agents/") {
+                format!(".config/opencode/agents/{agent}")
+            } else if path == managed {
                 output.content = progressive_disclosure_block(rules, skill, true);
                 global_managed.to_owned()
             } else {
@@ -497,5 +507,151 @@ mod tests {
         let claude_rules = &all[".claude/rules/workflow.md"].content;
         assert!(claude_rules.starts_with("# Global Rules"));
         assert!(claude_rules.contains("# Workflow"));
+    }
+
+    fn opencode_permissions(outputs: &Outputs, id: &str) -> Vec<[String; 3]> {
+        #[derive(serde::Deserialize)]
+        struct Header {
+            description: String,
+            mode: String,
+            permissions: Vec<BTreeMap<String, String>>,
+        }
+        let content = &outputs[&format!(".opencode/agents/{id}.md")].content;
+        let frontmatter = content
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .unwrap()
+            .0;
+        let header: Header = serde_saphyr::from_str(frontmatter).unwrap();
+        assert!(!header.description.is_empty());
+        assert_eq!(header.mode, "subagent");
+        header
+            .permissions
+            .iter()
+            .map(|rule| ["action", "resource", "effect"].map(|key| rule[key].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn opencode_profiles_carry_role_permissions_and_no_other_client_paths() {
+        let outputs = render(Target::Opencode, &Config::default()).unwrap();
+        for path in outputs.keys() {
+            assert!(
+                !path.starts_with(".codex/")
+                    && !path.starts_with(".claude/")
+                    && path != "CLAUDE.md",
+                "{path}"
+            );
+        }
+        for path in [
+            "AGENTS.md",
+            ".agents/rules/workflow.md",
+            ".agents/skills/discovery/SKILL.md",
+        ] {
+            assert!(outputs.contains_key(path), "{path}");
+        }
+        let rules = |rules: &[[&str; 3]]| {
+            rules
+                .iter()
+                .map(|rule| rule.map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            opencode_permissions(&outputs, "worker"),
+            rules(&[
+                ["subagent", "*", "deny"],
+                ["webfetch", "*", "deny"],
+                ["websearch", "*", "deny"],
+            ])
+        );
+        assert_eq!(
+            opencode_permissions(&outputs, "qa-auditor"),
+            rules(&[
+                ["subagent", "*", "deny"],
+                ["edit", "*", "deny"],
+                ["webfetch", "*", "deny"],
+                ["websearch", "*", "deny"],
+            ])
+        );
+        assert_eq!(
+            opencode_permissions(&outputs, "researcher"),
+            rules(&[
+                ["subagent", "*", "deny"],
+                ["edit", "*", "deny"],
+                ["edit", ".hypercoop/artifacts/*", "allow"],
+                ["shell", "*", "deny"],
+            ])
+        );
+        assert_eq!(
+            opencode_permissions(&outputs, "architect"),
+            rules(&[
+                ["subagent", "*", "deny"],
+                ["edit", "*", "deny"],
+                ["shell", "*", "deny"],
+                ["webfetch", "*", "deny"],
+                ["websearch", "*", "deny"],
+            ])
+        );
+    }
+
+    #[test]
+    fn opencode_model_combines_model_and_effort_only_when_model_is_set() {
+        let cases = [
+            (
+                "model = \"openai/gpt-5\"\neffort = \"high\"\n",
+                Some("model: openai/gpt-5#high"),
+            ),
+            ("model = \"openai/gpt-5\"\n", Some("model: openai/gpt-5\n")),
+            ("effort = \"high\"\n", None),
+        ];
+        for (setting, expected) in cases {
+            let config: Config = toml::from_str(&format!(
+                "{}[roles.worker.opencode]\n{setting}",
+                config::render_default(WorkflowMode::Auto)
+            ))
+            .unwrap();
+            let outputs = render(Target::Opencode, &config).unwrap();
+            let content = &outputs[".opencode/agents/worker.md"].content;
+            let header = content.split("\n---\n").next().unwrap();
+            match expected {
+                Some(line) => assert!(header.contains(line), "{header}"),
+                None => assert!(!header.contains("model:"), "{header}"),
+            }
+        }
+    }
+
+    #[test]
+    fn opencode_shares_identical_root_outputs_with_codex_and_stays_opt_in() {
+        let codex = render(Target::Codex, &Config::default()).unwrap();
+        let opencode = render(Target::Opencode, &Config::default()).unwrap();
+        for path in [
+            "AGENTS.md",
+            ".agents/rules/workflow.md",
+            ".agents/skills/discovery/SKILL.md",
+        ] {
+            assert_eq!(codex[path], opencode[path], "{path}");
+        }
+        assert_eq!(
+            render(Target::Opencode, &Config::default()).unwrap(),
+            opencode
+        );
+        let all = render(Target::All, &Config::default()).unwrap();
+        assert!(all.keys().all(|path| !path.starts_with(".opencode/")));
+    }
+
+    #[test]
+    fn opencode_global_render_maps_agents_and_drops_root_agents_md() {
+        let global = render_global(Target::Opencode).unwrap();
+        assert!(global.contains_key(".config/opencode/agents/worker.md"));
+        assert!(global.contains_key(".agents/rules/workflow.md"));
+        assert!(global.contains_key(".agents/skills/discovery/SKILL.md"));
+        for path in global.keys() {
+            assert!(
+                !path.starts_with(".opencode/") && !path.ends_with("AGENTS.md"),
+                "{path}"
+            );
+        }
+        let all = render_global(Target::All).unwrap();
+        assert!(all.keys().all(|path| !path.contains("opencode")));
     }
 }
