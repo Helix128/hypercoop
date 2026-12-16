@@ -870,8 +870,13 @@ mod secret_files {
     fn plan_tools_are_listed_with_strict_schemas() {
         let tools = tools_list(&setup().config);
         let tools = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 16);
-        for name in ["session_plan", "session_progress", "session_connect"] {
+        assert_eq!(tools.len(), 17);
+        for name in [
+            "session_plan",
+            "session_progress",
+            "session_connect",
+            "open_dashboard",
+        ] {
             let tool = tools.iter().find(|t| t["name"] == name).unwrap();
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert!(tool["outputSchema"].is_object());
@@ -1243,5 +1248,400 @@ mod secret_files {
             let (r, _) = tool_run(&s, &s.peer, None, "session_progress", args, None);
             assert_eq!(r["error"]["code"], -32602, "{r}");
         }
+    }
+}
+
+/// `open_dashboard` (AC-058) and the automatic open on `hypercoop mcp` start (AC-059), against a
+/// real `hypercoop serve` process and a stub browser.
+#[cfg(target_os = "linux")]
+mod open_dashboard {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::{Child, Output};
+    use std::time::{Duration, Instant};
+
+    struct World {
+        _dir: tempfile::TempDir,
+        repo: PathBuf,
+        config: PathBuf,
+        origin: String,
+        port: u16,
+        db: PathBuf,
+        token: PathBuf,
+        admin: String,
+        browser: PathBuf,
+        log: PathBuf,
+        serve: Option<Child>,
+    }
+
+    fn kill_matching(needle: &str) {
+        for entry in fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            if pid != std::process::id() && String::from_utf8_lossy(&cmdline).contains(needle) {
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+            }
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.serve.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            kill_matching(self.db.to_str().unwrap());
+        }
+    }
+
+    fn private(path: &Path, content: &str, mode: u32) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn healthy(origin: &str) -> bool {
+        hypercoop::session_client::server_healthy(origin)
+    }
+
+    fn wait_for(what: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let repo_path = dir.path().join("repo");
+        repo(&repo_path);
+        let admin = "d".repeat(64);
+        let token = dir.path().join("admin-token");
+        private(&token, &admin, 0o600);
+        let browser = dir.path().join("browser.sh");
+        let log = dir.path().join("browser.log");
+        private(
+            &browser,
+            &format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()),
+            0o700,
+        );
+        World {
+            config: dir.path().join("config"),
+            origin: format!("http://127.0.0.1:{port}"),
+            port,
+            db: dir.path().join("sessions.sqlite"),
+            repo: repo_path,
+            token,
+            admin,
+            browser,
+            log,
+            serve: None,
+            _dir: dir,
+        }
+    }
+
+    impl World {
+        fn start_serve(&mut self) {
+            self.serve = Some(
+                Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+                    .env("XDG_CONFIG_HOME", &self.config)
+                    .args(["serve", "--listen", &format!("127.0.0.1:{}", self.port)])
+                    .arg("--db")
+                    .arg(&self.db)
+                    .arg("--admin-token-file")
+                    .arg(&self.token)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            wait_for("serve", || healthy(&self.origin));
+        }
+
+        fn stop_serve(&mut self) {
+            let mut child = self.serve.take().unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(!healthy(&self.origin));
+        }
+
+        fn link(&self) {
+            let out = Command::new("setsid")
+                .arg(env!("CARGO_BIN_EXE_hypercoop"))
+                .current_dir(&self.repo)
+                .env("XDG_CONFIG_HOME", &self.config)
+                .args(["session", "create", "--server", &self.origin])
+                .args(["--name", "demo", "--owner", "Host", "--no-browser"])
+                .arg("--secret-file")
+                .arg(&self.token)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        /// An MCP process in the project with the stub browser and a clean environment: no
+        /// display, so the automatic open stays off unless the caller adds one.
+        fn mcp(&self, cwd: &Path) -> Command {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_hypercoop"));
+            command
+                .arg("mcp")
+                .current_dir(cwd)
+                .env("XDG_CONFIG_HOME", &self.config)
+                .env("HYPERCOOP_BROWSER", &self.browser)
+                .env_remove("CI")
+                .env_remove("HYPERCOOP_NO_BROWSER")
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command
+        }
+
+        fn tool(&self, cwd: &Path, name: &str, args: Value) -> (Value, String) {
+            let mut child = self.mcp(cwd).spawn().unwrap();
+            writeln!(child.stdin.take().unwrap(), "{}", json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name, "arguments":args}})).unwrap();
+            let output: Output = child.wait_with_output().unwrap();
+            (
+                serde_json::from_slice(&output.stdout).unwrap(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        }
+
+        fn launches(&self) -> Vec<String> {
+            fs::read_to_string(&self.log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn markers(&self) -> Vec<PathBuf> {
+            fs::read_dir(self.config.join("hypercoop"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .starts_with("dashboard-opened-")
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
+        fn member_token(&self) -> String {
+            let storage = self.config.join("hypercoop/sessions");
+            let binding = fs::read_dir(storage).unwrap().next().unwrap().unwrap();
+            let value: Value = serde_json::from_slice(&fs::read(binding.path()).unwrap()).unwrap();
+            value["token"].as_str().unwrap().to_owned()
+        }
+    }
+
+    #[test]
+    fn open_dashboard_is_listed_with_strict_schemas() {
+        let w = world();
+        let tools = tools_list(&w.config);
+        let tool = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "open_dashboard")
+            .unwrap();
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            tool["inputSchema"]["properties"].as_object().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            tool["outputSchema"]["required"],
+            json!(["dashboard_opened"])
+        );
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    }
+
+    #[test]
+    fn open_dashboard_opens_the_browser_and_returns_no_secret() {
+        let mut w = world();
+        w.start_serve();
+        w.link();
+        let (r, stderr) = w.tool(&w.repo, "open_dashboard", json!({}));
+        assert_eq!(
+            r["result"]["structuredContent"],
+            json!({"session": "demo", "server": w.origin, "dashboard_opened": true})
+        );
+        let launches = w.launches();
+        assert_eq!(launches.len(), 1);
+        let ticket = launches[0]
+            .strip_prefix(&format!("{}/#ticket=", w.origin))
+            .unwrap();
+        for secret in [ticket.to_owned(), w.member_token(), w.admin.clone()] {
+            assert!(!r.to_string().contains(&secret));
+            assert!(!stderr.contains(&secret));
+        }
+        // An explicit root works from another directory.
+        let (r, _) = w.tool(w._dir.path(), "open_dashboard", json!({"root": w.repo}));
+        assert_eq!(r["result"]["structuredContent"]["dashboard_opened"], true);
+        assert_eq!(w.launches().len(), 2);
+        let (r, _) = w.tool(&w.repo, "open_dashboard", json!({"ticket": "x"}));
+        assert_eq!(r["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn open_dashboard_reports_not_linked_unreachable_and_no_browser() {
+        let mut w = world();
+        let (r, _) = w.tool(&w.repo, "open_dashboard", json!({}));
+        let data = &r["result"]["structuredContent"];
+        assert_eq!(data["reason"], "not_linked");
+        assert_eq!(data["dashboard_opened"], false);
+        assert!(data["hint"].as_str().unwrap().contains("session_connect"));
+        assert!(data.get("session").is_none());
+
+        w.start_serve();
+        w.link();
+        let (r, _) = w.tool(&w.repo, "open_dashboard", json!({}));
+        let browser = w.browser.clone();
+        w.browser = "/nonexistent/browser".into();
+        let (none, _) = w.tool(&w.repo, "open_dashboard", json!({}));
+        w.browser = browser;
+        assert_eq!(r["result"]["structuredContent"]["dashboard_opened"], true);
+        let data = &none["result"]["structuredContent"];
+        assert_eq!(data["dashboard_opened"], false);
+        assert!(data.get("reason").is_none());
+        assert!(
+            data["hint"]
+                .as_str()
+                .unwrap()
+                .contains("hypercoop session dashboard")
+        );
+        assert_eq!(data["session"], "demo");
+
+        // Dead server without a record: unreachable, and nothing was started.
+        w.stop_serve();
+        fs::remove_file(w.config.join("hypercoop/local-server.json")).unwrap();
+        let (r, _) = w.tool(&w.repo, "open_dashboard", json!({}));
+        let data = &r["result"]["structuredContent"];
+        assert_eq!(data["reason"], "server_unreachable");
+        assert_eq!(data["dashboard_opened"], false);
+        assert_eq!(data["server"], w.origin);
+        assert!(!healthy(&w.origin));
+    }
+
+    #[test]
+    fn open_dashboard_restarts_a_dead_loopback_server() {
+        let mut w = world();
+        w.start_serve();
+        w.link();
+        w.stop_serve();
+        let (r, _) = w.tool(&w.repo, "open_dashboard", json!({}));
+        assert_eq!(r["result"]["structuredContent"]["dashboard_opened"], true);
+        assert!(healthy(&w.origin));
+        assert!(Path::new(&format!("{}.log", w.db.display())).exists());
+    }
+
+    #[test]
+    fn mcp_start_opens_the_dashboard_once_after_restarting_the_server() {
+        let mut w = world();
+        w.start_serve();
+        w.link();
+        w.stop_serve();
+
+        // Every opt-out keeps the browser closed and the dead server down.
+        let toml = "schema_version = 1\nmode = \"auto\"\nmax_parallel = 6\nmax_qa_retries = 3\nworktree_dir = \".hypercoop/worktrees\"\n[dashboard]\nauto_open = false\n";
+        let config_file = w.repo.join(".hypercoop/config.toml");
+        private(&config_file, toml, 0o644);
+        let mut blocked = vec![w.mcp(&w.repo)];
+        blocked[0].env("DISPLAY", ":99");
+        let run = |children: Vec<Command>| {
+            let mut children: Vec<Child> = children
+                .into_iter()
+                .map(|mut c| c.spawn().unwrap())
+                .collect();
+            thread::sleep(Duration::from_millis(1500));
+            for child in &mut children {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+        };
+        run(blocked);
+        fs::remove_file(&config_file).unwrap();
+        let mut cases = vec![w.mcp(&w.repo), w.mcp(&w.repo), w.mcp(&w.repo)];
+        cases[0]
+            .env("DISPLAY", ":99")
+            .env("HYPERCOOP_NO_BROWSER", "1");
+        cases[1].env("DISPLAY", ":99").env("CI", "true");
+        // The third has no display at all.
+        run(cases);
+        assert!(w.launches().is_empty());
+        assert!(w.markers().is_empty());
+        assert!(!healthy(&w.origin));
+
+        // An unlinked project never opens anything.
+        let mut other = w.mcp(w._dir.path());
+        other.env("DISPLAY", ":99");
+        run(vec![other]);
+        assert!(w.launches().is_empty());
+
+        // Allowed: the first process restarts the server and opens one tab, and the answer to
+        // a request is not held up or mixed with anything else on stdout.
+        let mut first = w.mcp(&w.repo);
+        first.env("DISPLAY", ":99");
+        let mut first = first.spawn().unwrap();
+        let mut stdin1 = first.stdin.take().unwrap();
+        let mut out1 = BufReader::new(first.stdout.take().unwrap());
+        writeln!(
+            stdin1,
+            "{}",
+            json!({"jsonrpc":"2.0", "id":7, "method":"ping"})
+        )
+        .unwrap();
+        let mut line = String::new();
+        out1.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({"jsonrpc":"2.0","id":7,"result":{}})
+        );
+        wait_for("the browser launch", || !w.launches().is_empty());
+        assert!(healthy(&w.origin), "the server was restarted first");
+        let launches = w.launches();
+        assert_eq!(launches.len(), 1);
+        assert!(launches[0].starts_with(&format!("{}/#ticket=", w.origin)));
+        let markers = w.markers();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(
+            fs::metadata(&markers[0]).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // A second MCP process (a reconnect or another client) opens nothing more.
+        let mut second = w.mcp(&w.repo);
+        second.env("DISPLAY", ":99");
+        let mut second = second.spawn().unwrap();
+        let stdin2 = second.stdin.take().unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(w.launches().len(), 1);
+
+        drop((stdin1, stdin2));
+        let mut rest = String::new();
+        out1.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "");
+        assert!(second.wait_with_output().unwrap().stdout.is_empty());
+        assert!(first.wait().unwrap().success());
+        assert!(!launches[0].contains(&w.member_token()));
     }
 }

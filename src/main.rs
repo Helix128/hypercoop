@@ -51,6 +51,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop session trust <origin>
      hypercoop admin list [--json] | delete <name> | dashboard  [--server <origin>] [--secret-file <path>]
      hypercoop session leave|rotate|dashboard
+     hypercoop session open
      hypercoop session revoke <MEMBER_ID>
      hypercoop session plan check|push [--release-claims] [--json]
      hypercoop session progress <TASK_ID> [--subtasks 1,2] [--percent N] [--note TEXT] [--json]
@@ -1444,6 +1445,16 @@ fn run_serve(mut args: &[OsString]) -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let token = std::fs::read_to_string(token_file)?;
         let listener = std::net::TcpListener::bind(listen.unwrap_or("127.0.0.1:8787"))?;
+        if let Ok(address) = listener.local_addr()
+            && address.ip().is_loopback()
+        {
+            // Lets the agent restart this server later; a failed write never stops the server.
+            let _ = hypercoop::local_server::write_record(
+                &address.to_string(),
+                db.unwrap_or(Path::new("sessions.sqlite")),
+                token_file,
+            );
+        }
         let store = hypercoop::session_store::SessionStore::open(
             db.unwrap_or(Path::new("sessions.sqlite")),
         )?;
@@ -1694,6 +1705,31 @@ fn run_session(args: &[OsString]) -> ExitCode {
             Ok(None) => {
                 eprintln!("no shared session is linked");
                 ExitCode::FAILURE
+            }
+            Err(error) => shared_error(error),
+        };
+    }
+    if action == "open" && args.is_empty() {
+        return match hypercoop::local_server::open_dashboard(Path::new(".")) {
+            Ok(result) => {
+                if let Some(session) = &result.session {
+                    println!("session: {}", plain(session));
+                }
+                if let Some(server) = &result.server {
+                    println!("server: {}", plain(server));
+                }
+                println!("dashboard_opened: {}", result.opened);
+                if let Some(reason) = result.reason {
+                    println!("reason: {reason}");
+                }
+                if let Some(hint) = &result.hint {
+                    eprintln!("{}", plain(hint));
+                }
+                if result.opened {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
             }
             Err(error) => shared_error(error),
         };
