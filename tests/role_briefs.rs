@@ -102,6 +102,26 @@ fn workflow_has_wave_handoff() {
 }
 
 #[test]
+fn background_subagent_delegation_described_in_workflow_skills() {
+    for suffix in [
+        "skills/hypercoop-swarm.md",
+        "skills/hypercoop-teamwork.md",
+        "rules/workflow.md",
+    ] {
+        blueprint_has(
+            suffix,
+            &[
+                "one batch",
+                "never sleep or poll",
+                "same child session",
+                "worktree path",
+                "cheapest viable",
+            ],
+        );
+    }
+}
+
+#[test]
 fn boost_loop_described_in_worker_and_qa_auditor() {
     for id in ["worker", "qa-auditor"] {
         body_has(
