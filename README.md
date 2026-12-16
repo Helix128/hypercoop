@@ -2,7 +2,7 @@
 
 # Hypercoop
 
-**Hypercoop** turns a feature request into tasks your coding agents can work on and a reviewer can check. It tracks dependencies, isolates changes in Git worktrees, and checks the proposed merge before updating `main`. Use it from Claude Code, Codex CLI, or Antigravity through MCP, or run the CLI directly.
+**Hypercoop** turns a feature request into tasks your coding agents can work on and a reviewer can check. It tracks dependencies, isolates changes in Git worktrees, and checks the proposed merge before updating `main`. Use it from Claude Code, Codex CLI, Antigravity, or OpenCode through MCP, or run the CLI directly.
 
 Part of [HyperAI](#hyperai). Use Hypercoop on its own or pair it with [Hypercompact](https://github.com/Helix128/hypercompact) to keep long tool outputs recoverable.
 
@@ -10,13 +10,13 @@ Part of [HyperAI](#hyperai). Use Hypercoop on its own or pair it with [Hypercomp
 
 <h2 id="install-and-launch"><img alt="Install and launch" src="docs/assets/headings/h2-install-and-launch.svg" height="44"></h2>
 
-On Linux (amd64 or arm64, glibc 2.35 or newer such as Debian 12 or Ubuntu 22.04), install the latest [release](https://github.com/Helix128/hypercoop/releases). The installer verifies the archive checksum, writes to `~/.local/bin`, and configures your clients for all projects. For a single repository, follow the [project setup guide](docs/setup.md#one-project) instead.
+On Linux (amd64 or arm64, glibc 2.35 or newer such as Debian 12 or Ubuntu 22.04), install the latest [release](https://github.com/Helix128/hypercoop/releases). The installer verifies the archive checksum, writes to `~/.local/bin`, and configures your clients for all projects. It also configures OpenCode when `opencode` is on your `PATH` or `~/.config/opencode` exists. For a single repository, follow the [project setup guide](docs/setup.md#one-project) instead.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/install.sh | sh
 ```
 
-Add `$HOME/.local/bin` to your `PATH` if needed. In your project, run `hypercoop doctor --target all` to check registration. A new project may still need the three files created during discovery. Restart your client to load the new configuration. For Antigravity, run `hypercoop init --target agy` in the project to install its rules and skills.
+Add `$HOME/.local/bin` to your `PATH` if needed. In your project, run `hypercoop doctor --target all` to check registration. A new project may still need the three files created during discovery. Restart your client to load the new configuration. For Antigravity, run `hypercoop init --target agy` in the project to install its rules and skills. For OpenCode, run `hypercoop init --target opencode`. The `all` target does not include OpenCode.
 
 [Windows 11](docs/sessions.md#windows-setup) supports the client on amd64. Hosting and administration require Linux. macOS is unsupported.
 

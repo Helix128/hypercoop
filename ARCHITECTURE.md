@@ -2,7 +2,7 @@
 
 Hypercoop is a single Rust binary and library (`hypercoop`, Rust 2024 edition). It owns the durable workflow state and does the contract validation, adaptive DAG dispatch, blind A/B evaluation, isolated QA packets, `git merge-tree` integration gating, and per-task usage accounting. It also serves MCP over stdio with JSON-RPC 2.0 (`hypercoop mcp`, `serverInfo.name = "hypercoop"`).
 
-The AI clients (Codex, Claude Code, and Antigravity (`agy`)) own the interactive conversation, their native subagents, and sandbox and permission enforcement. Hypercoop does not replace any of that. Underneath, Hypercompact (`hypercomp`, written in Go) runs as Layer 0. It folds noisy command and test output and exposes the original as recoverable evidence (`hypercomp show <REF_ID> --dir <ROOT>`), including across Git worktrees.
+The AI clients (Codex, Claude Code, Antigravity (`agy`), and OpenCode) own the interactive conversation, their native subagents, and sandbox and permission enforcement. Hypercoop does not replace any of that. Underneath, Hypercompact (`hypercomp`, written in Go) runs as Layer 0. It folds noisy command and test output and exposes the original as recoverable evidence (`hypercomp show <REF_ID> --dir <ROOT>`), including across Git worktrees.
 
 ---
 
@@ -22,8 +22,8 @@ The AI clients (Codex, Claude Code, and Antigravity (`agy`)) own the interactive
 
 ### Binary (`src/main.rs`)
 
-- `init.rs` and `emitters/{mod,codex,claude,agy}.rs` write the managed block in `AGENTS.md` and `CLAUDE.md` between `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->` and leave the rest of those files alone. The full workflow rules go to `.agents/rules/workflow.md` and `.claude/rules/workflow.md`, together with native agent profiles and skills. With `--global`, `init` writes the same rules, skills and profiles under the home directory (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.agents/skills`) and skips the contracts and project config; `setup --global` registers the MCP server per client, and `~/.claude.json` is the user-scope file for Claude Code.
-- `setup.rs` and `doctor.rs` configure each client's MCP server and subagent limits (`codex`, `claude`, `agy`) while preserving Hypercompact blocks, hooks, and plugins. `hypercoop doctor` is read-only and reports on the environment, with advisory detection of `hypercomp`.
+- `init.rs` and `emitters/{mod,codex,claude,agy,opencode}.rs` write the managed block in `AGENTS.md` and `CLAUDE.md` between `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->` and leave the rest of those files alone. The full workflow rules go to `.agents/rules/workflow.md` and `.claude/rules/workflow.md`, together with native agent profiles and skills. With `--global`, `init` writes the same rules, skills and profiles under the home directory (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.agents/skills`) and skips the contracts and project config; `setup --global` registers the MCP server per client, and `~/.claude.json` is the user-scope file for Claude Code.
+- `setup.rs` and `doctor.rs` configure each client's MCP server and subagent limits (`codex`, `claude`, `agy`, `opencode`) while preserving Hypercompact blocks, hooks, and plugins. `hypercoop doctor` is read-only and reports on the environment, with advisory detection of `hypercomp`.
 - `mcp.rs` is the stdio JSON-RPC 2.0 MCP server (protocol version `2025-11-25`). It exposes 11 tools: `validate_specs`, `get_next_task`, `get_ready_tasks`, `claim_task`, `record_qa`, `complete_task`, `release_task`, `dispatch_plan`, `evaluate_ab`, `get_qa_packet`, `record_usage`.
 - `approval.rs`, `status.rs`, and `optimize.rs` handle contract validation and approval, workspace and usage status reporting, and advisory optimization (CoW filesystem, shared cache, prunable worktrees).
 
@@ -51,7 +51,7 @@ The AI clients (Codex, Claude Code, and Antigravity (`agy`)) own the interactive
 
 Planning is read-only and QA is isolated. The `architect` agent has read-only access and no terminal execution. The `qa-auditor` receives only a `QaAuditPacket` (`AC-XXX` text, the diff or artifact, and test hints) and never sees worker transcripts or owner identifiers.
 
-Hypercoop never starts an AI client. It does not spawn `claude`, `codex`, `agy`, or any other external LLM binary.
+Hypercoop never starts an AI client. It does not spawn `claude`, `codex`, `agy`, `opencode`, or any other external LLM binary.
 
 Writes are atomic and symlinks are rejected. Every write of state, config, approval, usage, decisions, and client config checks the parent directories for symlinks and goes through `tempfile::NamedTempFile`.
 
