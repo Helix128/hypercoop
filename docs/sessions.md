@@ -88,17 +88,25 @@ The host can run `hypercoop session rotate` to invalidate the previous invitatio
 
 ## Open the dashboard
 
-Ask the agent to “open the dashboard”. The agent calls the `open_dashboard` MCP tool, which takes an optional `root`. You can also run `hypercoop session open`. Both mint a single-use sign-in ticket for the session linked to the project and open the browser on it. The result gives only the session name, the server origin and `dashboard_opened`. It never shows the ticket, the URL fragment or your credential.
+Ask the agent to “open the dashboard”. The agent calls the `open_dashboard` MCP tool, which takes an optional `root` (the project directory, default the current one). You can also run `hypercoop session open` in the project directory; it takes no arguments. Both mint a single-use sign-in ticket for the session linked to the project and open the browser on it.
 
-If no browser opens, the result says so and points to `hypercoop session dashboard`. Run that command in a terminal, because it prints your credential. A project with no linked session returns `reason: "not_linked"` with a hint to use `session_connect`.
+Both return the session name, the server origin and `dashboard_opened`. When the dashboard did not open, they also return `reason` and `hint`. The CLI prints the session, server, `dashboard_opened` and `reason` lines to standard output and the hint to standard error. `hypercoop session open` exits with a non-zero status whenever the dashboard did not open. Neither the result nor the output ever contains the ticket, the URL fragment or your credential.
 
-When the linked server is on loopback and does not answer `/api/health`, Hypercoop starts it first. It reads the record that `hypercoop serve` writes on each loopback start to `<config>/hypercoop/local-server.json` (mode 600). The record holds the listen address, the absolute database path and the absolute admin token file path. It never holds the token. The server starts detached as `hypercoop serve`, and its output is appended to a log next to the database. Hypercoop waits at most 5 seconds for health. Without a record, or on Windows, the result is `reason: "server_unreachable"`.
+| `reason` | When | Hint |
+| --- | --- | --- |
+| `not_linked` | The project has no linked session. | Call `session_connect`. |
+| `server_unreachable` | The linked server is down and cannot be started. | Start the server, then run `hypercoop session open`. |
+| none | A browser could not be started. `dashboard_opened` is `false`. | Run `hypercoop session dashboard` in a terminal, because it prints your credential. |
+
+When the linked server is on loopback and does not answer `/api/health`, Hypercoop starts it from the record that `hypercoop serve` writes on each loopback start to `<config>/hypercoop/local-server.json` (mode 600). The record holds the listen address, the absolute database path and the absolute admin token file path. It never holds the token. Autostart runs only when the record's listen port matches the linked server's port. Without a record, with a different port, or on Windows, the result is `reason: "server_unreachable"`.
+
+The server starts detached as `hypercoop serve` with the recorded listen address, database and token file. Its output is appended to `<db>.log`, for example `sessions.sqlite.log`. Hypercoop waits at most 5 seconds for `/api/health`.
 
 ### Automatic opening
 
 When `hypercoop mcp` starts in a project linked to a session, it opens the signed-in dashboard in a background thread. The server autostart above runs first. The MCP stream is neither delayed nor written to.
 
-The dashboard opens at most once per session every 12 hours, across all MCP processes. A marker file per session under `<config>/hypercoop/` records this. Clients that start several MCP processes or reconnect therefore open one tab.
+The dashboard opens at most once per session every 12 hours, across all MCP processes. A marker file per session under `<config>/hypercoop/` records the last open. Clients that start several MCP processes or reconnect therefore open one tab. If the open fails, the marker is released, so the next agent start tries again.
 
 Automatic opening is skipped when:
 
@@ -107,7 +115,7 @@ Automatic opening is skipped when:
 - `CI` is set;
 - on Linux, neither `DISPLAY` nor `WAYLAND_DISPLAY` is set.
 
-Failures are silent.
+Failures are silent. Nothing is printed.
 
 ## Dashboard
 
