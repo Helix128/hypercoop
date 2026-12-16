@@ -104,6 +104,9 @@
 - [x] T089: Emit the research artifact allow rule for both `.hypercoop/artifacts/*` and `*/.hypercoop/artifacts/*` in OpenCode profiles, with the exact permission list test | depends: - | accepts: AC-056 | files: src/emitters/opencode.rs, src/emitters/mod.rs
 - [x] T090: Add prompt-cache friendly delegation guidance (stable brief prefix, task data last, compact reports, no client config edits mid-wave, recover folded output) to the swarm and teamwork skills and the workflow rule, pinned by phrase tests | depends: - | accepts: AC-057 | files: blueprints/skills/hypercoop-swarm.md, blueprints/skills/hypercoop-teamwork.md, blueprints/rules/workflow.md, tests/role_briefs.rs
 
+- [ ] T091: Add `open_dashboard` (MCP) and `hypercoop session open` (CLI) with loopback server autostart from a `local-server.json` record written by `serve`, then open the dashboard automatically when `hypercoop mcp` starts in a linked project (background, once per session per 12 hours, `[dashboard] auto_open`, `HYPERCOOP_NO_BROWSER`, `CI` and display opt-outs), with MCP, CLI and unit tests | depends: - | accepts: AC-058, AC-059 | files: src/local_server.rs, src/lib.rs, src/mcp.rs, src/main.rs, src/config.rs, src/session_client.rs, tests/sessions_mcp.rs, tests/sessions_cli.rs
+- [ ] T092: Document opening the dashboard from the agent, automatic opening on agent start and its opt-outs, and loopback server autostart | depends: - | accepts: AC-060 | files: README.md, docs/sessions.md, docs/setup.md
+
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.
