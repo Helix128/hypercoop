@@ -31,6 +31,10 @@ pub fn agent(bp: &Blueprint<'_>, config: &Config) -> Result<(String, String), St
     } else if !tests {
         permissions.push(rule("edit", "*", "deny"));
         permissions.push(rule("edit", ".hypercoop/artifacts/*", "allow"));
+        // OpenCode matches edit resources relative to the session location, with `*`
+        // spanning `/`; sessions started in a parent directory see the artifact path
+        // as `hypercoop/.hypercoop/artifacts/<TASK>.md`.
+        permissions.push(rule("edit", "*/.hypercoop/artifacts/*", "allow"));
     }
     if !tests {
         permissions.push(rule("shell", "*", "deny"));

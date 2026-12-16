@@ -579,6 +579,7 @@ mod tests {
                 ["subagent", "*", "deny"],
                 ["edit", "*", "deny"],
                 ["edit", ".hypercoop/artifacts/*", "allow"],
+                ["edit", "*/.hypercoop/artifacts/*", "allow"],
                 ["shell", "*", "deny"],
             ])
         );
