@@ -458,6 +458,81 @@ fn opencode_target_emits_agent_profiles_without_other_clients_and_is_idempotent(
 }
 
 #[test]
+fn opencode_setup_and_doctor_work_end_to_end_with_commented_crlf_jsonc() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (root, home, bin) = (root.path(), home.path(), bin.path());
+    for name in ["hypercoop", "git", "opencode"] {
+        fs::copy(
+            env!("CARGO_BIN_EXE_hypercoop"),
+            bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+    }
+    let fixture = "{\r\n  // keep me\r\n  \"model\": \"x\", /* c */\r\n  \"mcp\": {\r\n    \"servers\": {\r\n      \"hypercompact-skills\": {\"type\": \"local\", \"command\": [\"hypercomp\", \"skills\", \"mcp\"],},\r\n    },\r\n  },\r\n}\r\n";
+    write(root, "opencode.jsonc", fixture);
+    let doctor = |expected| {
+        let result = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .current_dir(root)
+            .env("HYPERCOOP_HOME", home)
+            .env("PATH", bin)
+            .args(["doctor", "--target", "opencode"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(expected),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8_lossy(&result.stdout).into_owned()
+    };
+    summary(run(root, "opencode", &[]), 15, 0, 0, 0);
+    let before = doctor(1);
+    assert!(
+        before.contains(
+            "opencode: complete | MCP: missing | subagent limits: not applicable | hypercompact plugin: absent"
+        ),
+        "{before}"
+    );
+
+    let setup = |extra: &[&str]| {
+        let mut args = vec!["setup", "--target", "opencode"];
+        args.extend_from_slice(extra);
+        environment_command(root, home, &args, 0)
+    };
+    assert!(setup(&["--dry-run"]).contains("would update"));
+    assert_eq!(read(root, "opencode.jsonc"), fixture);
+    assert!(setup(&[]).contains("opencode.jsonc: updated"));
+    let updated = read(root, "opencode.jsonc");
+    assert!(updated.contains("// keep me\r\n") && updated.contains("/* c */"));
+    assert!(updated.contains("[\"hypercomp\", \"skills\", \"mcp\"],}"));
+    assert!(!updated.replace("\r\n", "").contains('\n'));
+    assert!(setup(&[]).contains("unchanged"));
+    assert_eq!(read(root, "opencode.jsonc"), updated);
+
+    let after = doctor(0);
+    assert!(
+        after.contains(
+            "opencode: complete | MCP: registered | subagent limits: not applicable | hypercompact plugin: absent"
+        ),
+        "{after}"
+    );
+    write(root, ".opencode/plugins/hypercompact.js", "");
+    assert!(doctor(0).contains("hypercompact plugin: present"));
+
+    let global = setup(&["--global"]);
+    assert!(
+        global.contains("opencode.jsonc: created") && global.contains("instructions"),
+        "{global}"
+    );
+    assert!(read(home, ".config/opencode/opencode.jsonc").contains("workflow.md"));
+    assert!(!root.join(".codex").exists() && !home.join(".codex").exists());
+}
+
+#[test]
 fn status_distinguishes_complete_partial_and_modified_targets() {
     let root = tempfile::tempdir().unwrap();
     summary(run(root.path(), "all", &[]), 31, 0, 0, 0);

@@ -66,8 +66,13 @@ pub(crate) fn run_with(
     for &(target, name) in targets {
         let state = status::target_status_in(root, target)?;
         if matches!(target, Target::Opencode) {
-            ready &= state == "complete";
-            println!("{name}: {state} | MCP: not checked yet | subagent limits: not applicable");
+            let (mcp, plugin) = opencode(root, home)?;
+            ready &= state == "complete" && mcp;
+            println!(
+                "{name}: {state} | MCP: {} | subagent limits: not applicable | hypercompact plugin: {}",
+                if mcp { "registered" } else { "missing" },
+                if plugin { "present" } else { "absent" }
+            );
             continue;
         }
         let (mcp, limits) = match target {
@@ -236,6 +241,30 @@ fn agy(home: &Path) -> Result<(bool, Option<bool>), String> {
     Ok((json_mcp(&settings["mcpServers"]["hypercoop"]), None))
 }
 
+fn opencode(root: &Path, home: &Path) -> Result<(bool, bool), String> {
+    let global = home.join(".config/opencode");
+    let project = root.join(".opencode");
+    let mut registered = false;
+    let mut named = false;
+    for dir in [root, project.as_path(), global.as_path()] {
+        for file in ["opencode.jsonc", "opencode.json"] {
+            let path = dir.join(file);
+            let config = setup::parse_jsonc(&path, setup::read(&path)?.as_deref())?;
+            registered |= setup::opencode_registered(&config);
+            named |= ["plugin", "plugins"].iter().any(|key| {
+                config[key].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|item| item.contains("hypercompact"))
+                })
+            });
+        }
+    }
+    let file = |dir: &Path| dir.join("plugins/hypercompact.js").is_file();
+    Ok((registered, named || file(&global) || file(&project)))
+}
+
 fn json_mcp(config: &Value) -> bool {
     config["command"].as_str().is_some_and(hypercoop_command)
         && config["args"] == serde_json::json!(["mcp"])
@@ -324,6 +353,57 @@ mod tests {
         let stub_probe = |tool: &str| Ok(Some(format!("{tool} stub 1.0")));
         assert!(run_with(root, home, Target::All, stub_probe, false).unwrap());
         assert!(run_with(root, home, Target::All, stub_probe, true).unwrap());
+    }
+
+    #[test]
+    fn opencode_doctor_reports_mcp_profiles_and_plugin() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let home_dir = tempfile::tempdir().unwrap();
+        let (root, home) = (root_dir.path(), home_dir.path());
+        let probe = |tool: &str| Ok(Some(format!("{tool} stub 1.0")));
+
+        init::run_in(root, Target::Opencode, None, false, false).unwrap();
+        assert_eq!(opencode(root, home).unwrap(), (false, false));
+        assert!(!run_with(root, home, Target::Opencode, probe, false).unwrap());
+
+        let options = |global| setup::Options {
+            target: Some(Target::Opencode),
+            global,
+            dry_run: false,
+            force: false,
+            optimize: false,
+        };
+        setup::run_in(root, None, options(false)).unwrap();
+        assert_eq!(opencode(root, home).unwrap(), (true, false));
+        assert!(run_with(root, home, Target::Opencode, probe, false).unwrap());
+
+        let path = root.join("opencode.jsonc");
+        let source = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            source.replace("\"type\"", "\"enabled\": false, \"type\""),
+        )
+        .unwrap();
+        assert!(!opencode(root, home).unwrap().0);
+        setup::run_in(root, Some(home), options(true)).unwrap();
+        assert!(opencode(root, home).unwrap().0);
+
+        fs::create_dir_all(root.join(".opencode/plugins")).unwrap();
+        fs::write(root.join(".opencode/plugins/hypercompact.js"), "").unwrap();
+        assert!(opencode(root, home).unwrap().1);
+        fs::remove_file(root.join(".opencode/plugins/hypercompact.js")).unwrap();
+        assert!(!opencode(root, home).unwrap().1);
+        fs::create_dir_all(home.join(".config/opencode/plugins")).unwrap();
+        fs::write(home.join(".config/opencode/plugins/hypercompact.js"), "").unwrap();
+        assert!(opencode(root, home).unwrap().1);
+        fs::remove_file(home.join(".config/opencode/plugins/hypercompact.js")).unwrap();
+        let nested = root.join(".opencode/opencode.json");
+        fs::write(&nested, r#"{"plugins": ["./x/hypercompact-plugin.js"]}"#).unwrap();
+        assert!(opencode(root, home).unwrap().1);
+        fs::write(&nested, r#"{"plugin": ["other"]}"#).unwrap();
+        assert!(!opencode(root, home).unwrap().1);
+        fs::write(&nested, "{").unwrap();
+        assert!(opencode(root, home).is_err());
     }
 
     #[cfg(unix)]
