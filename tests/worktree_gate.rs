@@ -214,7 +214,7 @@ fn qa_packet_is_isolated_and_handles_impl_and_research() {
 fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
     let repo = init_git_project(
         "- AC-001: Feature works and passes gate.\n",
-        "- [ ] T001: Add module | depends: - | accepts: AC-001 | files: module.txt\n",
+        "- [ ] T001: Add Hypercoop module | depends: - | accepts: AC-001 | files: module.txt\n",
     );
     let root = repo.path();
 
@@ -224,7 +224,9 @@ fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
 
     fs::write(wt_abs.join("module.txt"), "ok\n").unwrap();
     git(&wt_abs, &["add", "module.txt"]);
-    git(&wt_abs, &["commit", "-m", "implement module"]);
+    git(&wt_abs, &["commit", "-m", "implement T001"]);
+
+    git(root, &["config", "merge.log", "true"]);
 
     // Unset user.name and user.email to verify fallback identity during commit-tree and merge.
     git(root, &["config", "--unset", "user.name"]);
@@ -289,8 +291,10 @@ fn merge_tree_gate_passes_and_cleans_up_and_works_without_git_user_config() {
         .unwrap();
     assert!(!branch_exists.success());
 
-    let commit_msg = git(root, &["log", "-1", "--pretty=%s"]);
-    assert_eq!(commit_msg, "hypercoop: complete T001 - Add module");
+    let commit_msg = git(root, &["log", "-1", "--pretty=%B"]);
+    assert_eq!(commit_msg, "Merge changes");
+    let identity = git(root, &["log", "-1", "--pretty=%an <%ae>%n%cn <%ce>"]);
+    assert!(!identity.to_ascii_lowercase().contains("hypercoop"));
     assert!(
         fs::read_to_string(root.join("docs/TASKS.md"))
             .unwrap()

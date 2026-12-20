@@ -264,7 +264,7 @@ pub fn merge_task_branch_gated_locked(
     branch: &str,
     worktree_rel: &str,
     task_id: &str,
-    description: &str,
+    _description: &str,
     test_cmd: Option<&str>,
     _lock: &IntegrationLock,
 ) -> Result<MergeResult, String> {
@@ -327,9 +327,13 @@ pub fn merge_task_branch_gated_locked(
     };
 
     if let Some(cmd) = test_cmd.map(str::trim).filter(|s| !s.is_empty()) {
-        let gate_msg = format!("hypercoop: integration gate {task_id}");
-        let gate_commit =
-            commit_tree_with_fallback(root, &tree_sha, &main_head, &branch_head, &gate_msg)?;
+        let gate_commit = commit_tree_with_fallback(
+            root,
+            &tree_sha,
+            &main_head,
+            &branch_head,
+            "Test integrated changes",
+        )?;
 
         let base_dir = normalize_relative_dir(worktree_dir);
         let gate_rel = format!("{base_dir}/_gate_{task_id}");
@@ -383,9 +387,17 @@ pub fn merge_task_branch_gated_locked(
         ));
     }
 
-    let message = format!("hypercoop: complete {task_id} - {description}");
-    let merge_output =
-        run_git_with_identity_fallback(root, &["merge", "--no-ff", &branch_head, "-m", &message])?;
+    let merge_output = run_git_with_identity_fallback(
+        root,
+        &[
+            "merge",
+            "--no-ff",
+            "--no-log",
+            &branch_head,
+            "-m",
+            "Merge changes",
+        ],
+    )?;
     if !merge_output.status.success() {
         let msg = if merge_in_progress(root)? {
             let details = merge_conflict_details(root, &merge_output);
@@ -639,18 +651,18 @@ fn apply_identity_fallback(root: &Path, cmd: &mut Command) {
 
     if !has_name {
         if std::env::var_os("GIT_AUTHOR_NAME").is_none() {
-            cmd.env("GIT_AUTHOR_NAME", "Hypercoop");
+            cmd.env("GIT_AUTHOR_NAME", "Local Integration");
         }
         if std::env::var_os("GIT_COMMITTER_NAME").is_none() {
-            cmd.env("GIT_COMMITTER_NAME", "Hypercoop");
+            cmd.env("GIT_COMMITTER_NAME", "Local Integration");
         }
     }
     if !has_email {
         if std::env::var_os("GIT_AUTHOR_EMAIL").is_none() {
-            cmd.env("GIT_AUTHOR_EMAIL", "hypercoop@localhost");
+            cmd.env("GIT_AUTHOR_EMAIL", "integration@localhost");
         }
         if std::env::var_os("GIT_COMMITTER_EMAIL").is_none() {
-            cmd.env("GIT_COMMITTER_EMAIL", "hypercoop@localhost");
+            cmd.env("GIT_COMMITTER_EMAIL", "integration@localhost");
         }
     }
 }

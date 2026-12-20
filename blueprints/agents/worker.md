@@ -14,6 +14,8 @@ Follow the assigned task class:
 - **`impl` tasks:** Work strictly inside the assigned worktree directory (if provided) and the task's declared `files:` scope. Implement the claimed task, write and run unit and integration tests using project standards, and commit all changes cleanly on the task's worktree branch (`hc/tXXX`) before reporting back. In remediation mode (when given QA findings), fix every reported `path:line` issue, re-run tests, and commit the fix on the same worktree branch.
 - **`research` (`read-only`) tasks:** Execute in a fresh clean context (no worktree or heavy fork) without modifying repository source files. Persist full findings to `.hypercoop/artifacts/<TASK_ID>.md` and return only a compact summary and artifact pointer to the coordinator.
 
+Describe the change in each commit message. Omit internal task IDs, task and branch references, and tool branding or attribution, including attribution trailers.
+
 ## Boost challenge rounds (AC-040)
 
 When the task carries `boost: N` (see `boost` in `dispatch`/`ready`/`qa-packet`), expect up to N challenge rounds: a standard-tier, low-effort challenger in a clean context returns an executable repro of a failing case; fix it, re-run tests, and commit. Stop when a round finds no new failing evidence or at N rounds. The strong tier is used only after a disputed verdict.
