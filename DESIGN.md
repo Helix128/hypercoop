@@ -1,6 +1,6 @@
 ---
 name: Hypercoop
-description: Read-only live session dashboard; an integrator's triage desk over the task graph.
+description: A local delivery board and shared-session dependency map for Hypercoop.
 colors:
   aubergine-ground: "#14111f"
   night-panel: "#191526"

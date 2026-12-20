@@ -4,6 +4,14 @@
 
 Release `v1.0.0` includes discovery, task planning, review, integration, and the three named skills below. After upgrading from an earlier release, run `hypercoop init` again for your client to install them. They are instructions your coding agent loads. They do not add CLI subcommands or replace native slash commands. Ask for a skill by its full name in chat.
 
+## From ready to runnable
+
+Open the project with `hypercoop dashboard` or ask the agent to open the local board. Start with Ready or Needs you. Each build task should describe an outcome you can try, the smallest write scope that delivers it, and the acceptance check. If the first runnable result needs several tightly coupled changes, keep one owner for that slice.
+
+Create a `class: research` task when an unknown changes a concrete decision. State the question in the title or acceptance criteria, timebox the investigation, and write the conclusion, primary source links, limits and next check in `.hypercoop/artifacts/<TASK_ID>.md`. Add it to `depends:` only if the build must wait for the decision.
+
+Use separate worktrees for independent writers. File overlap, directory overlap, and unscoped implementation claims constrain concurrency. Ship a small tested increment, then revisit the plan. Read the [research and comparisons](research/local-delivery.md) for the origin and limits of these defaults.
+
 ## Grill Me
 
 You can also ask the discovery skill to use grill mode. Both follow the same default limit of 12 questions. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
@@ -33,24 +41,15 @@ Some clients, such as OpenCode, run subagents in the background. The lead starts
 The discovery skill writes numbered, testable criteria to `docs/PRD.md` and the interface choices to `docs/ARCHITECTURE.md`. The following excerpt from `docs/TASKS.md` assumes those three criteria already exist.
 
 ```text
-- [ ] T001: Add token-bucket limiter | depends: - | accepts: AC-001 | files: src/limiter.rs
+- [ ] T001: Pick a limiter and serve an observable HTTP 429 in the test route | depends: T004 | accepts: AC-001 | files: src/limiter.rs
 - [ ] T002: Wire limiter into middleware | depends: T001 | accepts: AC-002 | files: src/middleware.rs
 - [ ] T003: Document limits in the API guide | depends: - | accepts: AC-003 | files: docs/api.md
-- [ ] T004: Survey existing limiter crates | depends: - | accepts: AC-001 | class: research
+- [ ] T004: Check which existing limiter supports the test clock and record the choice | depends: - | accepts: AC-001 | class: research
 ```
 
-Run `hypercoop validate` to check the task graph and acceptance references. In strict mode only a human can approve the contracts. In auto mode valid contracts can proceed. A typical `hypercoop dispatch` result looks like this.
+Run `hypercoop validate` to check the task graph and acceptance references. In strict mode only a human can approve the contracts. In auto mode valid contracts can proceed.
 
-```text
-priority: balanced | tasks: 4/4 | critical_path: 2 | waves: 2
-impl: strategy=parallel_waves, order=producer_to_consumer, cap=4, tasks=3, max_width=2, gain=1
-impl_tiers: worker=standard, qa=standard, escalation=strong, worker_effort=medium, qa_effort=medium
-impl_reason: disjoint explicit-files impl waves (width=2, gain=1); producer-to-consumer cap=4
-research: cap=12, tasks=1, model_tier=cheapest_viable, effort=low, context=fresh_clean, no_heavy_fork=true
-research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=low, retry=delta, escalate=standard
-```
-
-T001 and T003 can use separate worktrees. T002 waits for T001. T004 is read-only research, with findings in `.hypercoop/artifacts/T004.md`. The client may impose tighter limits than the plan recommends.
+Run `hypercoop dispatch` to see which tasks can run concurrently. T003 can use a separate worktree while T004 investigates the clock requirement. T001 starts once the decision is available. T002 then reuses T001's integrated implementation. The client may impose tighter limits than the plan recommends.
 
 ## Challenge a change
 

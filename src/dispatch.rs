@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{self, Config, DispatchPriority},
     contracts,
-    specs::{Task, TaskClass, compute_waves, critical_path_len, files_overlap},
+    specs::{Task, TaskClass, compute_waves, critical_path_len, tasks_conflict_for_class},
 };
 
 pub const ARTIFACTS_DIR: &str = ".hypercoop/artifacts";
@@ -538,10 +538,10 @@ fn compute_impl_critical_path(pending: &[Task], waves: &[Vec<&Task>]) -> usize {
 fn partition_disjoint_impl_groups(tasks: &[&Task]) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<&Task>> = Vec::new();
     for &task in tasks {
-        if let Some(group) = groups.iter_mut().find(|g| {
-            !g.iter()
-                .any(|other| files_overlap(&task.files, &other.files))
-        }) {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|g| !g.iter().any(|other| tasks_conflict_for_class(task, other)))
+        {
             group.push(task);
         } else {
             groups.push(vec![task]);
@@ -561,9 +561,9 @@ fn maximum_disjoint_width(tasks: &[&Task]) -> usize {
     let mut conflict = vec![vec![false; n]; n];
     for i in 0..n {
         for j in (i + 1)..n {
-            let overlaps = files_overlap(&tasks[i].files, &tasks[j].files);
-            conflict[i][j] = overlaps;
-            conflict[j][i] = overlaps;
+            let conflicts = tasks_conflict_for_class(tasks[i], tasks[j]);
+            conflict[i][j] = conflicts;
+            conflict[j][i] = conflicts;
         }
     }
 

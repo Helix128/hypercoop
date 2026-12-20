@@ -1,7 +1,6 @@
 'use strict';
-// Read-only session dashboard. Renders /api/v1/dashboard/state and re-reads it
-// whenever the event stream reports a new version. All server text goes
-// through textContent; the map is built from DOM-created SVG nodes.
+// Renders the local project or shared session snapshot. Local boards poll;
+// shared dashboards refresh when the event stream reports a new version.
 
 const SVG = 'http://www.w3.org/2000/svg';
 const STALL_FLOOR = 45 * 60;
@@ -63,7 +62,21 @@ function parseLayout(text, ids) {
 }
 // pure helpers end
 
-const ORDER = ['blocked', 'ready', 'claimed', 'integrated'];
+const ORDER = ['ready', 'claimed', 'review', 'blocked', 'integrated'];
+const PHASE = {
+  review: 'Ready to integrate',
+  needs_fix: 'Changes requested',
+  merge_conflict: 'Merge conflict',
+  escalated: 'Needs a decision',
+};
+const columnFor = (task) => task.status === 'claimed' && task.phase === 'review' ? 'review' : task.status;
+const statusLabel = (task) => PHASE[task.phase] || STATUS[task.status].label;
+
+function matchesTask(task, words, kind, milestone) {
+  const terms = [task.id, task.description, task.owner, task.milestone, ...task.files].join(' ').toLowerCase();
+  return (!kind || task.class === kind) && (!milestone || milestone === task.milestone)
+    && words.every((word) => terms.includes(word));
+}
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, className, text) => {
@@ -85,7 +98,7 @@ const ui = {
   unseen: new Set(),
   selected: null,
   member: null,
-  mode: 'map',
+  mode: 'board',
   activeNode: null,
   returnFocus: null,
   nodes: new Map(),
@@ -110,6 +123,8 @@ const nd = (value) => (missing(value) ? 'n/d' : String(value));
 let source = null;
 let lastLoad = 0;
 let pending = null;
+let localPolling = null;
+let localSnapshot = null;
 let invitationCountdown = null;
 let invitationRequestId = 0;
 let rotationPending = false;
@@ -236,15 +251,17 @@ function attention(view, model) {
   const items = [];
   for (const task of view.tasks) {
     const onPath = model.critical.has(task.id);
-    if (model.stalled(task)) {
-      items.push({ task, rank: 0, tone: 'alert', reason: `Stalled ${duration(model.age(task))}`, weight: model.age(task) });
+    if (task.phase && PHASE[task.phase]) {
+      items.push({ task, rank: 0, tone: task.phase === 'review' ? 'calm' : 'alert', reason: PHASE[task.phase], weight: 0 });
+    } else if (model.stalled(task)) {
+      items.push({ task, rank: 1, tone: 'alert', reason: `Stalled ${duration(model.age(task))}`, weight: model.age(task) });
     } else if (task.status === 'ready' && onPath) {
-      items.push({ task, rank: 1, tone: 'alert', reason: 'Ready, unclaimed, and the finish waits on it', weight: model.unlocks.get(task.id).length });
+      items.push({ task, rank: 2, tone: 'alert', reason: 'Ready on the critical path', weight: model.unlocks.get(task.id).length });
     } else if (task.status === 'claimed' && onPath) {
-      items.push({ task, rank: 2, tone: 'calm', reason: 'In progress on the critical path', weight: model.age(task) ?? 0 });
+      items.push({ task, rank: 3, tone: 'calm', reason: 'In progress on the critical path', weight: model.age(task) ?? 0 });
     } else if (task.status === 'ready') {
       const count = model.unlocks.get(task.id).length;
-      items.push({ task, rank: 3, tone: 'calm', reason: 'Ready, nobody has claimed it', weight: count });
+      items.push({ task, rank: 4, tone: 'calm', reason: 'Ready to start', weight: count });
     }
   }
   return items.sort((a, b) => a.rank - b.rank || b.weight - a.weight || a.task.id.localeCompare(b.task.id));
@@ -270,19 +287,20 @@ function glyph(status, large = false) {
 function taskMeta(task, model) {
   const parts = [];
   if (task.status === 'claimed') {
-    parts.push(model.holderName(task));
+    if (task.holder || task.owner) parts.push(model.holderName(task));
     if (task.client) parts.push(task.client);
     const age = model.age(task);
-    parts.push(age === null ? 'time unknown' : duration(age));
+    if (age !== null) parts.push(duration(age));
   } else if (task.status === 'integrated') {
     if (task.integrated_by) parts.push(`by ${model.names.get(task.integrated_by) || task.integrated_by}`);
     if (task.commit) parts.push(task.commit.slice(0, 7));
   } else if (task.status === 'blocked') {
     const waiting = task.dependencies.filter((d) => model.byId.get(d)?.status !== 'integrated');
-    parts.push(`waits on ${waiting.join(', ')}`);
+    if (waiting.length) parts.push(`Waits on ${waiting.join(', ')}`);
+    else if (task.state_note) parts.push(task.state_note);
   } else {
     const next = model.unlocks.get(task.id);
-    parts.push(next.length ? `unblocks ${next.join(', ')}` : 'nothing waits on it');
+    if (next.length) parts.push(`Unlocks ${next.join(', ')}`);
   }
   return parts;
 }
@@ -330,7 +348,7 @@ function row(task, model, reason, tone) {
   }
   button.append(head, meta);
   const percent = progressPercent(task);
-  if (percent !== null) {
+  if (percent !== null && task.status !== 'integrated') {
     const line = el('span', 'row-progress');
     line.append(progressBar(task), el('span', '', `${percent}% ${progressLabel(task)}`));
     button.append(line);
@@ -351,23 +369,34 @@ function render(changed = false) {
   const focusKey = focused ? [focused.closest('#queue, #board')?.id, focused.dataset.id] : null;
   const model = ui.model = derive(view);
   $('session-name').textContent = view.name;
-  $('session-repo').textContent = view.repository;
+  $('session-repo').textContent = view.repository === view.name ? '' : view.repository;
+  $('board-scope').textContent = view.local ? 'Local project' : 'Shared session';
+  $('logout').hidden = Boolean(view.local);
+  $('team-section').hidden = Boolean(view.local && !view.members.length);
+  $('team-title').textContent = view.local ? 'Owners' : 'Team';
+  $('board-notice').textContent = view.notice || '';
+  $('board-notice').hidden = !view.notice;
+  if (ui.member && !view.members.some((member) => member.id === ui.member)) ui.member = null;
   document.title = `${view.name} · Hypercoop`;
 
   const done = view.tasks.filter((t) => t.status === 'integrated').length;
   const label = $('progress-label');
   label.replaceChildren(el('strong', '', `${done} of ${view.tasks.length}`), ' integrated');
   const run = $('progress-run');
-  run.replaceChildren(...[...view.tasks]
-    .sort((a, b) => ORDER.indexOf(b.status) - ORDER.indexOf(a.status))
-    .slice(0, 40)
-    .map((task) => { const li = el('li'); li.append(glyph(task.status)); return li; }));
+  run.max = Math.max(1, view.tasks.length);
+  run.value = done;
 
   renderRevision(view);
   renderQueue(view, model);
   renderTeam(view, model);
   renderCapacity(view);
   renderMap(view, model);
+  const milestones = [...new Set(view.tasks.map((task) => task.milestone).filter(Boolean))].sort();
+  const milestone = $('task-milestone');
+  const current = milestone.value;
+  milestone.replaceChildren(new Option('All milestones', ''), ...milestones.map((name) => new Option(name, name)));
+  if (milestones.includes(current)) milestone.value = current;
+  $('milestone-filter').hidden = !milestones.length;
   renderBoard(view, model, changed);
   renderInspector();
   renderChanges();
@@ -382,7 +411,7 @@ function renderChanges() {
 
 function renderRevision(view) {
   const button = $('revision');
-  const known = Number.isFinite(view.plan_revision);
+  const known = !view.local && Number.isFinite(view.plan_revision);
   button.hidden = !known;
   if (!known) { $('history').hidden = true; return; }
   button.textContent = `Plan revision ${view.plan_revision}`;
@@ -402,21 +431,24 @@ function renderRevision(view) {
 
 function renderQueue(view, model) {
   const items = attention(view, model);
+  const top = items.slice(0, 6);
   $('queue-count').textContent = items.length ? String(items.length) : '';
   $('queue-empty').hidden = items.length > 0 || view.tasks.length === 0;
-  $('queue').replaceChildren(...items.map(({ task, reason, tone }) => {
+  $('queue-empty').textContent = 'Nothing needs attention right now.';
+  $('queue').replaceChildren(...top.map(({ task, reason, tone }) => {
     const li = el('li');
     li.append(row(task, model, reason, tone));
     return li;
   }));
   if (view.tasks.length && view.tasks.every((t) => t.status === 'integrated')) {
     $('queue-empty').hidden = false;
-    $('queue-empty').textContent = 'Every task is integrated. The session is finished.';
+    $('queue-empty').textContent = 'Every task is integrated.';
   }
 }
 
 function renderTeam(view, model) {
   const team = $('team');
+  const focusedOwner = document.activeElement?.dataset.owner;
   const host = view.role === 'host';
   $('host-actions').hidden = !host;
   team.replaceChildren(...view.members.map((member) => {
@@ -425,10 +457,10 @@ function renderTeam(view, model) {
     const clients = [...new Set(held.map((t) => t.client).filter(Boolean))];
     const button = el('button', 'member');
     button.type = 'button';
+    button.dataset.owner = member.id;
     button.setAttribute('aria-pressed', String(ui.member === member.id));
     const name = el('span', 'member-name', member.owner || member.id);
-    const role = el('span', 'member-role', member.role ? ` ${member.role}` : '');
-    name.append(role);
+    if (!view.local && member.role) name.append(el('span', 'member-role', ` ${member.role}`));
     const load = el('span', 'load');
     load.setAttribute('aria-hidden', 'true');
     const slots = Math.max(3, held.length);
@@ -468,6 +500,7 @@ function renderTeam(view, model) {
     }
     return li;
   }));
+  if (focusedOwner) team.querySelector(`[data-owner="${CSS.escape(focusedOwner)}"]`)?.focus({ preventScroll: true });
   const revoked = view.revoked || [];
   $('revoked').hidden = revoked.length === 0;
   $('revoked-count').textContent = String(revoked.length);
@@ -612,7 +645,7 @@ function renderCapacity(view) {
   const section = $('capacity');
   const limit = Number(view.member_limit);
   const max = Number(view.member_limit_max);
-  if (!Number.isInteger(limit) || !Number.isInteger(max)) {
+  if (view.local || !Number.isInteger(limit) || !Number.isInteger(max)) {
     section.hidden = true;
     return;
   }
@@ -1073,30 +1106,53 @@ function applyFocus() {
   }
 }
 
-function renderBoard(view, model, changed) {
+function renderBoard(view, model, changed = false) {
   const board = $('board');
+  const query = $('task-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const kind = $('task-class').value;
+  const milestone = $('task-milestone').value;
+  const filtered = query.length || kind || milestone || ui.member;
+  const tasks = view.tasks.filter((task) => matchesTask(task, query, kind, milestone)
+    && (!ui.member || task.holder === ui.member || task.integrated_by === ui.member));
+  const feedback = $('board-feedback');
+  feedback.textContent = filtered
+    ? (tasks.length ? `${tasks.length} of ${view.tasks.length} tasks match` : 'No matching tasks. Try a different search or filter.')
+    : '';
+  feedback.hidden = !filtered;
+  const columns = ORDER.filter((status) => status !== 'review' || view.local);
+  const signature = columns.join(',');
   const update = () => {
-    if (!board.childElementCount) {
-      for (const status of ORDER) {
+    if (board.dataset.columns !== signature) {
+      board.dataset.columns = signature;
+      board.classList.toggle('has-review', Boolean(view.local));
+      board.replaceChildren();
+      ui.cards.clear();
+      for (const status of columns) {
         const column = el('section', 'column');
         column.dataset.status = status;
         const heading = el('h3');
-        heading.append(glyph(status), STATUS[status].label, el('span', 'count'));
-        column.append(heading, el('ol'), el('p', 'column-empty', 'None'));
+        heading.append(glyph(status === 'review' ? 'claimed' : status),
+          status === 'review' ? 'Ready to integrate' : STATUS[status].label, el('span', 'count'));
+        column.append(heading, el('ol'), el('p', 'column-empty', 'No tasks'));
         board.append(column);
       }
     }
     const keep = new Set();
-    for (const status of ORDER) {
+    for (const status of columns) {
       const column = board.querySelector(`[data-status="${status}"]`);
-      const tasks = view.tasks.filter((t) => t.status === status);
-      column.querySelector('.count').textContent = String(tasks.length);
-      column.querySelector('.column-empty').hidden = tasks.length > 0;
+      const entries = tasks.filter((task) => (view.local ? columnFor(task) : task.status) === status);
+      if (status === 'integrated') entries.sort((a, b) => (b.integrated_at || 0) - (a.integrated_at || 0));
+      column.querySelector('.count').textContent = String(entries.length);
+      column.querySelector('.column-empty').hidden = entries.length > 0;
       const list = column.querySelector('ol');
-      for (const task of tasks) {
+      for (const task of entries) {
         keep.add(task.id);
         let item = ui.cards.get(task.id);
-        const fresh = row(task, model, model.stalled(task) ? `Stalled ${duration(model.age(task))}` : '', 'alert');
+        const phase = task.phase !== 'review' ? PHASE[task.phase] : '';
+        const reason = phase || (model.stalled(task) && task.phase !== 'review' ? `Stalled ${duration(model.age(task))}` : '');
+        const fresh = row(task, model, reason, 'alert');
+        fresh.querySelector('.row-head').prepend(el('span', 'card-type', task.class === 'research' ? 'Research' : 'Build'));
+        if (task.milestone) fresh.querySelector('.row-meta').prepend(el('span', '', task.milestone));
         if (!item) { item = el('li'); ui.cards.set(task.id, item); }
         item.replaceChildren(fresh);
         list.append(item);
@@ -1104,9 +1160,54 @@ function renderBoard(view, model, changed) {
     }
     for (const [id, item] of ui.cards) if (!keep.has(id)) { item.remove(); ui.cards.delete(id); }
   };
-  const animate = changed && !board.hidden && board.childElementCount && board.startViewTransition && !reduceMotion.matches;
+  const animate = changed && !board.contains(document.activeElement) && !board.hidden
+    && board.childElementCount && board.startViewTransition && !reduceMotion.matches;
   if (animate) board.startViewTransition(update).ready.catch(() => {});
   else update();
+}
+
+function renderNextStep(task, model) {
+  const section = $('inspect-next');
+  section.hidden = !ui.view.local || task.status === 'integrated';
+  if (section.hidden) return;
+  let action = 'Continue in the claimed task workspace and run its acceptance checks.';
+  let command = '';
+  if (task.phase === 'review') {
+    action = 'QA passed. Integrate after running the project checks.';
+    command = `hypercoop complete ${task.id}`;
+  } else if (task.phase === 'needs_fix') {
+    action = task.state_note || 'Resume the claim and address the requested changes in its existing workspace.';
+    command = `hypercoop claim ${task.id}`;
+  } else if (task.phase === 'merge_conflict' || task.phase === 'escalated') {
+    action = task.state_note || 'Inspect the task state before continuing.';
+  } else if (task.status === 'ready') {
+    action = task.class === 'research' ? 'Claim this question. Record the evidence and the decision it changes.'
+      : 'Claim the task, then make the smallest change you can verify.';
+    command = `hypercoop claim ${task.id}`;
+  } else if (task.status === 'blocked') {
+    const deps = task.dependencies.filter((id) => model.byId.get(id)?.status !== 'integrated');
+    action = task.state_note || (deps.length ? `Finish ${deps.join(', ')} first.` : 'Check the project plan for blockers.');
+  }
+  $('inspect-action').textContent = action;
+  $('inspect-command-row').hidden = !command;
+  if ($('inspect-command').textContent !== command) {
+    $('inspect-command').textContent = command;
+    $('copy-feedback').textContent = '';
+  }
+}
+
+function renderEvidence(entries) {
+  const available = entries || [];
+  const container = $('inspect-evidence');
+  $('inspect-evidence-section').hidden = available.length === 0;
+  const snapshot = JSON.stringify(available);
+  if (container.dataset.snapshot === snapshot) return;
+  container.dataset.snapshot = snapshot;
+  container.replaceChildren(...available.map((entry) => {
+    const details = el('details');
+    details.append(el('summary', '', entry.id), el('code', '', entry.path), el('pre', '', entry.text));
+    return details;
+  }));
 }
 
 // Criterion text is not tracked when the session lacks the PRD wording: report n/d.
@@ -1127,12 +1228,12 @@ function renderInspector() {
   $('inspect-glyph').dataset.status = task.status;
   $('inspect-id').textContent = task.id;
   const age = model.age(task);
-  $('inspect-status').textContent = age === null ? STATUS[task.status].label : `${STATUS[task.status].since} for ${duration(age)}`;
+  $('inspect-status').textContent = [statusLabel(task), age === null ? '' : duration(age)].filter(Boolean).join(' · ');
   $('inspect-title').textContent = task.description;
 
   const flag = $('inspect-flag');
   const onPath = model.critical.has(task.id);
-  if (model.stalled(task)) {
+  if (model.stalled(task) && !PHASE[task.phase]) {
     flag.hidden = false;
     flag.dataset.tone = 'alert';
     flag.textContent = `Claimed ${duration(age)} ago, past the ${duration(model.stallAfter)} mark for this session.`;
@@ -1148,20 +1249,22 @@ function renderInspector() {
     flag.hidden = true;
   }
 
+  renderNextStep(task, model);
+  renderEvidence(task.evidence);
   const facts = [];
+  if (task.worktree) facts.push(['Worktree', task.worktree, false, true]);
+  if (task.branch) facts.push(['Branch', task.branch, false, true]);
   facts.push(['Kind', task.class === 'research' ? 'Research' : 'Build']);
-  facts.push(['Status', STATUS[task.status].label]);
-  facts.push(['Time in state', age === null ? 'Not recorded' : duration(age), model.stalled(task)]);
+
   if (task.status === 'claimed') {
-    facts.push(['Held by', model.holderName(task)]);
-    facts.push(['Using', task.client && task.client !== 'unknown' ? task.client : 'Not reported']);
+    if (task.client && task.client !== 'unknown') facts.push(['Client', task.client]);
   }
   if (task.status === 'integrated') {
     facts.push(['Integrated by', task.integrated_by ? model.names.get(task.integrated_by) || task.integrated_by : 'Not recorded']);
     facts.push(['Commit', task.commit || 'Not recorded', false, Boolean(task.commit)]);
   }
   facts.push(['Critical path', onPath ? 'Yes' : 'No']);
-  facts.push(['Class', task.class || 'n/d']);
+
   facts.push(['Milestone', missing(task.milestone) ? 'None' : task.milestone]);
   facts.push(['Boost rounds', nd(task.boost)]);
   facts.push(['Owner', task.owner || (task.status === 'claimed' ? model.holderName(task) : 'Unclaimed')]);
@@ -1184,10 +1287,6 @@ function renderInspector() {
   const criteria = Array.isArray(task.criteria) && task.criteria.length
     ? task.criteria
     : task.acceptance.map((id) => ({ id, text: null }));
-  const checks = criteria.length;
-  $('inspect-acceptance-note').textContent = checks
-    ? `Accepted when it meets ${checks === 1 ? 'this criterion' : `these ${checks} criteria`} from the product spec:`
-    : 'No acceptance criteria listed.';
   $('inspect-acceptance').replaceChildren(...criteria.map((c) => {
     const li = el('li', 'criterion');
     li.append(el('strong', '', c.id));
@@ -1262,11 +1361,11 @@ function select(id, { fly = false, from = null } = {}) {
   if (!ui.model?.byId.has(id)) return;
   if (!ui.selected) ui.returnFocus = from;
   ui.selected = id;
-  ui.member = null;
+  if (ui.mode === 'map') ui.member = null;
   markSeen(id);
-  for (const node of document.querySelectorAll('.row[aria-current], .member[aria-pressed="true"]')) {
-    if (node.classList.contains('row')) node.removeAttribute('aria-current');
-    else node.setAttribute('aria-pressed', 'false');
+  for (const node of document.querySelectorAll('.row[aria-current]')) node.removeAttribute('aria-current');
+  if (!ui.member) {
+    for (const button of $('team').querySelectorAll('.member[aria-pressed="true"]')) button.setAttribute('aria-pressed', 'false');
   }
   for (const node of document.querySelectorAll(`.row[data-id="${CSS.escape(id)}"]`)) node.setAttribute('aria-current', 'true');
   for (const [key, node] of ui.nodes) node.setAttribute('aria-selected', String(key === id));
@@ -1274,7 +1373,7 @@ function select(id, { fly = false, from = null } = {}) {
   applyFocus();
   if (fly) flyTo(id);
   else if (ui.mode === 'map') panIntoView(id);
-  if (matchMedia('(max-width: 900px)').matches) $('inspect-close').focus();
+  if (from) $('inspect-close').focus({ preventScroll: true });
 }
 
 // Centers the node, keeping the current zoom.
@@ -1297,6 +1396,11 @@ function closeInspector() {
   const back = ui.returnFocus;
   ui.returnFocus = null;
   if (back?.isConnected) back.focus();
+  else if (back?.dataset.id) {
+    const id = CSS.escape(back.dataset.id);
+    const visible = document.querySelector(`#board:not([hidden]) .row[data-id="${id}"], #queue .row[data-id="${id}"]`);
+    (visible || $(ui.mode === 'board' ? 'view-board' : 'view-map')).focus();
+  }
 }
 
 function focusMember(id) {
@@ -1307,6 +1411,7 @@ function focusMember(id) {
   }
   for (const button of $('team').querySelectorAll('.member')) button.setAttribute('aria-pressed', 'false');
   renderTeam(ui.view, ui.model);
+  if (ui.mode === 'board') renderBoard(ui.view, ui.model);
   applyFocus();
   const first = ui.view.tasks.find((t) => t.status === 'claimed' && t.holder === ui.member)
     || ui.view.tasks.find((t) => t.integrated_by === ui.member);
@@ -1319,7 +1424,10 @@ function setMode(mode) {
   $('view-board').setAttribute('aria-pressed', String(mode === 'board'));
   $('map').hidden = mode !== 'map';
   $('board').hidden = mode !== 'board';
-  $('map-tools').hidden = mode !== 'map';
+  for (const id of ['map-tools', 'map-legend', 'edge-toggles']) $(id).hidden = mode !== 'map';
+  $('board-filters').hidden = mode !== 'board';
+  $('board-feedback').hidden = mode !== 'board' || !$('board-feedback').textContent;
+  if (mode === 'board' && ui.view) renderBoard(ui.view, ui.model);
   if (mode === 'map' && ui.needFit) fit();
   if (mode === 'map' && ui.selected) flyTo(ui.selected);
 }
@@ -1388,6 +1496,7 @@ async function load() {
     response = await fetch('/api/v1/dashboard/state', { cache: 'no-store' });
   } catch {
     setLive('reconnecting', 'Server unreachable');
+    if (!ui.shown) setTimeout(load, 3000);
     return;
   }
   if (response.status === 401) {
@@ -1400,6 +1509,13 @@ async function load() {
     return;
   }
   const view = await response.json();
+  if (view.local) {
+    setLive('live', 'Live');
+    if (!localPolling) localPolling = setInterval(() => { if (!document.hidden) load(); }, 3500);
+    const snapshot = JSON.stringify(view);
+    if (snapshot === localSnapshot) return;
+    localSnapshot = snapshot;
+  }
   if (ui.view && (ui.view.name !== view.name || ui.view.member_id !== view.member_id)) {
     invalidateInvitationRequests();
     resetCapacityForm();
@@ -1407,20 +1523,21 @@ async function load() {
   trackChanges(view);
   ui.view = view;
   $('signin').hidden = true;
+  $('startup').hidden = true;
   $('desk').hidden = false;
   const first = !ui.shown;
   render(true);
   ui.shown = true;
   if (first) fit();
   // A #T012 style link opens straight onto that task.
-  const linked = decodeURIComponent(location.hash.slice(1));
-  if (first && linked === 'board') setMode('board');
+  const linked = location.hash.slice(1);
+  if (first && linked === 'map') setMode('map');
   if (first && ui.model.byId.has(linked)) select(linked, { fly: true });
-  connect();
+  if (!view.local) connect();
 }
 
 function trackChanges(view) {
-  const next = new Map(view.tasks.map((t) => [t.id, `${t.status}|${t.holder || ''}`]));
+  const next = new Map(view.tasks.map((t) => [t.id, `${t.status}|${t.phase || ''}|${t.holder || ''}`]));
   if (ui.previous && ui.view?.name === view.name) {
     for (const [id, key] of next) if (ui.previous.get(id) !== key) ui.unseen.add(id);
   }
@@ -1455,10 +1572,12 @@ function refresh() {
 
 function setLive(state, text) {
   $('live').dataset.state = state;
-  $('live-text').textContent = text;
+  if ($('live-text').textContent !== text) $('live-text').textContent = text;
+  if (!$('startup').hidden && state === 'reconnecting') $('startup').textContent = text;
 }
 
 function showSignIn(message = '') {
+  $('startup').hidden = true;
   if (source) { source.close(); source = null; }
   invalidateInvitationRequests();
   resetCapacityForm();
@@ -1578,6 +1697,19 @@ $('revision').addEventListener('click', () => {
   $('revision').setAttribute('aria-expanded', String(open));
 });
 $('view-board').addEventListener('click', () => setMode('board'));
+for (const id of ['task-search', 'task-class', 'task-milestone']) {
+  $(id).addEventListener('input', () => { if (ui.view) renderBoard(ui.view, ui.model); });
+}
+$('copy-command').addEventListener('click', async () => {
+  const command = $('inspect-command').textContent;
+  if (!command) return;
+  try {
+    await navigator.clipboard.writeText(command);
+    $('copy-feedback').textContent = 'Command copied';
+  } catch {
+    $('copy-feedback').textContent = 'Select the command to copy it.';
+  }
+});
 $('inspect-close').addEventListener('click', closeInspector);
 $('map-svg').addEventListener('keydown', spatialMove);
 document.addEventListener('keydown', (event) => {

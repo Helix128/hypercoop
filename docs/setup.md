@@ -75,7 +75,7 @@ OpenCode runs subagents in the background. The lead starts every worker of a wav
 
 ## Dashboard opening
 
-With a linked session, `hypercoop mcp` opens the dashboard once per session every 12 hours when the agent starts. To turn this off, set `[dashboard] auto_open = false` in `.hypercoop/config.toml` (default `true`). `HYPERCOOP_NO_BROWSER`, `CI`, and a Linux session without a display also skip it. See [Open the dashboard](sessions.md#open-the-dashboard).
+Run `hypercoop dashboard` from the project, or explicitly ask your agent to open it. The local dashboard requires a browser and uses loopback without a login. Use `hypercoop session open` for the separate shared view. See [Open the dashboard](sessions.md#open-the-dashboard).
 
 ## Model and effort per role
 

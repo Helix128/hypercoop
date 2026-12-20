@@ -160,6 +160,7 @@ pub struct ClaimOutcome {
     pub attempts: u32,
     pub resumed: bool,
     pub task: TaskSnapshot,
+    pub research_artifacts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_note: Option<String>,
 }
@@ -239,6 +240,7 @@ pub struct QaAuditPacket {
     pub diff: String,
     pub artifact_path: Option<String>,
     pub artifact_exists: bool,
+    pub research_artifacts: Vec<String>,
     pub test_hints: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boost: Option<crate::dispatch::BoostPlan>,
@@ -246,6 +248,26 @@ pub struct QaAuditPacket {
 
 struct TaskLock {
     path: PathBuf,
+}
+
+struct ClaimsLock {
+    _file: fs::File,
+}
+
+impl ClaimsLock {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        let path = ensure_tasks_dir(root)?.join("claims.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        file.lock()
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        Ok(Self { _file: file })
+    }
 }
 
 impl TaskLock {
@@ -444,6 +466,7 @@ pub fn claim_task(
 ) -> Result<ClaimOutcome, String> {
     validate_task_id(task_id)?;
     let _lock = TaskLock::acquire(root, task_id)?;
+    let _claims_lock = ClaimsLock::acquire(root)?;
 
     let config = config::load(root)?;
     let inspection = contracts::inspect_project(root);
@@ -597,6 +620,7 @@ pub fn claim_task(
         attempts: record.attempts,
         resumed,
         task: TaskSnapshot::from(task),
+        research_artifacts: research_artifacts(root, task, &inspection.tasks),
         snapshot_note,
     })
 }
@@ -739,6 +763,8 @@ pub fn qa_packet(root: &Path, task_id: &str) -> Result<QaAuditPacket, String> {
         (None, false)
     };
 
+    let research_artifacts = research_artifacts(root, task, &inspection.tasks);
+
     let test_hints = derive_test_hints(root, &config);
 
     Ok(QaAuditPacket {
@@ -755,9 +781,25 @@ pub fn qa_packet(root: &Path, task_id: &str) -> Result<QaAuditPacket, String> {
         diff,
         artifact_path,
         artifact_exists,
+        research_artifacts,
         test_hints,
         boost: task.boost.map(crate::dispatch::BoostPlan::new),
     })
+}
+
+fn research_artifacts(root: &Path, task: &Task, tasks: &[Task]) -> Vec<String> {
+    task.dependencies
+        .iter()
+        .filter_map(|dependency| {
+            tasks
+                .iter()
+                .find(|candidate| {
+                    candidate.id == *dependency && candidate.class == TaskClass::Research
+                })
+                .map(|candidate| format!("{ARTIFACTS_DIR}/{}.md", candidate.id))
+        })
+        .filter(|path| is_non_empty_regular_file(&root.join(path)))
+        .collect()
 }
 
 pub fn complete_task(
@@ -1717,6 +1759,58 @@ mod tests {
 
         let allowed = claim_task(dir.path(), "T002", Some("w2"), false, true).unwrap();
         assert_eq!(allowed.task_id, "T002");
+    }
+
+    #[test]
+    fn simultaneous_claims_serialize_overlapping_and_allow_disjoint_scopes() {
+        use std::sync::{Arc, Barrier};
+
+        for (files_b, expected_claims) in [("src/shared.rs", 1), ("src/other.rs", 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            setup_contracts(
+                dir.path(),
+                &format!(
+                    "## Tasks\n- [ ] T001: First | depends: - | accepts: AC-001 | files: src/shared.rs\n- [ ] T002: Second | depends: - | accepts: AC-001 | files: {files_b}\n"
+                ),
+            );
+            let root = dir.path().to_path_buf();
+            let barrier = Arc::new(Barrier::new(3));
+            let claims = ["T001", "T002"].map(|task_id| {
+                let root = root.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    claim_task(&root, task_id, Some("worker"), false, false)
+                })
+            });
+            barrier.wait();
+            let results = claims.map(|claim| claim.join().unwrap());
+            assert_eq!(
+                results.iter().filter(|result| result.is_ok()).count(),
+                expected_claims
+            );
+            if expected_claims == 1 {
+                assert!(results.iter().any(|result| {
+                    result
+                        .as_ref()
+                        .is_err_and(|error| error.contains("overlaps"))
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn project_claim_lock_is_reusable_after_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = ClaimsLock::acquire(dir.path()).unwrap();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join(TASKS_DIR).join("claims.lock"))
+            .unwrap();
+        assert!(file.try_lock().is_err());
+        drop(lock);
+        drop(ClaimsLock::acquire(dir.path()).unwrap());
     }
 
     #[test]

@@ -127,6 +127,37 @@ fn claim_without_snapshot_completes_as_before() {
 }
 
 #[test]
+fn qa_packet_lists_existing_direct_research_dependencies() {
+    let d = repo();
+    let r = d.path();
+    let tasks = r.join("docs/TASKS.md");
+    fs::write(
+        &tasks,
+        concat!(
+            "## Tasks\n",
+            "- [x] T001: Research | depends: - | accepts: AC-001 | class: research\n",
+            "- [x] T002: Other | depends: - | accepts: AC-001 | class: research\n",
+            "- [ ] T003: Implement the decision | depends: T001 | accepts: AC-001 | files: src/a.rs\n",
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(r.join(ARTIFACTS_DIR)).unwrap();
+    fs::write(r.join(ARTIFACTS_DIR).join("T001.md"), "Use option A.\n").unwrap();
+    fs::write(r.join(ARTIFACTS_DIR).join("T002.md"), "Use option B.\n").unwrap();
+
+    let claimed = claim_task(r, "T003", Some("implementer"), false, false).unwrap();
+    assert_eq!(
+        claimed.research_artifacts,
+        vec![".hypercoop/artifacts/T001.md"]
+    );
+    let packet = hypercoop::state::qa_packet(r, "T003").unwrap();
+    assert_eq!(
+        packet.research_artifacts,
+        vec![".hypercoop/artifacts/T001.md"]
+    );
+}
+
+#[test]
 fn dirty_before_claim_unchanged_ok_but_changed_after_rejected() {
     let d = repo();
     let r = d.path();

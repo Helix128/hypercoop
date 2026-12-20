@@ -107,6 +107,14 @@
 - [x] T091: Add `open_dashboard` (MCP) and `hypercoop session open` (CLI) with loopback server autostart from a `local-server.json` record written by `serve`, then open the dashboard automatically when `hypercoop mcp` starts in a linked project (background, once per session per 12 hours, `[dashboard] auto_open`, `HYPERCOOP_NO_BROWSER`, `CI` and display opt-outs), with MCP, CLI and unit tests | depends: - | accepts: AC-058, AC-059 | files: src/local_server.rs, src/lib.rs, src/mcp.rs, src/main.rs, src/config.rs, src/session_client.rs, tests/sessions_mcp.rs, tests/sessions_cli.rs
 - [x] T092: Document opening the dashboard from the agent, automatic opening on agent start and its opt-outs, and loopback server autostart | depends: - | accepts: AC-060 | files: README.md, docs/sessions.md, docs/setup.md
 
+- [x] T093: Research Kanban, agile delivery and task board interaction patterns | depends: - | accepts: AC-064 | files: - | class: research
+- [x] T094: Research Git and GitHub task decomposition, short-lived branches and worktree isolation | depends: - | accepts: AC-064 | files: - | class: research
+- [x] T095: Research AI-assisted development and agent workflows from Chinese and US sources | depends: - | accepts: AC-064 | files: - | class: research
+- [x] T096: Add the standalone explicit-only local dashboard and API | depends: - | accepts: AC-061 | files: src/local_board.rs, src/lib.rs, src/main.rs, src/mcp.rs, src/local_server.rs, src/session_server.rs, tests/local_dashboard.rs, tests/sessions_mcp.rs, tests/sessions_cli.rs
+- [x] T097: Improve the dashboard board and task inspection UX | depends: T093 | accepts: AC-062 | files: src/dashboard/index.html, src/dashboard/app.css, src/dashboard/app.js, tests/dashboard_graph.rs, DESIGN.md, .impeccable/surfaces/src-dashboard-index-html.md
+- [x] T098: Improve task research handoffs and concurrent implementation scoping | depends: T094, T095 | accepts: AC-063 | files: src/specs.rs, src/state.rs, src/dispatch.rs, src/main.rs, tests/research_guard.rs, tests/ab_eval_and_dispatch.rs, blueprints/rules/workflow.md, blueprints/skills/hypercoop-teamwork.md, blueprints/skills/hypercoop-swarm.md, blueprints/agents/researcher.md
+- [x] T099: Synthesize research and document the updated local-first workflow | depends: T093, T094, T095 | accepts: AC-064 | files: docs/research/local-delivery.md, docs/workflows.md, docs/sessions.md, docs/setup.md, README.md, PRODUCT.md
+
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.

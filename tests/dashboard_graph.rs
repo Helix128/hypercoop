@@ -120,3 +120,34 @@ fn criterion_without_text_falls_back_to_nd() {
         Err(_) => eprintln!("node missing: skipped vm check"),
     }
 }
+
+#[test]
+fn local_board_keeps_review_distinct_and_filters_the_same_cards() {
+    let (_, js, _) = assets();
+    let column = js
+        .lines()
+        .find(|line| line.starts_with("const columnFor = "))
+        .unwrap();
+    let start = js.find("function matchesTask(").unwrap();
+    let end = start + js[start..].find("\n}").unwrap() + 2;
+    let script = format!(
+        r#"{column}
+{}
+const task = {{ id: 'T007', description: 'Verify the preview', status: 'claimed',
+  phase: 'review', class: 'impl', milestone: 'Demo', files: ['src/Preview.js'] }};
+if (columnFor(task) !== 'review' ||
+    columnFor({{ ...task, status: 'integrated' }}) !== 'integrated' ||
+    !matchesTask(task, ['t007', 'src/preview'], 'impl', 'Demo') ||
+    matchesTask(task, ['preview'], 'research', '') ||
+    matchesTask(task, ['preview'], '', 'Release')) process.exit(1);
+"#,
+        &js[start..end]
+    );
+    match std::process::Command::new("node")
+        .args(["-e", &script])
+        .status()
+    {
+        Ok(status) => assert!(status.success()),
+        Err(_) => eprintln!("node missing: skipped local-board JS check"),
+    }
+}

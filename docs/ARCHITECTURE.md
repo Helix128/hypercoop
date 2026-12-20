@@ -149,3 +149,7 @@ Config: `RoleClients` gains `opencode: Option<RoleSetting>` with its own model v
 Setup: OpenCode config is JSONC, edited with the `jsonc-parser` crate (`cst` feature) so comments, trailing commas and CRLF survive. Paths: project `opencode.jsonc`, else existing `opencode.json`; global `~/.config/opencode/opencode.jsonc`, else existing `opencode.json`. Equivalence by command basename, as `doctor::hypercoop_command` already does. `src/doctor.rs` gains an `opencode` probe. Installers detect OpenCode by `command -v opencode` or `~/.config/opencode`. A symlinked `~/.config/opencode` is refused by the existing parent checks, as for other clients.
 
 Delegation in OpenCode: subagents start in the background through the `subagent` tool and report when idle; a `sessionID` resumes a child. Workers have `subagent` denied and the lead keeps one coordinating conversation.
+
+## Local delivery workflow
+
+The standalone dashboard reads the existing project contracts and local task records through a loopback-only listener. Shared session state and authorization stay in the existing session server. The board uses existing task types and state transitions, with Git and QA still governing integration. Research artifacts remain per task and are surfaced alongside the work they inform. Concurrent implementation scopes use the same path-conflict predicate in planning and claims.

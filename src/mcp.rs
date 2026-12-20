@@ -96,8 +96,6 @@ impl Context {
 }
 
 pub fn run() -> io::Result<()> {
-    // Opens the dashboard in the background when the project is linked; never touches stdout.
-    hypercoop::local_server::spawn_auto_open(std::path::PathBuf::from("."));
     let (sender, input) = mpsc::channel();
     thread::spawn(move || {
         for line in io::stdin().lock().split(b'\n') {
@@ -966,12 +964,10 @@ fn list_tools() -> Value {
     }
     result["tools"].as_array_mut().unwrap().push(json!({
         "name": "open_dashboard",
-        "description": "Open the shared-session dashboard, signed in, in the human's browser. Uses the session linked to the project; a loopback server that is down is restarted first. Returns the session name, the server origin and whether a browser opened, never a ticket or credential. If no browser opened, tell the human to run `hypercoop session dashboard` in a terminal.",
+        "description": "On request, open the current project's local task dashboard in the human's browser. It runs on loopback and needs no login or shared session. Returns its local URL and whether a browser opened.",
         "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"root": root_property_schema()}},
         "outputSchema": {"type": "object", "required": ["dashboard_opened"], "properties": {
-            "session": {"type": "string"}, "server": {"type": "string"},
-            "dashboard_opened": {"type": "boolean"},
-            "reason": {"enum": ["not_linked", "server_unreachable"]},
+            "url": {"type": "string"}, "local": {"type": "boolean"}, "dashboard_opened": {"type": "boolean"},
             "hint": {"type": "string"}}},
         "annotations": {"readOnlyHint": false}
     }));
@@ -1010,8 +1006,8 @@ fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> Rp
         "open_dashboard" => {
             reject_unknown_keys(args, &["root"])?;
             let root = checked_root(args)?;
-            Ok(match hypercoop::local_server::open_dashboard(root) {
-                Ok(opened) => tool_success(opened.to_json()),
+            Ok(match hypercoop::local_server::open_local_dashboard(root) {
+                Ok(opened) => tool_success(opened),
                 Err(error) => tool_error(&error.to_string()),
             })
         }

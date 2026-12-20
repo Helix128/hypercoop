@@ -88,9 +88,11 @@ The host can run `hypercoop session rotate` to invalidate the previous invitatio
 
 ## Open the dashboard
 
-Ask the agent to “open the dashboard”. The agent calls the `open_dashboard` MCP tool, which takes an optional `root` (the project directory, default the current one). You can also run `hypercoop session open` in the project directory; it takes no arguments. Both mint a single-use sign-in ticket for the session linked to the project and open the browser on it.
+Run `hypercoop dashboard` in your project, or ask the agent to open the dashboard via `open_dashboard` (optional `root`). The local view uses the project's Markdown contracts and task records and works without a login or a shared server. MCP startup leaves browser tabs closed. The terminal command keeps the board alive until you stop it with Ctrl+C. Pass `--no-browser` to print its loopback URL without opening a browser tab.
 
-Both return the session name, the server origin and `dashboard_opened`. When the dashboard did not open, they also return `reason` and `hint`. The CLI prints the session, server, `dashboard_opened` and `reason` lines to standard output and the hint to standard error. `hypercoop session open` exits with a non-zero status whenever the dashboard did not open. Neither the result nor the output ever contains the ticket, the URL fragment or your credential.
+For the authenticated shared view, use `hypercoop session open` in the linked project. That command mints a single-use sign-in ticket and opens the browser on it.
+
+The shared command returns the session name, the server origin and `dashboard_opened`. When the dashboard did not open, they also return `reason` and `hint`. The CLI prints the session, server, `dashboard_opened` and `reason` lines to standard output and the hint to standard error. `hypercoop session open` exits with a non-zero status whenever the dashboard did not open. Neither the result nor the output ever contains the ticket, the URL fragment or your credential.
 
 | `reason` | When | Hint |
 | --- | --- | --- |
@@ -101,21 +103,6 @@ Both return the session name, the server origin and `dashboard_opened`. When the
 When the linked server is on loopback and does not answer `/api/health`, Hypercoop starts it from the record that `hypercoop serve` writes on each loopback start to `<config>/hypercoop/local-server.json` (mode 600). The record holds the listen address, the absolute database path and the absolute admin token file path. It never holds the token. Autostart runs only when the record's listen port matches the linked server's port. Without a record, with a different port, or on Windows, the result is `reason: "server_unreachable"`.
 
 The server starts detached as `hypercoop serve` with the recorded listen address, database and token file. Its output is appended to `<db>.log`, for example `sessions.sqlite.log`. Hypercoop waits at most 5 seconds for `/api/health`.
-
-### Automatic opening
-
-When `hypercoop mcp` starts in a project linked to a session, it opens the signed-in dashboard in a background thread. The server autostart above runs first. The MCP stream is neither delayed nor written to.
-
-The dashboard opens at most once per session every 12 hours, across all MCP processes. A marker file per session under `<config>/hypercoop/` records the last open. Clients that start several MCP processes or reconnect therefore open one tab. If the open fails, the marker is released, so the next agent start tries again.
-
-Automatic opening is skipped when:
-
-- `[dashboard] auto_open = false` is set in `.hypercoop/config.toml` (the default is `true`);
-- `HYPERCOOP_NO_BROWSER` is set;
-- `CI` is set;
-- on Linux, neither `DISPLAY` nor `WAYLAND_DISPLAY` is set.
-
-Failures are silent. Nothing is printed.
 
 ## Dashboard
 
@@ -132,7 +119,7 @@ The dashboard shows:
 - **Needs you:** a ranked list of what deserves attention, each with its reason: stalled claims, ready tasks the finish waits on, in-progress work on the critical path, and ready tasks nobody has claimed.
 - **Team:** each member's role, current load, completed tasks, and the client they work from.
 - **Map:** the task graph from left to right, with the critical path drawn as a thick trunk. Select a task to dim everything except what it waits on and what it unlocks. Tasks added or changed in the latest plan revision are marked. See below for the controls.
-- **Board:** the same tasks in Blocked, Ready, In progress, and Integrated columns.
+- **Board:** the same tasks in Ready, In progress, Blocked, and Integrated columns, with search and filters. The local board also shows Ready to integrate after a QA pass.
 - **Plan revision:** the header shows the current plan revision; select it to open the revision history.
 - **Inspector:** a task's description, status and time in state, holder and client, what it waits on and unlocks, its acceptance criteria IDs, and the files it touches, with its progress bar, note, and a read-only subtask checklist.
 
@@ -146,7 +133,7 @@ Map controls:
 - With the map focused: arrow keys pan, `+` and `-` zoom, `0` fits.
 - Moved nodes are remembered per session in this browser (`localStorage`, no secrets) and never sent to the server. Animations follow the `prefers-reduced-motion` setting.
 
-Changes arrive live over Server-Sent Events, with no polling, and stay marked until you hover, focus, or select them. The dashboard cannot change anything: claims, releases, and completions still go through the CLI or MCP tools.
+Changes arrive live over Server-Sent Events, with no polling, and stay marked until you hover, focus, or select them. Claims, completions and local releases run through the CLI or MCP tools. Session hosts can release shared claims using the host controls.
 
 Each credential can keep up to 4 live dashboard streams open, for example one per tab or screen. Opening another closes that credential's oldest stream, so reloading a page never waits for its previous connection to time out. Revoking a member closes their streams and signs them out.
 

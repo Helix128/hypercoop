@@ -1,28 +1,22 @@
-//! Opening the shared-session dashboard on behalf of the agent: the one-call open (AC-058), the
-//! loopback server autostart it relies on, and the once-per-12-hours open when an agent starts
-//! (AC-059). Nothing here prints; no result carries a ticket, a URL fragment or a credential.
+//! Opening the signed-in shared-session dashboard on explicit request.
 
-use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::{
+    ffi::OsString,
+    fs::OpenOptions,
+    time::{Duration, Instant},
+};
 
+use crate::session_client::{self, ClientError, SharedSession};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
-use crate::config;
-use crate::session_client::{self, ClientError, SharedSession};
 
 const RECORD_FILE: &str = "local-server.json";
 const RECORD_LIMIT: u64 = 4096;
 #[cfg(unix)]
 const HEALTH_WAIT: Duration = Duration::from_secs(5);
-/// A session's dashboard opens by itself at most once in this many seconds.
-pub const AUTO_OPEN_INTERVAL: u64 = 12 * 60 * 60;
-const LOCK_WAIT: Duration = Duration::from_secs(15);
 
 /// What `hypercoop serve` writes on each loopback start so a dead local server can be restarted.
 /// It holds paths and the listen address, never the admin token itself.
@@ -251,142 +245,22 @@ pub fn open_dashboard(root: &Path) -> Result<Opened, ClientError> {
     ))
 }
 
-/// Whether the dashboard may open by itself on this machine (AC-059). `var` reads the
-/// environment; `linux` says whether a display variable is required.
-pub fn auto_open_allowed(
-    auto_open: bool,
-    linux: bool,
-    var: impl Fn(&str) -> Option<OsString>,
-) -> bool {
-    let set = |name: &str| var(name).is_some();
-    let non_empty = |name: &str| var(name).is_some_and(|v| !v.is_empty());
-    auto_open
-        && !set("HYPERCOOP_NO_BROWSER")
-        && !set("CI")
-        && (!linux || non_empty("DISPLAY") || non_empty("WAYLAND_DISPLAY"))
-}
-
-/// File name of the per-session marker under `<config>/hypercoop/`; it does not reveal the
-/// server or the session name.
-pub fn marker_name(server: &str, session: &str) -> String {
-    let digest = Sha256::digest(format!("{server}\n{session}").as_bytes());
-    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("dashboard-opened-{hex}")
-}
-
-fn fresh(stamp: &str, now: u64, interval: u64) -> bool {
-    stamp
-        .trim()
-        .parse::<u64>()
-        .is_ok_and(|then| now >= then && now - then < interval)
-}
-
-/// An exclusive hold on a session's marker; the stamp is already written.
-pub struct Claim(File);
-
-impl Claim {
-    /// Gives the claim back (the open failed), so a later start tries again.
-    pub fn release(mut self) {
-        let _ = self.0.set_len(0);
-        let _ = self.0.flush();
-    }
-}
-
-#[cfg(unix)]
-fn open_marker(path: &Path) -> Option<File> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
-    let metadata = file.metadata().ok()?;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    (metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() }).then_some(file)
-}
-
-#[cfg(not(unix))]
-fn open_marker(path: &Path) -> Option<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .ok()
-}
-
-/// Takes the marker at `path` when its stamp is older than `interval` seconds before `now`,
-/// stamping it `now`. The file lock makes this one winner across MCP processes; a process that
-/// cannot get the lock within 15 seconds gives up. `None` means do not open.
-pub fn claim_marker(path: &Path, now: u64, interval: u64) -> Option<Claim> {
-    let mut file = open_marker(path)?;
-    let deadline = Instant::now() + LOCK_WAIT;
-    while file.try_lock().is_err() {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let mut text = String::new();
-    (&file).take(64).read_to_string(&mut text).ok()?;
-    if fresh(&text, now, interval) {
-        return None;
-    }
-    file.set_len(0).ok()?;
-    file.seek(SeekFrom::Start(0)).ok()?;
-    file.write_all(now.to_string().as_bytes()).ok()?;
-    file.flush().ok()?;
-    Some(Claim(file))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// The automatic open that runs when `hypercoop mcp` starts. Every failure is silent and
-/// nothing is written to standard output.
-pub fn auto_open(root: &Path) {
-    let Ok(cfg) = config::load(root) else {
-        return;
-    };
-    if !auto_open_allowed(cfg.dashboard.auto_open, cfg!(target_os = "linux"), |name| {
-        std::env::var_os(name)
-    }) {
-        return;
-    }
-    let Ok(Some((server, session, _))) = SharedSession::credentials(root) else {
-        return;
-    };
-    let Ok(directory) = session_client::private_config_dir() else {
-        return;
-    };
-    let marker = directory.join(marker_name(&server, &session));
-    let Some(claim) = claim_marker(&marker, now(), AUTO_OPEN_INTERVAL) else {
-        return;
-    };
-    if !open_dashboard(root).is_ok_and(|result| result.opened) {
-        claim.release();
-    }
-}
-
-/// Runs [`auto_open`] for `root` on a background thread.
-pub fn spawn_auto_open(root: PathBuf) {
-    let _ = std::thread::Builder::new()
-        .name("dashboard-auto-open".into())
-        .spawn(move || auto_open(&root));
+/// Opens the standalone project board. It has no session credential and only binds loopback.
+pub fn open_local_dashboard(root: &Path) -> Result<Value, ClientError> {
+    let url = crate::local_board::open_in_background(root)
+        .map_err(|_| ClientError::local("could not start the local dashboard"))?;
+    let opened = session_client::open_browser(&url);
+    Ok(json!({
+        "dashboard_opened": opened,
+        "url": url,
+        "local": true,
+        "hint": if opened { "The local project dashboard is open." } else { "Open the local dashboard URL in a browser." }
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn loopback_listen_addresses() {
@@ -411,87 +285,6 @@ mod tests {
         assert_eq!(origin_parts("http://localhost"), Some((true, 80)));
         assert_eq!(origin_parts("https://[::1]"), Some((true, 443)));
         assert_eq!(origin_parts("https://example.com"), Some((false, 443)));
-    }
-
-    fn vars<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
-        move |name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).into())
-        }
-    }
-
-    #[test]
-    fn gate_honours_config_env_and_display() {
-        let display = [("DISPLAY", ":0")];
-        assert!(auto_open_allowed(true, true, vars(&display)));
-        assert!(auto_open_allowed(
-            true,
-            true,
-            vars(&[("WAYLAND_DISPLAY", "w0")])
-        ));
-        assert!(!auto_open_allowed(false, true, vars(&display)));
-        assert!(!auto_open_allowed(true, true, vars(&[])));
-        assert!(!auto_open_allowed(true, true, vars(&[("DISPLAY", "")])));
-        assert!(auto_open_allowed(true, false, vars(&[])));
-        for blocker in ["HYPERCOOP_NO_BROWSER", "CI"] {
-            let env = [("DISPLAY", ":0"), (blocker, "1")];
-            assert!(!auto_open_allowed(true, true, vars(&env)), "{blocker}");
-            let env = [(blocker, "")];
-            assert!(!auto_open_allowed(true, false, vars(&env)), "{blocker}");
-        }
-    }
-
-    #[test]
-    fn marker_names_are_per_session_and_opaque() {
-        let a = marker_name("http://127.0.0.1:1", "team");
-        assert_eq!(a, marker_name("http://127.0.0.1:1", "team"));
-        assert_ne!(a, marker_name("http://127.0.0.1:1", "other"));
-        assert_ne!(a, marker_name("http://127.0.0.1:2", "team"));
-        assert!(a.starts_with("dashboard-opened-") && !a.contains("team"));
-    }
-
-    #[test]
-    fn stamps_are_fresh_only_inside_the_interval() {
-        assert!(fresh("1000", 1000, 100));
-        assert!(fresh("1000\n", 1099, 100));
-        assert!(!fresh("1000", 1100, 100));
-        assert!(!fresh("1000", 999, 100));
-        assert!(!fresh("", 1000, 100));
-        assert!(!fresh("junk", 1000, 100));
-    }
-
-    #[test]
-    fn marker_opens_once_per_interval_and_can_be_released() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("marker");
-        // Read the stamp only after the claim is dropped: Windows locks are mandatory.
-        drop(claim_marker(&path, 1000, 100).expect("first claim"));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "1000");
-        assert!(claim_marker(&path, 1050, 100).is_none(), "still fresh");
-        drop(claim_marker(&path, 1100, 100).expect("stale after the interval"));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "1100");
-        assert!(claim_marker(&path, 1150, 100).is_none(), "fresh again");
-        claim_marker(&path, 1200, 100)
-            .expect("stale again")
-            .release();
-        assert!(
-            claim_marker(&path, 1201, 100).is_some(),
-            "a released claim can be taken again"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn marker_refuses_a_symlink() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target");
-        fs::write(&target, "x").unwrap();
-        let link = dir.path().join("marker");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(claim_marker(&link, 1000, 100).is_none());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "x");
     }
 
     #[test]

@@ -51,6 +51,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop session trust <origin>
      hypercoop admin list [--json] | delete <name> | dashboard  [--server <origin>] [--secret-file <path>]
      hypercoop session leave|rotate|dashboard
+     hypercoop dashboard [--no-browser]
      hypercoop session open
      hypercoop session revoke <MEMBER_ID>
      hypercoop session plan check|push [--release-claims] [--json]
@@ -63,7 +64,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
 
 --qa-passed attests that QA passed for the integrated task commit.";
 
-const SUBCOMMANDS: [&str; 23] = [
+const SUBCOMMANDS: [&str; 24] = [
     "serve",
     "session",
     "admin",
@@ -84,6 +85,7 @@ const SUBCOMMANDS: [&str; 23] = [
     "complete",
     "release",
     "mcp",
+    "dashboard",
     "setup",
     "doctor",
     "update",
@@ -116,6 +118,25 @@ fn main() -> ExitCode {
     match cmd {
         "serve" => run_serve(rest),
         "session" => run_session(rest),
+        "dashboard" => match rest {
+            [] => match hypercoop::local_board::serve_foreground(Path::new("."), true) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            },
+            [flag] if flag == "--no-browser" => {
+                match hypercoop::local_board::serve_foreground(Path::new("."), false) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => usage_error(),
+        },
         "admin" => run_admin(rest),
         "setup" => {
             let Some(options) = parse_setup(rest) else {
@@ -708,6 +729,9 @@ fn run_claim(mut args: &[OsString]) -> ExitCode {
                 }
                 details.push(')');
                 println!("{details}");
+                for artifact in &outcome.research_artifacts {
+                    println!("research: {artifact}");
+                }
             }
             ExitCode::SUCCESS
         }
@@ -752,6 +776,9 @@ fn run_qa_packet(mut args: &[OsString]) -> ExitCode {
                 }
                 if let Some(artifact) = &pkt.artifact_path {
                     println!("artifact: {artifact} (exists={})", pkt.artifact_exists);
+                }
+                for artifact in &pkt.research_artifacts {
+                    println!("research: {artifact}");
                 }
                 if let Some(b) = &pkt.boost {
                     println!(
