@@ -57,6 +57,10 @@ pub struct TaskUsageRecord {
     pub usd: Option<f64>,
     pub quota: Option<f64>,
     pub unknown: Vec<String>,
+    #[serde(default)]
+    pub partial: BTreeMap<String, PartialUsage>,
+    #[serde(default)]
+    pub models: Vec<String>,
     pub entries_count: usize,
     pub entries: Vec<UsageEntry>,
     pub updated_at: u64,
@@ -77,6 +81,10 @@ pub struct TaskUsageSummary {
     pub usd: Option<f64>,
     pub quota: Option<f64>,
     pub unknown: Vec<String>,
+    #[serde(default)]
+    pub partial: BTreeMap<String, PartialUsage>,
+    #[serde(default)]
+    pub models: Vec<String>,
     pub entries_count: usize,
 }
 
@@ -96,6 +104,8 @@ impl From<&TaskUsageRecord> for TaskUsageSummary {
             usd: rec.usd,
             quota: rec.quota,
             unknown: rec.unknown.clone(),
+            partial: rec.partial.clone(),
+            models: rec.models.clone(),
             entries_count: rec.entries_count,
         }
     }
@@ -112,7 +122,17 @@ pub struct UsageSummary {
     pub usd: Option<f64>,
     pub quota: Option<f64>,
     pub unknown: Vec<String>,
+    #[serde(default)]
+    pub partial: BTreeMap<String, PartialUsage>,
     pub entries_count: usize,
+}
+
+/// Observed subtotal of a field that only some entries report.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct PartialUsage {
+    pub subtotal: f64,
+    pub reporting: usize,
+    pub total: usize,
 }
 
 struct UsageLock {
@@ -192,6 +212,8 @@ pub fn record_usage(
         usd: None,
         quota: None,
         unknown: Vec::new(),
+        partial: BTreeMap::new(),
+        models: Vec::new(),
         entries_count: 0,
         entries: Vec::new(),
         updated_at: 0,
@@ -260,47 +282,46 @@ pub fn summarize_usage(root: &Path) -> Result<UsageSummary, String> {
         Err(err) => return Err(format!("{USAGE_DIR}: {err}")),
     }
 
-    let mut input_tokens: Option<u64> = None;
-    let mut output_tokens: Option<u64> = None;
-    let mut cache_read: Option<u64> = None;
-    let mut cache_creation: Option<u64> = None;
-    let mut usd: Option<f64> = None;
-    let mut quota: Option<f64> = None;
-    let mut entries_count = 0usize;
-
-    for task in tasks.values() {
-        entries_count += task.entries_count;
-        add_opt_u64(&mut input_tokens, task.input_tokens);
-        add_opt_u64(&mut output_tokens, task.output_tokens);
-        add_opt_u64(&mut cache_read, task.cache_read_input_tokens);
-        add_opt_u64(&mut cache_creation, task.cache_creation_input_tokens);
-        add_opt_f64(&mut usd, task.usd);
-        add_opt_f64(&mut quota, task.quota);
-    }
-
+    let entries_count = tasks.values().map(|t| t.entries_count).sum();
+    let mut partial = BTreeMap::new();
+    let t: Vec<&TaskUsageSummary> = tasks.values().collect();
+    let input_tokens = agg_u64(
+        "input_tokens",
+        t.iter().map(|x| x.input_tokens),
+        &mut partial,
+    );
+    let output_tokens = agg_u64(
+        "output_tokens",
+        t.iter().map(|x| x.output_tokens),
+        &mut partial,
+    );
+    let cache_read = agg_u64(
+        "cache_read_input_tokens",
+        t.iter().map(|x| x.cache_read_input_tokens),
+        &mut partial,
+    );
+    let cache_creation = agg_u64(
+        "cache_creation_input_tokens",
+        t.iter().map(|x| x.cache_creation_input_tokens),
+        &mut partial,
+    );
+    let usd = agg_f64("usd", t.iter().map(|x| x.usd), &mut partial);
+    let quota = agg_f64("quota", t.iter().map(|x| x.quota), &mut partial);
     let total_tokens =
         compute_total_tokens(input_tokens, output_tokens, cache_read, cache_creation);
     let mut unknown = Vec::new();
-    if input_tokens.is_none() {
-        unknown.push("input_tokens".into());
-    }
-    if output_tokens.is_none() {
-        unknown.push("output_tokens".into());
-    }
-    if cache_read.is_none() {
-        unknown.push("cache_read_input_tokens".into());
-    }
-    if cache_creation.is_none() {
-        unknown.push("cache_creation_input_tokens".into());
-    }
-    if total_tokens.is_none() {
-        unknown.push("total_tokens".into());
-    }
-    if usd.is_none() {
-        unknown.push("usd".into());
-    }
-    if quota.is_none() {
-        unknown.push("quota".into());
+    for (name, none) in [
+        ("input_tokens", input_tokens.is_none()),
+        ("output_tokens", output_tokens.is_none()),
+        ("cache_read_input_tokens", cache_read.is_none()),
+        ("cache_creation_input_tokens", cache_creation.is_none()),
+        ("total_tokens", total_tokens.is_none()),
+        ("usd", usd.is_none()),
+        ("quota", quota.is_none()),
+    ] {
+        if none {
+            unknown.push(name.into());
+        }
     }
 
     Ok(UsageSummary {
@@ -313,6 +334,7 @@ pub fn summarize_usage(root: &Path) -> Result<UsageSummary, String> {
         usd,
         quota,
         unknown,
+        partial,
         entries_count,
     })
 }
@@ -322,19 +344,14 @@ fn recompute_task_record(record: &mut TaskUsageRecord) {
     let mut model = None;
     let mut model_tier = None;
     let mut effort = None;
-    let mut input_tokens = None;
-    let mut output_tokens = None;
-    let mut cache_read = None;
-    let mut cache_creation = None;
-    let mut usd = None;
-    let mut quota = None;
+    let mut models: Vec<String> = Vec::new();
 
     for entry in &record.entries {
         if entry.role.is_some() {
             role = entry.role.clone();
         }
-        if entry.model.is_some() {
-            model = entry.model.clone();
+        if let Some(m) = entry.model.as_ref().filter(|m| !models.contains(m)) {
+            models.push(m.clone());
         }
         if entry.model_tier.is_some() {
             model_tier = entry.model_tier.clone();
@@ -342,13 +359,35 @@ fn recompute_task_record(record: &mut TaskUsageRecord) {
         if entry.effort.is_some() {
             effort = entry.effort.clone();
         }
-        add_opt_u64(&mut input_tokens, entry.input_tokens);
-        add_opt_u64(&mut output_tokens, entry.output_tokens);
-        add_opt_u64(&mut cache_read, entry.cache_read_input_tokens);
-        add_opt_u64(&mut cache_creation, entry.cache_creation_input_tokens);
-        add_opt_f64(&mut usd, entry.usd);
-        add_opt_f64(&mut quota, entry.quota);
     }
+    // model is kept only when reporting entries agree on a single model.
+    if models.len() == 1 {
+        model = Some(models[0].clone());
+    }
+    let mut partial = BTreeMap::new();
+    let e = &record.entries;
+    let input_tokens = agg_u64(
+        "input_tokens",
+        e.iter().map(|x| x.input_tokens),
+        &mut partial,
+    );
+    let output_tokens = agg_u64(
+        "output_tokens",
+        e.iter().map(|x| x.output_tokens),
+        &mut partial,
+    );
+    let cache_read = agg_u64(
+        "cache_read_input_tokens",
+        e.iter().map(|x| x.cache_read_input_tokens),
+        &mut partial,
+    );
+    let cache_creation = agg_u64(
+        "cache_creation_input_tokens",
+        e.iter().map(|x| x.cache_creation_input_tokens),
+        &mut partial,
+    );
+    let usd = agg_f64("usd", e.iter().map(|x| x.usd), &mut partial);
+    let quota = agg_f64("quota", e.iter().map(|x| x.quota), &mut partial);
 
     let total_tokens =
         compute_total_tokens(input_tokens, output_tokens, cache_read, cache_creation);
@@ -399,18 +438,70 @@ fn recompute_task_record(record: &mut TaskUsageRecord) {
     record.usd = usd;
     record.quota = quota;
     record.unknown = unknown;
+    record.partial = partial;
+    record.models = models;
     record.entries_count = record.entries.len();
 }
 
-fn add_opt_u64(acc: &mut Option<u64>, add: Option<u64>) {
-    if let Some(v) = add {
-        *acc = Some(acc.unwrap_or(0).saturating_add(v));
+/// Sums a field only when every item reports it; otherwise returns None and
+/// records the observed subtotal and coverage in `partial`.
+fn agg_f64(
+    name: &str,
+    vals: impl Iterator<Item = Option<f64>>,
+    partial: &mut BTreeMap<String, PartialUsage>,
+) -> Option<f64> {
+    let (mut sum, mut reporting, mut total) = (0.0, 0usize, 0usize);
+    for v in vals {
+        total += 1;
+        if let Some(v) = v {
+            sum += v;
+            reporting += 1;
+        }
+    }
+    if total > 0 && reporting == total {
+        Some(sum)
+    } else {
+        if reporting > 0 {
+            partial.insert(
+                name.into(),
+                PartialUsage {
+                    subtotal: sum,
+                    reporting,
+                    total,
+                },
+            );
+        }
+        None
     }
 }
 
-fn add_opt_f64(acc: &mut Option<f64>, add: Option<f64>) {
-    if let Some(v) = add {
-        *acc = Some(acc.unwrap_or(0.0) + v);
+fn agg_u64(
+    name: &str,
+    vals: impl Iterator<Item = Option<u64>>,
+    partial: &mut BTreeMap<String, PartialUsage>,
+) -> Option<u64> {
+    let (mut sum, mut reporting, mut total) = (0u64, 0usize, 0usize);
+    for v in vals {
+        total += 1;
+        if let Some(v) = v {
+            sum = sum.saturating_add(v);
+            reporting += 1;
+        }
+    }
+    if total > 0 && reporting == total {
+        Some(sum)
+    } else {
+        if reporting > 0 {
+            partial.insert(
+                name.into(),
+                PartialUsage {
+                    subtotal: sum as f64,
+                    reporting,
+                    total,
+                },
+            );
+        }
+        None
     }
 }
 
@@ -420,17 +511,12 @@ fn compute_total_tokens(
     cache_read: Option<u64>,
     cache_creation: Option<u64>,
 ) -> Option<u64> {
-    if input.is_none() && output.is_none() && cache_read.is_none() && cache_creation.is_none() {
-        None
-    } else {
-        Some(
-            input
-                .unwrap_or(0)
-                .saturating_add(output.unwrap_or(0))
-                .saturating_add(cache_read.unwrap_or(0))
-                .saturating_add(cache_creation.unwrap_or(0)),
-        )
-    }
+    Some(
+        input?
+            .saturating_add(output?)
+            .saturating_add(cache_read?)
+            .saturating_add(cache_creation?),
+    )
 }
 
 fn load_task_usage_inner(root: &Path, task_id: &str) -> Result<Option<TaskUsageRecord>, String> {
@@ -540,4 +626,104 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(model: Option<&str>, input: Option<u64>, usd: Option<f64>) -> UsageEntry {
+        UsageEntry {
+            model: model.map(Into::into),
+            input_tokens: input,
+            usd,
+            ..UsageEntry::default()
+        }
+    }
+
+    fn rec(entries: Vec<UsageEntry>) -> TaskUsageRecord {
+        let mut r = TaskUsageRecord {
+            schema_version: 1,
+            task_id: "T1".into(),
+            role: None,
+            model: None,
+            model_tier: None,
+            effort: None,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+            total_tokens: None,
+            usd: None,
+            quota: None,
+            unknown: vec![],
+            partial: BTreeMap::new(),
+            models: vec![],
+            entries_count: 0,
+            entries,
+            updated_at: 0,
+        };
+        recompute_task_record(&mut r);
+        r
+    }
+
+    #[test]
+    fn full_coverage_sums() {
+        let r = rec(vec![
+            entry(Some("m"), Some(100), Some(1.0)),
+            entry(Some("m"), Some(50), Some(0.5)),
+        ]);
+        assert_eq!(r.input_tokens, Some(150));
+        assert_eq!(r.usd, Some(1.5));
+        assert_eq!(r.model.as_deref(), Some("m"));
+        assert!(!r.unknown.contains(&"input_tokens".to_string()));
+        assert!(r.partial.is_empty());
+    }
+
+    #[test]
+    fn partial_coverage_is_unknown_with_subtotal() {
+        let r = rec(vec![
+            entry(Some("m1"), Some(100), None),
+            entry(Some("m2"), None, None),
+        ]);
+        assert_eq!(r.input_tokens, None);
+        assert!(r.unknown.contains(&"input_tokens".to_string()));
+        assert!(r.unknown.contains(&"total_tokens".to_string()));
+        assert_eq!(r.total_tokens, None);
+        let p = &r.partial["input_tokens"];
+        assert_eq!((p.subtotal, p.reporting, p.total), (100.0, 1, 2));
+    }
+
+    #[test]
+    fn absent_coverage_has_no_partial() {
+        let r = rec(vec![entry(None, None, None), entry(None, None, None)]);
+        assert_eq!(r.input_tokens, None);
+        assert!(r.unknown.contains(&"usd".to_string()));
+        assert!(r.partial.is_empty());
+    }
+
+    #[test]
+    fn mixed_models_keep_all_distinct() {
+        let r = rec(vec![
+            entry(Some("m1"), None, None),
+            entry(Some("m2"), None, None),
+            entry(Some("m1"), None, None),
+        ]);
+        assert_eq!(r.models, vec!["m1", "m2"]);
+        assert_eq!(r.model, None);
+        assert!(r.unknown.contains(&"model".to_string()));
+    }
+
+    #[test]
+    fn total_tokens_needs_all_components() {
+        let all = UsageEntry {
+            input_tokens: Some(1),
+            output_tokens: Some(2),
+            cache_read_input_tokens: Some(3),
+            cache_creation_input_tokens: Some(4),
+            ..UsageEntry::default()
+        };
+        assert_eq!(rec(vec![all]).total_tokens, Some(10));
+        assert_eq!(rec(vec![entry(None, Some(1), None)]).total_tokens, None);
+    }
 }

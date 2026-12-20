@@ -569,7 +569,7 @@ fn usage_persists_preserves_non_null_fields_and_summarizes_run() {
         },
     )
     .unwrap();
-    assert_eq!(first.total_tokens, Some(1500));
+    assert_eq!(first.total_tokens, None);
     assert!(first.unknown.contains(&"quota".to_owned()));
     assert!(
         first
@@ -597,14 +597,19 @@ fn usage_persists_preserves_non_null_fields_and_summarizes_run() {
     .unwrap();
     assert_eq!(second.role.as_deref(), Some("worker"));
     assert_eq!(second.model.as_deref(), Some("claude-sonnet"));
+    // Partial coverage is unknown, with the observed subtotal kept apart.
     assert_eq!(second.input_tokens, Some(1300));
-    assert_eq!(second.output_tokens, Some(300));
-    assert_eq!(second.cache_read_input_tokens, Some(400));
-    assert_eq!(second.total_tokens, Some(2000));
-    assert_eq!(second.usd, Some(0.025));
-    assert_eq!(second.quota, Some(1.25));
+    assert_eq!(second.output_tokens, None);
+    assert_eq!(second.cache_read_input_tokens, None);
+    assert_eq!(second.total_tokens, None);
+    assert_eq!(second.usd, None);
+    assert_eq!(second.quota, None);
     assert_eq!(second.entries_count, 2);
-    assert!(!second.unknown.contains(&"quota".to_owned()));
+    assert!(second.unknown.contains(&"quota".to_owned()));
+    assert!(second.unknown.contains(&"output_tokens".to_owned()));
+    assert_eq!(second.partial["output_tokens"].subtotal, 300.0);
+    assert_eq!(second.partial["output_tokens"].reporting, 1);
+    assert_eq!(second.partial["output_tokens"].total, 2);
 
     // Second task with only research usage.
     record_usage(
@@ -625,16 +630,11 @@ fn usage_persists_preserves_non_null_fields_and_summarizes_run() {
     assert_eq!(summary.tasks.len(), 2);
     assert_eq!(summary.entries_count, 3);
     assert_eq!(summary.input_tokens, Some(1800));
-    assert_eq!(summary.output_tokens, Some(400));
-    assert_eq!(summary.cache_read_input_tokens, Some(400));
-    assert_eq!(summary.total_tokens, Some(2600));
-    assert_eq!(summary.usd, Some(0.025));
-    assert_eq!(summary.quota, Some(1.25));
-    assert!(
-        summary
-            .unknown
-            .contains(&"cache_creation_input_tokens".to_owned())
-    );
+    assert_eq!(summary.output_tokens, None);
+    assert_eq!(summary.total_tokens, None);
+    assert_eq!(summary.usd, None);
+    assert!(summary.unknown.contains(&"output_tokens".to_owned()));
+    assert!(summary.partial.contains_key("output_tokens"));
 
     let stored = load_task_usage(dir.path(), "T001").unwrap().unwrap();
     assert_eq!(stored.entries.len(), 2);
