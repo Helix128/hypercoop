@@ -114,7 +114,7 @@
 - [x] T097: Improve the dashboard board and task inspection UX | depends: T093 | accepts: AC-062 | files: src/dashboard/index.html, src/dashboard/app.css, src/dashboard/app.js, tests/dashboard_graph.rs, DESIGN.md, .impeccable/surfaces/src-dashboard-index-html.md
 - [x] T098: Improve task research handoffs and concurrent implementation scoping | depends: T094, T095 | accepts: AC-063 | files: src/specs.rs, src/state.rs, src/dispatch.rs, src/main.rs, tests/research_guard.rs, tests/ab_eval_and_dispatch.rs, blueprints/rules/workflow.md, blueprints/skills/hypercoop-teamwork.md, blueprints/skills/hypercoop-swarm.md, blueprints/agents/researcher.md
 - [x] T099: Synthesize research and document the updated local-first workflow | depends: T093, T094, T095 | accepts: AC-064 | files: docs/research/local-delivery.md, docs/workflows.md, docs/sessions.md, docs/setup.md, README.md, PRODUCT.md
-- [ ] T100: Report partial usage coverage as unknown instead of summing it as complete | depends: - | accepts: AC-065 | files: src/usage.rs, src/mcp.rs, tests/cli.rs, tests/ab_eval_and_dispatch.rs | class: impl
+- [x] T100: Report partial usage coverage as unknown instead of summing it as complete | depends: - | accepts: AC-065 | files: src/usage.rs, src/mcp.rs, tests/cli.rs, tests/ab_eval_and_dispatch.rs | class: impl
 
 ## Deployment notes
 
