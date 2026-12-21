@@ -38,7 +38,7 @@ Some clients, such as OpenCode, run subagents in the background. The lead starts
 
 ## Model and effort choice
 
-The lead agent chooses a model and effort for each task and starts low: a small model for search and mechanical edits, a standard one for implementation and review. `hypercoop dispatch` prints these starting points and the accepted reasons to go above them.
+The lead agent chooses a model and effort for each task and starts low: a small model for search and mechanical edits, a standard one for implementation and its review. `hypercoop dispatch` prints these starting points and the accepted reasons to go above them.
 
 A step up needs evidence. `hypercoop record-qa` returns `step_up: true` on the second failed review, or earlier when only one attempt is left. The lead then starts a fresh worker one step up in the same worktree. A disputed verdict or a named risk, such as a data migration, also counts. The next task starts low again.
 
