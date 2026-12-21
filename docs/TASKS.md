@@ -119,3 +119,4 @@
 ## Deployment notes
 
 To verify a deployment, run the server as a dedicated user service on loopback, check the origin and public hostname, run the walkthrough, and restart the server to confirm persistence. Check that the host can revoke a member and that teammates keep their branches during a simulated outage.
+- [x] T101: Keep observed task subtotals in the run-level partial usage | depends: T100 | accepts: AC-065 | files: src/usage.rs, docs/PRD.md | class: impl

@@ -323,6 +323,7 @@ pub fn summarize_usage(root: &Path) -> Result<UsageSummary, String> {
             unknown.push(name.into());
         }
     }
+    fold_task_partials(&t, &mut partial);
 
     Ok(UsageSummary {
         tasks,
@@ -337,6 +338,48 @@ pub fn summarize_usage(root: &Path) -> Result<UsageSummary, String> {
         partial,
         entries_count,
     })
+}
+
+/// A task that is unknown for a field still contributes its observed subtotal to the run-level
+/// subtotal. Run coverage counts tasks that fully report the field, so a run of partially
+/// reporting tasks shows `reporting < total` instead of dropping the observed numbers.
+fn fold_task_partials(tasks: &[&TaskUsageSummary], partial: &mut BTreeMap<String, PartialUsage>) {
+    type Getter = fn(&TaskUsageSummary) -> Option<f64>;
+    let fields: [(&str, Getter); 6] = [
+        ("input_tokens", |t| t.input_tokens.map(|v| v as f64)),
+        ("output_tokens", |t| t.output_tokens.map(|v| v as f64)),
+        ("cache_read_input_tokens", |t| {
+            t.cache_read_input_tokens.map(|v| v as f64)
+        }),
+        ("cache_creation_input_tokens", |t| {
+            t.cache_creation_input_tokens.map(|v| v as f64)
+        }),
+        ("usd", |t| t.usd),
+        ("quota", |t| t.quota),
+    ];
+    for (name, get) in fields {
+        let (mut sum, mut full, mut any) = (0.0, 0usize, false);
+        for t in tasks {
+            if let Some(v) = get(t) {
+                sum += v;
+                full += 1;
+                any = true;
+            } else if let Some(p) = t.partial.get(name) {
+                sum += p.subtotal;
+                any = true;
+            }
+        }
+        if any && full < tasks.len() {
+            partial.insert(
+                name.into(),
+                PartialUsage {
+                    subtotal: sum,
+                    reporting: full,
+                    total: tasks.len(),
+                },
+            );
+        }
+    }
 }
 
 fn recompute_task_record(record: &mut TaskUsageRecord) {
@@ -725,5 +768,24 @@ mod tests {
         };
         assert_eq!(rec(vec![all]).total_tokens, Some(10));
         assert_eq!(rec(vec![entry(None, Some(1), None)]).total_tokens, None);
+    }
+
+    #[test]
+    fn run_partial_keeps_task_subtotals() {
+        // Task A is fully known (100), task B is partial (50 from 1 of 2 entries), task C reports nothing.
+        let a = TaskUsageSummary::from(&rec(vec![entry(Some("m"), Some(100), None)]));
+        let b = TaskUsageSummary::from(&rec(vec![
+            entry(Some("m"), Some(50), None),
+            entry(Some("m"), None, None),
+        ]));
+        let c = TaskUsageSummary::from(&rec(vec![entry(Some("m"), None, None)]));
+        let mut partial = BTreeMap::new();
+        fold_task_partials(&[&a, &b, &c], &mut partial);
+        let p = &partial["input_tokens"];
+        assert_eq!((p.subtotal, p.reporting, p.total), (150.0, 1, 3));
+        // all tasks fully known: no run-level partial
+        let mut none = BTreeMap::new();
+        fold_task_partials(&[&a], &mut none);
+        assert!(none.is_empty());
     }
 }
