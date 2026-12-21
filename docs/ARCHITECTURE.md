@@ -155,3 +155,9 @@ Delegation in OpenCode: subagents start in the background through the `subagent`
 ## Local delivery workflow
 
 The standalone dashboard reads the existing project contracts and local task records through a loopback-only listener. Shared session state and authorization stay in the existing session server. The board uses existing task types and state transitions, with Git and QA still governing integration. Research artifacts remain per task and are surfaced alongside the work they inform. Concurrent implementation scopes use the same path-conflict predicate in planning and claims.
+
+## Interview and area tree (AC-070 to AC-074)
+
+The interview is agent guidance and adds no validation gate. `blueprints/rules/global.md` holds the clarify-first rule, and `src/emitters/mod.rs` repeats it in one line in the managed `CLAUDE.md` and `AGENTS.md` block, which every client reads first; `blueprints/skills/discovery.md` holds the coverage map and the first-project questions; `hypercoop-grill-me` keeps one question at a time and refers to discovery for the rest. Answers live in `.hypercoop/interview/`, next to the other local state. `project.md` there holds working preferences, which the delegation policy in the workflow rule reads. They stay out of `.hypercoop/config.toml`, where a `[roles]` entry is a pin on some clients.
+
+The area tree is a second reading of the task graph and not a second graph. Areas come only from `milestone:`, so the parser, the contract hashes, the session snapshot and the server API stay as they are. `src/graph.rs` splits the path for the text tree and the nested Mermaid output. The dashboard splits the same field in the browser, because the snapshot already carries it. Dependencies, waves, dispatch and claims ignore areas: a tree cannot express that a task in one area waits for a task in another, so the dependency graph remains the source for scheduling.
