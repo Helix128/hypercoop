@@ -5,7 +5,6 @@ id: product-analyst
 description: Validates product demand and drafts business models, with scored evidence and labelled assumptions.
 source_access: read_write
 test_execution: none
-reasoning: medium
 web_access: true
 ---
 # Product analyst

@@ -153,17 +153,21 @@ pub struct RoleClients {
     pub opencode: Option<RoleSetting>,
 }
 
-/// Built-in model and effort for `role` on `client` ("claude" or "opencode") when the project sets none.
+/// Starting model and effort for `role` on `client` ("claude" or "opencode") when the project sets
+/// none. Both clients let a spawn request override them.
 fn default_role_setting(role: &str, client: &str) -> Option<RoleSetting> {
     let (tier, effort) = match role {
         "architect" => ("opus", Effort::Medium),
         "qa-auditor" | "worker" | "product-analyst" => ("sonnet", Effort::Medium),
-        "researcher" => ("haiku", Effort::Low),
+        "researcher" => ("haiku", Effort::Medium),
         _ => return None,
     };
     let model = match client {
         "claude" => tier.to_owned(),
-        "opencode" => format!("anthropic/claude-{tier}-5-5"),
+        "opencode" => match tier {
+            "haiku" => "anthropic/claude-haiku-5-5".to_owned(),
+            _ => format!("anthropic/claude-{tier}-5-6"),
+        },
         _ => return None,
     };
     Some(RoleSetting {

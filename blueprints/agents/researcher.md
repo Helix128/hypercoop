@@ -5,7 +5,6 @@ id: researcher
 description: Clean-context research on general topics and documentation, writing a sourced artifact.
 source_access: read_write
 test_execution: none
-reasoning: medium
 web_access: true
 ---
 # Researcher

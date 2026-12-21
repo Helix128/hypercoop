@@ -5,7 +5,6 @@ id: worker
 description: Implements an atomic impl task in a worktree or runs a clean-context research task.
 source_access: read_write
 test_execution: workspace
-reasoning: medium
 ---
 # Worker
 

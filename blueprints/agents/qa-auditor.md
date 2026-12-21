@@ -5,7 +5,6 @@ id: qa-auditor
 description: Audits task changes in an isolated clean context against PRD criteria and runs tests.
 source_access: read_only
 test_execution: workspace
-reasoning: medium
 ---
 # QA Auditor
 
