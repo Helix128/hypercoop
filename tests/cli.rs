@@ -123,7 +123,7 @@ fn each_target_emits_its_native_tree_and_all_deduplicates() {
     }
 
     let codex = read(all.path(), CODEX[5]).parse::<toml::Table>().unwrap();
-    assert_eq!(codex["model_reasoning_effort"].as_str(), Some("medium"));
+    assert!(!codex.contains_key("model_reasoning_effort"));
     assert!(
         codex["developer_instructions"]
             .as_str()
@@ -1377,6 +1377,34 @@ fn doctor_checks_targets_and_config_with_controlled_path_and_home() {
     ] {
         assert!(after.contains(expected), "{after}");
     }
+    assert!(
+        after.contains("codex subagent default: unset; subagents without an explicit model inherit the session model"),
+        "{after}"
+    );
+    write(
+        home,
+        ".codex/config.toml",
+        "[agents]\ndefault_subagent_model = \"small-model\"\ndefault_subagent_reasoning_effort = \"medium\"\n",
+    );
+    let configured = doctor(0);
+    assert!(
+        configured.contains("codex subagent default: small-model (effort: medium)"),
+        "{configured}"
+    );
+    let project = read(root, ".codex/config.toml");
+    write(
+        root,
+        ".codex/config.toml",
+        &project.replace(
+            "[agents]\n",
+            "[agents]\ndefault_subagent_model = \"project-model\"\n",
+        ),
+    );
+    let project_wins = doctor(0);
+    assert!(
+        project_wins.contains("codex subagent default: project-model (effort: medium)"),
+        "{project_wins}"
+    );
 
     write(root, "AGENTS.md", "drift");
     assert!(doctor(1).contains("codex: modified"));
@@ -2542,7 +2570,10 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
     );
     let status_json: serde_json::Value =
         serde_json::from_str(&cli_out(root, &["status", "--json"], 0)).unwrap();
-    assert_eq!(status_json["usage"]["total_tokens"], serde_json::Value::Null);
+    assert_eq!(
+        status_json["usage"]["total_tokens"],
+        serde_json::Value::Null
+    );
 
     // 5. Impl task T002 claim -> qa-packet -> complete --test-cmd (fail then pass)
     cli_out(root, &["claim", "T002", "--owner", "secret-impl-w1"], 0);

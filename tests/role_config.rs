@@ -12,7 +12,8 @@ use hypercoop::{
 const ROLES: &str = "\n[roles.architect.claude]\nmodel = \"opus\"\neffort = \"high\"\n\n\
 [roles.architect.codex]\nmodel = \"gpt-6.2-sol\"\neffort = \"xhigh\"\n\n\
 [roles.researcher.claude]\nmodel = \"haiku\"\neffort = \"low\"\n\n\
-[roles.worker.codex]\nmodel = \"gpt-6.1-terra\"\n";
+[roles.worker.codex]\nmodel = \"gpt-6.1-terra\"\n\n\
+[roles.product-analyst.codex]\neffort = \"high\"\n";
 
 trait Pipe {
     fn pipe(&self) -> toml::Value;
@@ -73,7 +74,10 @@ fn init_applies_configured_models_per_client_and_status_stays_clean() {
     assert_eq!(codex["model_reasoning_effort"].as_str(), Some("xhigh"));
     let worker: toml::Value = read(root, ".codex/agents/worker.toml").pipe();
     assert_eq!(worker["model"].as_str(), Some("gpt-6.1-terra"));
-    assert!(worker["model_reasoning_effort"].as_str().is_some());
+    assert!(worker.get("model_reasoning_effort").is_none());
+    let analyst: toml::Value = read(root, ".codex/agents/product-analyst.toml").pipe();
+    assert!(analyst.get("model").is_none());
+    assert_eq!(analyst["model_reasoning_effort"].as_str(), Some("high"));
     let researcher = read(root, ".claude/agents/researcher.md");
     assert!(researcher.contains("model: haiku\n") && researcher.contains("effort: low\n"));
 
@@ -156,6 +160,9 @@ fn global_init_ignores_project_config_and_emits_defaults() {
     assert!(claude.contains("model: opus\n") && claude.contains("effort: medium\n"));
     let codex: toml::Value = read(home.path(), ".codex/agents/architect.toml").pipe();
     assert!(codex.get("model").is_none());
+    assert!(codex.get("model_reasoning_effort").is_none());
+    let researcher = read(home.path(), ".claude/agents/researcher.md");
+    assert!(researcher.contains("model: haiku\neffort: medium\n"));
 }
 
 fn contracts(root: &Path) {
@@ -233,12 +240,15 @@ fn opencode_profiles_default_to_medium_effort_models() {
     let root = dir.path();
     assert!(hc(root, &["init", "--target", "opencode"]).status.success());
     for (role, model) in [
-        ("architect", "anthropic/claude-opus-5-5#medium"),
-        ("worker", "anthropic/claude-sonnet-5-5#medium"),
-        ("qa-auditor", "anthropic/claude-sonnet-5-5#medium"),
-        ("researcher", "anthropic/claude-haiku-5-5#low"),
+        ("architect", "anthropic/claude-opus-5-6#medium"),
+        ("worker", "anthropic/claude-sonnet-5-6#medium"),
+        ("qa-auditor", "anthropic/claude-sonnet-5-6#medium"),
+        ("researcher", "anthropic/claude-haiku-5-5#medium"),
     ] {
         let body = read(root, &format!(".opencode/agents/{role}.md"));
-        assert!(body.contains(&format!("model: {model}\n")), "{role}: {body}");
+        assert!(
+            body.contains(&format!("model: {model}\n")),
+            "{role}: {body}"
+        );
     }
 }

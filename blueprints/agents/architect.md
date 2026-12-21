@@ -5,7 +5,6 @@ id: architect
 description: Reviews contract consistency and optimizes parallel task waves.
 source_access: read_only
 test_execution: none
-reasoning: medium
 ---
 # Architect
 

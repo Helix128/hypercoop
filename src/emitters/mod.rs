@@ -342,7 +342,8 @@ mod tests {
             assert_eq!(parsed["name"].as_str(), Some(expected_name));
             assert_eq!(parsed["sandbox_mode"].as_str(), Some(expected_sandbox));
             assert!(parsed["description"].as_str().is_some());
-            assert!(parsed["model_reasoning_effort"].as_str().is_some());
+            assert!(parsed.get("model").is_none());
+            assert!(parsed.get("model_reasoning_effort").is_none());
             assert!(parsed["developer_instructions"].as_str().is_some());
         }
     }

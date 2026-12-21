@@ -76,7 +76,6 @@ pub enum Metadata {
         description: String,
         source_access: SourceAccess,
         test_execution: TestExecution,
-        reasoning: Reasoning,
         #[serde(default)]
         web_access: bool,
     },
@@ -114,12 +113,6 @@ pub enum SourceAccess {
 pub enum TestExecution {
     None,
     Workspace,
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reasoning {
-    Medium,
-    High,
 }
 
 #[derive(Debug)]

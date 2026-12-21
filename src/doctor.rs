@@ -94,6 +94,9 @@ pub(crate) fn run_with(
             None => "not applicable",
         };
         println!("{name}: {state} | MCP: {mcp} | subagent limits: {limits}");
+        if matches!(target, Target::Codex) {
+            println!("{}", codex_subagent_default(root, home)?);
+        }
     }
 
     let git = metadata(&root.join(".git"))?.is_some_and(|entry| entry.is_dir());
@@ -200,6 +203,28 @@ fn codex(root: &Path, home: &Path) -> Result<(bool, Option<bool>), String> {
         && server("enabled").and_then(toml_edit::Item::as_bool) != Some(false)
         && server("url").is_none();
     Ok((mcp, Some(limits)))
+}
+
+/// Advisory only: a configured default keeps a spawn without a model off the session model.
+fn codex_subagent_default(root: &Path, home: &Path) -> Result<String, String> {
+    let mut docs = Vec::new();
+    for dir in [root, home] {
+        let path = dir.join(CODEX);
+        docs.push(setup::parse_toml(&path, setup::read(&path)?.as_deref())?);
+    }
+    let get = |key| {
+        docs.iter()
+            .find_map(|doc| setup::toml_at(doc, &["agents", key]))
+            .and_then(toml_edit::Item::as_str)
+    };
+    let effort = get("default_subagent_reasoning_effort");
+    Ok(match get("default_subagent_model") {
+        Some(model) => format!(
+            "codex subagent default: {model} (effort: {})",
+            effort.unwrap_or("model default")
+        ),
+        None => "codex subagent default: unset; subagents without an explicit model inherit the session model (optional: agents.default_subagent_model)".into(),
+    })
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
