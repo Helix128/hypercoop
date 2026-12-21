@@ -1646,6 +1646,7 @@ fn parallel_git_worktree_lifecycle_with_qa_remediation() {
     assert_eq!(qa_fail["status"], "needs_fix");
     assert_eq!(qa_fail["attempts"], 2);
     assert_eq!(qa_fail["escalate"], false);
+    assert_eq!(qa_fail["step_up"], false);
 
     let resumed: serde_json::Value = serde_json::from_str(&cli_out(
         root,
@@ -1731,7 +1732,7 @@ fn qa_escalation_and_merge_conflict_recovery() {
 
     // Fail T001 max_qa_retries (2) times -> escalated.
     cli_out(root, &["claim", "T001", "--no-worktree"], 0);
-    cli_out(
+    let last_chance = cli_out(
         root,
         &[
             "record-qa",
@@ -1742,6 +1743,10 @@ fn qa_escalation_and_merge_conflict_recovery() {
             "attempt 1",
         ],
         0,
+    );
+    assert!(
+        last_chance.contains("escalate=false, step_up=true"),
+        "{last_chance}"
     );
     cli_out(root, &["claim", "T001", "--no-worktree"], 0);
     let escalated: serde_json::Value = serde_json::from_str(&cli_out(
@@ -1760,6 +1765,7 @@ fn qa_escalation_and_merge_conflict_recovery() {
     .unwrap();
     assert_eq!(escalated["status"], "escalated");
     assert_eq!(escalated["escalate"], true);
+    assert_eq!(escalated["step_up"], false);
 
     let ready_json: serde_json::Value =
         serde_json::from_str(&cli_out(root, &["ready", "--json"], 0)).unwrap();
@@ -2422,8 +2428,9 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
     assert!(dispatch_text.contains("impl: strategy=s_plus_v"));
     assert!(dispatch_text.contains("cap=1"));
     assert!(dispatch_text.contains("impl_tiers: worker=standard, qa=standard, escalation=strong, worker_effort=medium, qa_effort=medium"));
-    assert!(dispatch_text.contains("effort=low, context=fresh_clean"));
-    assert!(dispatch_text.contains("research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=low, retry=delta, escalate=standard"));
+    assert!(dispatch_text.contains("effort=medium, context=fresh_clean"));
+    assert!(dispatch_text.contains("research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=medium, retry=delta, escalate=standard"));
+    assert!(dispatch_text.contains("delegation: selection=lead_chooses, max_step=1, step_up_reasons=qa_step_up,disputed_verdict,named_risk"));
 
     // 2. ab-eval CLI (stdin -> --save -> ab-eval show)
     let ab_req = serde_json::json!({
@@ -2542,6 +2549,8 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
             "cheapest_viable",
             "--effort",
             "low",
+            "--reason",
+            "disputed verdict",
             "--input-tokens",
             "400",
             "--output-tokens",
@@ -2557,6 +2566,8 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
         serde_json::from_str(&cli_out(root, &["usage", "--task", "T001", "--json"], 0)).unwrap();
     assert_eq!(task_usage["total_tokens"], serde_json::Value::Null);
     assert_eq!(task_usage["model"], "claude-haiku");
+    assert_eq!(task_usage["reasons"][0], "disputed verdict");
+    assert!(cli_out(root, &["usage", "--task", "T001"], 0).contains("reasons: disputed verdict"));
 
     let run_usage: serde_json::Value =
         serde_json::from_str(&cli_out(root, &["usage", "--json"], 0)).unwrap();

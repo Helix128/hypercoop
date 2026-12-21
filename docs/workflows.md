@@ -34,7 +34,15 @@ Choose this when the tasks are already defined. The coordinator checks `hypercoo
 
 ## Background subagents
 
-Some clients, such as OpenCode, run subagents in the background. The lead starts every worker of a wave in one batch, does not sleep or poll, and waits for the client's completion notice. To continue a failed task, it resumes the same child session with the QA findings. It gives each worker its claimed worktree path and prefers the cheapest viable model.
+Some clients, such as OpenCode, run subagents in the background. The lead starts every worker of a wave in one batch, does not sleep or poll, and waits for the client's completion notice. To continue a failed task, it resumes the same child session with the QA findings, unless the audit asked for a [step up](#model-and-effort-choice). It gives each worker its claimed worktree path.
+
+## Model and effort choice
+
+The lead agent chooses a model and effort for each task and starts low: a small model for search and mechanical edits, a standard one for implementation and its review. `hypercoop dispatch` prints these starting points and the accepted reasons to go above them.
+
+A step up needs evidence. `hypercoop record-qa` returns `step_up: true` on the second failed review, or earlier when only one attempt is left. The lead then starts a fresh worker one step up in the same worktree. A disputed verdict or a named risk, such as a data migration, also counts. The next task starts low again.
+
+Record why with `hypercoop record-usage T001 --model <name> --effort high --reason "second failed review"`, and read it back with `hypercoop usage --task T001`. To fix a model for a role instead, see [Model and effort per role](setup.md#model-and-effort-per-role).
 
 ## Rate limit example
 
@@ -72,7 +80,7 @@ flowchart LR
     Gate -- "conflict or red" --> Work
 ```
 
-Use `hypercoop qa-packet T001` for the reviewer. Check the acceptance criteria and test hints. Provide the actual diff or research artifact alongside the packet. A diff summary alone is insufficient. Include the exact test command and its output. Explain skipped, ignored, or mocked checks in the PRD before accepting them. Give the reviewer a clean context without the worker’s conversation. Record the verdict with `hypercoop record-qa`. Failed reviews return to the worker until the configured retry limit triggers escalation.
+Use `hypercoop qa-packet T001` for the reviewer. Check the acceptance criteria and test hints. Provide the actual diff or research artifact alongside the packet. A diff summary alone is insufficient. Include the exact test command and its output. Explain skipped, ignored, or mocked checks in the PRD before accepting them. Give the reviewer a clean context without the worker’s conversation. Record the verdict with `hypercoop record-qa`. Failed reviews return to the same worker, or to a fresh one after a [step up](#model-and-effort-choice), until the configured retry limit triggers escalation.
 
 After a pass, use `hypercoop complete T001 --test-cmd 'cargo test'` for a Rust project. Substitute the project’s own test command. For worktree changes, Hypercoop checks the proposed merge with `git merge-tree` and runs the supplied command in a temporary worktree before updating `main`. Omitting the command skips that test step.
 

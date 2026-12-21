@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::specs::numbered_id;
 
 pub const USAGE_DIR: &str = ".hypercoop/usage";
+const MAX_REASON_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +26,9 @@ pub struct UsageEntry {
     pub model_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Why this run went above the starting model or effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +65,8 @@ pub struct TaskUsageRecord {
     pub partial: BTreeMap<String, PartialUsage>,
     #[serde(default)]
     pub models: Vec<String>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
     pub entries_count: usize,
     pub entries: Vec<UsageEntry>,
     pub updated_at: u64,
@@ -85,6 +91,8 @@ pub struct TaskUsageSummary {
     pub partial: BTreeMap<String, PartialUsage>,
     #[serde(default)]
     pub models: Vec<String>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
     pub entries_count: usize,
 }
 
@@ -106,6 +114,7 @@ impl From<&TaskUsageRecord> for TaskUsageSummary {
             unknown: rec.unknown.clone(),
             partial: rec.partial.clone(),
             models: rec.models.clone(),
+            reasons: rec.reasons.clone(),
             entries_count: rec.entries_count,
         }
     }
@@ -175,6 +184,15 @@ pub fn validate_entry(entry: &UsageEntry) -> Result<(), String> {
             return Err(format!("usage {name} must not be empty when provided"));
         }
     }
+    if let Some(reason) = entry.reason.as_deref().map(str::trim)
+        && (reason.is_empty()
+            || reason.chars().count() > MAX_REASON_CHARS
+            || reason.chars().any(char::is_control))
+    {
+        return Err(format!(
+            "usage reason must be a single line of 1 to {MAX_REASON_CHARS} characters"
+        ));
+    }
     if let Some(usd) = entry.usd
         && (!usd.is_finite() || usd < 0.0)
     {
@@ -214,6 +232,7 @@ pub fn record_usage(
         unknown: Vec::new(),
         partial: BTreeMap::new(),
         models: Vec::new(),
+        reasons: Vec::new(),
         entries_count: 0,
         entries: Vec::new(),
         updated_at: 0,
@@ -227,6 +246,7 @@ pub fn record_usage(
     normalized.model = normalized.model.map(|s| s.trim().to_owned());
     normalized.model_tier = normalized.model_tier.map(|s| s.trim().to_owned());
     normalized.effort = normalized.effort.map(|s| s.trim().to_owned());
+    normalized.reason = normalized.reason.map(|s| s.trim().to_owned());
 
     record.entries.push(normalized);
     recompute_task_record(&mut record);
@@ -388,6 +408,7 @@ fn recompute_task_record(record: &mut TaskUsageRecord) {
     let mut model_tier = None;
     let mut effort = None;
     let mut models: Vec<String> = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
 
     for entry in &record.entries {
         if entry.role.is_some() {
@@ -395,6 +416,9 @@ fn recompute_task_record(record: &mut TaskUsageRecord) {
         }
         if let Some(m) = entry.model.as_ref().filter(|m| !models.contains(m)) {
             models.push(m.clone());
+        }
+        if let Some(r) = entry.reason.as_ref().filter(|r| !reasons.contains(r)) {
+            reasons.push(r.clone());
         }
         if entry.model_tier.is_some() {
             model_tier = entry.model_tier.clone();
@@ -483,6 +507,7 @@ fn recompute_task_record(record: &mut TaskUsageRecord) {
     record.unknown = unknown;
     record.partial = partial;
     record.models = models;
+    record.reasons = reasons;
     record.entries_count = record.entries.len();
 }
 
@@ -702,6 +727,7 @@ mod tests {
             unknown: vec![],
             partial: BTreeMap::new(),
             models: vec![],
+            reasons: vec![],
             entries_count: 0,
             entries,
             updated_at: 0,
@@ -768,6 +794,37 @@ mod tests {
         };
         assert_eq!(rec(vec![all]).total_tokens, Some(10));
         assert_eq!(rec(vec![entry(None, Some(1), None)]).total_tokens, None);
+    }
+
+    #[test]
+    fn reasons_are_validated_trimmed_and_listed_once() {
+        let with = |reason: &str| UsageEntry {
+            reason: Some(reason.into()),
+            ..UsageEntry::default()
+        };
+        assert!(validate_entry(&with(&"é".repeat(200))).is_ok());
+        for bad in ["", "  ", "two\nlines", "tab\there", &"x".repeat(201)] {
+            assert!(validate_entry(&with(bad)).is_err(), "{bad:?}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        for reason in [" qa failed twice ", "qa failed twice", "data migration"] {
+            record_usage(dir.path(), "T001", with(reason)).unwrap();
+        }
+        let summary = record_usage(dir.path(), "T001", UsageEntry::default()).unwrap();
+        assert_eq!(summary.reasons, ["qa failed twice", "data migration"]);
+
+        // Records written before the field existed still load.
+        let path = dir.path().join(USAGE_DIR).join("T001.json");
+        let mut old: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("reasons");
+        for entry in old["entries"].as_array_mut().unwrap() {
+            entry.as_object_mut().unwrap().remove("reason");
+        }
+        fs::write(&path, old.to_string()).unwrap();
+        let loaded = load_task_usage(dir.path(), "T001").unwrap().unwrap();
+        assert!(loaded.reasons.is_empty());
     }
 
     #[test]

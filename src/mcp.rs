@@ -432,6 +432,7 @@ fn usage_entry_schema() -> Value {
             "model": {"type": "string", "minLength": 1},
             "model_tier": {"type": "string", "minLength": 1},
             "effort": {"type": "string", "minLength": 1},
+            "reason": {"type": "string", "minLength": 1, "maxLength": 200},
             "input_tokens": {"type": "integer", "minimum": 0},
             "output_tokens": {"type": "integer", "minimum": 0},
             "cache_read_input_tokens": {"type": "integer", "minimum": 0},
@@ -653,13 +654,14 @@ fn list_tools() -> Value {
             },
             "outputSchema": {
                 "type": "object",
-                "required": ["task_id", "status", "attempts", "max_qa_retries", "escalate", "escalation_reason"],
+                "required": ["task_id", "status", "attempts", "max_qa_retries", "escalate", "step_up", "escalation_reason"],
                 "properties": {
                     "task_id": {"type": "string"},
                     "status": task_state_schema(),
                     "attempts": {"type": "integer", "minimum": 1},
                     "max_qa_retries": {"type": "integer", "minimum": 1},
                     "escalate": {"type": "boolean"},
+                    "step_up": {"type": "boolean"},
                     "escalation_reason": {"type": ["string", "null"]}
                 }
             },
@@ -741,7 +743,7 @@ fn list_tools() -> Value {
                 "type": "object",
                 "required": [
                     "priority", "total_tasks", "pending_tasks",
-                    "critical_path_len", "waves", "impl_plan", "research_plan"
+                    "critical_path_len", "waves", "impl_plan", "research_plan", "delegation"
                 ],
                 "properties": {
                     "client": {"type": ["string", "null"]},
@@ -752,7 +754,8 @@ fn list_tools() -> Value {
                     "critical_path_len": {"type": "integer", "minimum": 0},
                     "waves": {"type": "array", "items": {"type": "object"}},
                     "impl_plan": {"type": "object"},
-                    "research_plan": {"type": "object"}
+                    "research_plan": {"type": "object"},
+                    "delegation": {"type": "object"}
                 }
             },
             "annotations": {"readOnlyHint": true}
@@ -859,6 +862,7 @@ fn list_tools() -> Value {
                     "model": {"type": "string", "minLength": 1},
                     "model_tier": {"type": "string", "minLength": 1},
                     "effort": {"type": "string", "minLength": 1},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": 200},
                     "input_tokens": {"type": "integer", "minimum": 0},
                     "output_tokens": {"type": "integer", "minimum": 0},
                     "cache_read_input_tokens": {"type": "integer", "minimum": 0},
@@ -878,6 +882,7 @@ fn list_tools() -> Value {
                     "model": {"type": ["string", "null"]},
                     "model_tier": {"type": ["string", "null"]},
                     "effort": {"type": ["string", "null"]},
+                    "reasons": {"type": "array", "items": {"type": "string"}},
                     "input_tokens": {"type": ["integer", "null"]},
                     "output_tokens": {"type": ["integer", "null"]},
                     "cache_read_input_tokens": {"type": ["integer", "null"]},
@@ -1391,6 +1396,7 @@ fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> Rp
                     "model",
                     "model_tier",
                     "effort",
+                    "reason",
                     "input_tokens",
                     "output_tokens",
                     "cache_read_input_tokens",
@@ -2006,6 +2012,7 @@ mod tests {
         );
         assert_eq!(qa["result"]["structuredContent"]["status"], "qa_passed");
         assert_eq!(qa["result"]["structuredContent"]["escalate"], false);
+        assert_eq!(qa["result"]["structuredContent"]["step_up"], false);
 
         let complete = call(
             COMPLETE_TASK,
@@ -2116,7 +2123,7 @@ mod tests {
                 "result": "pass",
                 "summary": "verified",
                 "evidence_refs": [{"id": "deadbeef1234", "agent": "claude", "first": 1, "last": 10}],
-                "usage": {"role": "qa-auditor", "model": "claude-opus", "model_tier": "strong", "input_tokens": 200, "output_tokens": 50, "usd": 0.01}
+                "usage": {"role": "qa-auditor", "model": "claude-opus", "model_tier": "strong", "reason": "disputed verdict", "input_tokens": 200, "output_tokens": 50, "usd": 0.01}
             }),
         );
         assert_eq!(qa["result"]["structuredContent"]["status"], "qa_passed");
@@ -2127,6 +2134,7 @@ mod tests {
                 "root": root,
                 "task_id": "T001",
                 "role": "worker",
+                "reason": "data migration",
                 "input_tokens": 300,
                 "output_tokens": 100
             }),
@@ -2134,6 +2142,10 @@ mod tests {
         assert_eq!(
             extra_usage["result"]["structuredContent"]["total_tokens"],
             Value::Null
+        );
+        assert_eq!(
+            extra_usage["result"]["structuredContent"]["reasons"],
+            json!(["disputed verdict", "data migration"])
         );
         assert_eq!(
             extra_usage["result"]["structuredContent"]["input_tokens"],

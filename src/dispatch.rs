@@ -174,6 +174,15 @@ pub struct BoostTaskRoute {
     pub boost: BoostPlan,
 }
 
+/// The tiers in the plan are starting points: the lead chooses per spawn and goes above them only
+/// for one of these reasons (AC-067, AC-068).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DelegationPolicy {
+    pub selection: String,
+    pub max_step: u8,
+    pub step_up_reasons: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DispatchPlan {
     pub client: Option<ClientKind>,
@@ -185,6 +194,7 @@ pub struct DispatchPlan {
     pub waves: Vec<DispatchWave>,
     pub impl_plan: ImplDispatchPlan,
     pub research_plan: ResearchDispatchPlan,
+    pub delegation: DelegationPolicy,
     /// Pending tasks carrying `boost: N`; omitted when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boost_tasks: Vec<BoostTaskRoute>,
@@ -442,24 +452,27 @@ pub fn analyze_dag(
             effective_cap: research_cap,
             task_count: research_routes.len(),
             model_tier: "cheapest_viable".into(),
-            effort: "low".into(),
+            effort: "medium".into(),
             qa: ResearchQaPlan {
                 mode: "sampled".into(),
                 sample_size: 8,
                 model_tier: "cheapest_viable".into(),
-                effort: "low".into(),
+                effort: "medium".into(),
                 retry_mode: "delta".into(),
                 escalate_tier: "standard".into(),
             },
             context_mode: "fresh_clean".into(),
             no_heavy_fork: true,
             return_contract: "compact_summary_and_pointer".into(),
-            strong_model_reserved_for: vec![
-                "synthesis".into(),
-                "verification".into(),
-                "escalation_on_failure".into(),
-            ],
+            strong_model_reserved_for: vec!["synthesis".into()],
             tasks: research_routes,
+        },
+        delegation: DelegationPolicy {
+            selection: "lead_chooses".into(),
+            max_step: 1,
+            step_up_reasons: ["qa_step_up", "disputed_verdict", "named_risk"]
+                .map(String::from)
+                .to_vec(),
         },
         boost_tasks: pending
             .iter()

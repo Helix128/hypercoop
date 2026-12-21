@@ -172,6 +172,8 @@ pub struct QaOutcome {
     pub attempts: u32,
     pub max_qa_retries: u32,
     pub escalate: bool,
+    /// The next attempt should use a fresh worker one model or effort step up.
+    pub step_up: bool,
     pub escalation_reason: Option<String>,
 }
 
@@ -676,6 +678,7 @@ pub fn record_qa_with_evidence(
     });
     record.updated_at = now;
 
+    let mut step_up = false;
     let escalate = match result {
         QaResult::Pass => {
             record.status = TaskState::QaPassed;
@@ -691,6 +694,8 @@ pub fn record_qa_with_evidence(
                 ));
                 true
             } else {
+                // From the second failure on, or when only one attempt is left before the human.
+                step_up = record.attempts >= 2 || record.attempts + 1 == config.max_qa_retries;
                 record.attempts += 1;
                 record.status = TaskState::NeedsFix;
                 false
@@ -706,6 +711,7 @@ pub fn record_qa_with_evidence(
         attempts: record.attempts,
         max_qa_retries: config.max_qa_retries,
         escalate,
+        step_up,
         escalation_reason: record.escalation_reason,
     })
 }
@@ -1939,6 +1945,53 @@ mod tests {
         assert!(overview.ready_tasks.is_empty());
         assert_eq!(overview.escalated_tasks.len(), 1);
         assert!(claim_task(dir.path(), "T001", None, false, false).is_err());
+    }
+
+    #[test]
+    fn step_up_follows_failures_and_remaining_attempts() {
+        for (limit, expected) in [
+            (1, vec![false]),
+            (2, vec![true, false]),
+            (3, vec![false, true, false]),
+            (5, vec![false, true, true, true, false]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            setup_contracts(
+                dir.path(),
+                "## Tasks\n- [ ] T001: Hard task | depends: - | accepts: AC-001\n",
+            );
+            let cfg = Config {
+                max_qa_retries: limit,
+                ..Config::default()
+            };
+            config::save(dir.path(), &cfg).unwrap();
+            for (index, step_up) in expected.iter().enumerate() {
+                claim_task(dir.path(), "T001", None, false, false).unwrap();
+                let outcome =
+                    record_qa(dir.path(), "T001", QaResult::Fail, "fail", None, None).unwrap();
+                assert_eq!(
+                    outcome.step_up,
+                    *step_up,
+                    "limit {limit}, failure {}",
+                    index + 1
+                );
+                assert_eq!(outcome.escalate, index + 1 == expected.len());
+            }
+        }
+
+        // A pass never asks for a step up, even after enough failures.
+        let dir = tempfile::tempdir().unwrap();
+        setup_contracts(
+            dir.path(),
+            "## Tasks\n- [ ] T001: Hard task | depends: - | accepts: AC-001\n",
+        );
+        for result in [QaResult::Fail, QaResult::Fail, QaResult::Pass] {
+            claim_task(dir.path(), "T001", None, false, false).unwrap();
+            let outcome = record_qa(dir.path(), "T001", result, "audit", None, None).unwrap();
+            if result == QaResult::Pass {
+                assert!(!outcome.step_up);
+            }
+        }
     }
 
     #[test]

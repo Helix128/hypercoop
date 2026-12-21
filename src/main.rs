@@ -42,7 +42,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop claim <TASK_ID> [--owner <name>] [--no-worktree] [--allow-overlap] [--json]
      hypercoop qa-packet <TASK_ID> [--json]
      hypercoop record-qa <TASK_ID> --result <pass|fail> --summary <text> [--tests <cmd>] [--findings <text>] [--hc-ref <SPEC>]... [--json]
-     hypercoop record-usage <TASK_ID> [--role <name>] [--model <name>] [--model-tier <tier>] [--effort <level>] [--input-tokens N] [--output-tokens N] [--cache-read-tokens N] [--cache-creation-tokens N] [--usd F] [--quota F] [--json]
+     hypercoop record-usage <TASK_ID> [--role <name>] [--model <name>] [--model-tier <tier>] [--effort <level>] [--reason <text>] [--input-tokens N] [--output-tokens N] [--cache-read-tokens N] [--cache-creation-tokens N] [--usd F] [--quota F] [--json]
      hypercoop usage [--task <TASK_ID>] [--json]
      hypercoop complete <TASK_ID> [--no-merge] [--skip-qa] [--test-cmd <CMD>] [--json]
      hypercoop release <TASK_ID> [--force] [--json]
@@ -422,6 +422,12 @@ fn run_dispatch(mut args: &[OsString]) -> ExitCode {
                     qa.effort,
                     qa.retry_mode,
                     qa.escalate_tier
+                );
+                println!(
+                    "delegation: selection={}, max_step={}, step_up_reasons={}",
+                    plan.delegation.selection,
+                    plan.delegation.max_step,
+                    plan.delegation.step_up_reasons.join(",")
                 );
             }
             ExitCode::SUCCESS
@@ -899,12 +905,13 @@ fn run_record_qa(mut args: &[OsString]) -> ExitCode {
                 println!("{}", serde_json::to_string_pretty(&outcome).unwrap());
             } else {
                 println!(
-                    "{}: status={}, attempts={}/{}, escalate={}",
+                    "{}: status={}, attempts={}/{}, escalate={}, step_up={}",
                     outcome.task_id,
                     outcome.status,
                     outcome.attempts,
                     outcome.max_qa_retries,
-                    outcome.escalate
+                    outcome.escalate,
+                    outcome.step_up
                 );
                 if let Some(reason) = &outcome.escalation_reason {
                     println!("escalation_reason: {reason}");
@@ -962,6 +969,16 @@ fn run_record_usage(mut args: &[OsString]) -> ExitCode {
                     return usage_error();
                 };
                 entry.effort = Some(text.to_owned());
+                args = rest;
+            }
+            Some("--reason") if entry.reason.is_none() => {
+                let Some((val, rest)) = args.split_first() else {
+                    return usage_error();
+                };
+                let Some(text) = val.to_str() else {
+                    return usage_error();
+                };
+                entry.reason = Some(text.to_owned());
                 args = rest;
             }
             Some("--input-tokens") if entry.input_tokens.is_none() => {
@@ -1107,6 +1124,9 @@ fn run_usage(mut args: &[OsString]) -> ExitCode {
                         record.model_tier.as_deref().unwrap_or("unknown"),
                         record.effort.as_deref().unwrap_or("unknown"),
                     );
+                    if !record.reasons.is_empty() {
+                        println!("reasons: {}", record.reasons.join("; "));
+                    }
                 }
                 ExitCode::SUCCESS
             }
