@@ -146,3 +146,129 @@ fn model_is_serializable() {
             .any(|e| e["kind"] == "ac")
     );
 }
+
+fn setup_tasks(root: &Path, tasks: &str) {
+    setup(root);
+    fs::remove_dir_all(root.join(".hypercoop")).unwrap();
+    // Every declared criterion needs a task, so keep just one.
+    let prd = fs::read_to_string(root.join("docs/PRD.md")).unwrap();
+    let prd = prd.replace("- AC-002: two\n- AC-003: three\n", "");
+    fs::write(root.join("docs/PRD.md"), prd).unwrap();
+    fs::write(root.join("docs/TASKS.md"), format!("## Tasks\n{tasks}")).unwrap();
+}
+
+fn stdout(root: &Path, args: &[&str]) -> String {
+    let out = graph(root, args);
+    assert!(out.status.success(), "{args:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn flat_milestones_keep_their_output() {
+    let dir = tempfile::tempdir().unwrap();
+    setup_tasks(
+        dir.path(),
+        "- [ ] T001: a | depends: - | accepts: AC-001 | milestone: zeta\n\
+- [ ] T002: b | depends: - | accepts: AC-001 | milestone: web ui\n\
+- [ ] T003: c | depends: T001 | accepts: AC-001 | milestone: alpha\n\
+- [ ] T004: d | depends: T001 | accepts: AC-001\n\
+- [ ] T005: e | depends: T003 | accepts: AC-001 | milestone: zeta\n\
+- [ ] T006: f | depends: - | accepts: AC-001 | class: research\n",
+    );
+    let expected = "flowchart TD\n\
+\x20\x20subgraph lane0[\"research\"]\n\
+\x20\x20\x20\x20T006[\"T006 w0\"]:::pending\n\
+\x20\x20end\n\
+\x20\x20subgraph lane1[\"web ui\"]\n\
+\x20\x20\x20\x20T002[\"T002 w0\"]:::pending\n\
+\x20\x20end\n\
+\x20\x20subgraph lane2[\"zeta\"]\n\
+\x20\x20\x20\x20T001[\"T001 w0\"]:::pending\n\
+\x20\x20\x20\x20T005[\"T005 w2\"]:::pending\n\
+\x20\x20end\n\
+\x20\x20subgraph lane3[\"impl\"]\n\
+\x20\x20\x20\x20T004[\"T004 w1\"]:::pending\n\
+\x20\x20end\n\
+\x20\x20subgraph lane4[\"alpha\"]\n\
+\x20\x20\x20\x20T003[\"T003 w1\"]:::pending\n\
+\x20\x20end\n\
+\x20\x20T001 --> T003\n\
+\x20\x20T001 --> T004\n\
+\x20\x20T003 --> T005\n";
+    assert_eq!(stdout(dir.path(), &[]), format!("{expected}{CLASSDEFS}"));
+}
+
+/// Nested, flat, leaf-and-parent (`app`), untidy separators, missing and separator-only.
+const AREAS: &str = "\
+- [x] T001: schema | depends: - | accepts: AC-001 | milestone: data\n\
+- [x] T002: shell | depends: - | accepts: AC-001 | milestone: app\n\
+- [ ] T003: login | depends: T001 | accepts: AC-001 | milestone: app / auth /login\n\
+- [ ] T004: session | depends: T003 | accepts: AC-001 | milestone: /app//auth/\n\
+- [ ] T005: notes | depends: - | accepts: AC-001\n\
+- [ ] T006: stray | depends: - | accepts: AC-001 | milestone: / /\n\
+- [ ] T007: nav | depends: - | accepts: AC-001 | milestone: app/menu\n";
+
+#[test]
+fn tree_format_shows_area_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    setup_tasks(dir.path(), AREAS);
+    let expected = "Project 2/7\n\
+├── app 1/4\n\
+│   ├── T002 [completed] shell\n\
+│   ├── menu 0/1\n\
+│   │   └── T007 [pending] nav\n\
+│   └── auth 0/2\n\
+│       ├── T004 [pending] session\n\
+│       └── login 0/1\n\
+│           └── T003 [pending] login\n\
+├── data 1/1\n\
+│   └── T001 [completed] schema\n\
+└── No area 0/2\n\
+\x20\x20\x20\x20├── T005 [pending] notes\n\
+\x20\x20\x20\x20└── T006 [pending] stray\n";
+    assert_eq!(stdout(dir.path(), &["--format", "tree"]), expected);
+}
+
+#[test]
+fn mermaid_nests_paths_in_tree_order() {
+    let dir = tempfile::tempdir().unwrap();
+    setup_tasks(dir.path(), AREAS);
+    let text = stdout(dir.path(), &[]);
+    let expected = "flowchart TD\n\
+\x20\x20subgraph lane0[\"app\"]\n\
+\x20\x20\x20\x20T002[\"T002 w0\"]:::completed\n\
+\x20\x20\x20\x20subgraph lane1[\"menu\"]\n\
+\x20\x20\x20\x20\x20\x20T007[\"T007 w0\"]:::pending\n\
+\x20\x20\x20\x20end\n\
+\x20\x20\x20\x20subgraph lane2[\"auth\"]\n\
+\x20\x20\x20\x20\x20\x20T004[\"T004 w2\"]:::pending\n\
+\x20\x20\x20\x20\x20\x20subgraph lane3[\"login\"]\n\
+\x20\x20\x20\x20\x20\x20\x20\x20T003[\"T003 w1\"]:::pending\n\
+\x20\x20\x20\x20\x20\x20end\n\
+\x20\x20\x20\x20end\n\
+\x20\x20end\n\
+\x20\x20subgraph lane4[\"data\"]\n\
+\x20\x20\x20\x20T001[\"T001 w0\"]:::completed\n\
+\x20\x20end\n\
+\x20\x20subgraph lane5[\"impl\"]\n\
+\x20\x20\x20\x20T005[\"T005 w0\"]:::pending\n\
+\x20\x20\x20\x20T006[\"T006 w0\"]:::pending\n\
+\x20\x20end\n\
+\x20\x20T001 --> T003\n";
+    assert!(text.starts_with(expected), "{text}");
+}
+
+#[test]
+fn tree_rejects_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    for args in [
+        ["--format", "tree", "--edges", "depends"],
+        ["--edges", "depends", "--format", "tree"],
+    ] {
+        let out = graph(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--edges has no effect"));
+    }
+}

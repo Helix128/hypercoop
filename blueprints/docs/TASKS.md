@@ -7,4 +7,4 @@ required_sections:
 ---
 ## Tasks
 
-<!-- Format: - [ ] T001: description | depends: - | accepts: AC-001 | files: src/module.rs | class: impl (optional: impl | research) | subtasks: a; b (optional) | milestone: name (optional) | boost: 1..3 (optional, impl only; not allowed on research/read-only) -->
+<!-- Format: - [ ] T001: description | depends: - | accepts: AC-001 | files: src/module.rs | class: impl (optional: impl | research) | subtasks: a; b (optional) | milestone: area/sub-area (optional, a path in the project area tree) | boost: 1..3 (optional, impl only; not allowed on research/read-only) -->
