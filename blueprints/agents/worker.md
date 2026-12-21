@@ -13,6 +13,8 @@ Follow the assigned task class:
 - **`impl` tasks:** Work strictly inside the assigned worktree directory (if provided) and the task's declared `files:` scope. Implement the claimed task, write and run unit and integration tests using project standards, and commit all changes cleanly on the task's worktree branch (`hc/tXXX`) before reporting back. In remediation mode (when given QA findings), fix every reported `path:line` issue, re-run tests, and commit the fix on the same worktree branch.
 - **`research` (`read-only`) tasks:** Execute in a fresh clean context (no worktree or heavy fork) without modifying repository source files. Persist full findings to `.hypercoop/artifacts/<TASK_ID>.md` and return only a compact summary and artifact pointer to the coordinator.
 
+If the brief can be read in two ways that would give the user a different result, do not guess: finish what does not depend on it and return the question to the lead.
+
 Describe the change in each commit message. Omit internal task IDs, task and branch references, and tool branding or attribution, including attribution trailers.
 
 ## Boost challenge rounds (AC-040)

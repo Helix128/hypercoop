@@ -12,9 +12,19 @@ Create a `class: research` task when an unknown changes a concrete decision. Sta
 
 Use separate worktrees for independent writers. File overlap, directory overlap, and unscoped implementation claims constrain concurrency. Ship a small tested increment, then revisit the plan. Read the [research and comparisons](research/local-delivery.md) for the origin and limits of these defaults.
 
+## Interview before building
+
+Your agent asks before it builds whenever your request can be read in two ways that would give you a different result. It reads the code first, asks up to four questions at a time with a recommended option, and keeps going until nothing is unclear. A request with one reasonable reading gets no questions. Internal details, such as function names, are its own decision.
+
+There is no question limit. Answer "you decide the rest" to stop at any point. The agent then takes its recommended options and lists them as assumptions in `.hypercoop/interview/<slug>.md`.
+
+Claude Code and OpenCode show the questions in a dialog. Codex shows a dialog in Plan mode and otherwise asks in chat. These are instructions to the agent, so `hypercoop validate` does not check for open questions.
+
+The first discovery of a project also asks about budget, preferred models, project type and what would make the result excellent. The answers are in `.hypercoop/interview/project.md`. Edit or delete that file to change them.
+
 ## Grill Me
 
-You can also ask the discovery skill to use grill mode. Both follow the same default limit of 12 questions. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
+This is the same interview, one question at a time. You can also ask the discovery skill to use grill mode. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
 
 > Use hypercoop-grill-me to challenge the design of our API rate limit. Ask me one question at a time and recommend an answer.
 
@@ -40,7 +50,7 @@ Some clients, such as OpenCode, run subagents in the background. The lead starts
 
 The lead agent chooses a model and effort for each task and starts low: a small model for search and mechanical edits, a standard one for implementation and its review. `hypercoop dispatch` prints these starting points and the accepted reasons to go above them.
 
-A step up needs evidence. `hypercoop record-qa` returns `step_up: true` on the second failed review, or earlier when only one attempt is left. The lead then starts a fresh worker one step up in the same worktree. A disputed verdict or a named risk, such as a data migration, also counts. The next task starts low again.
+A step up needs evidence. `hypercoop record-qa` returns `step_up: true` on the second failed review, or earlier when only one attempt is left. The lead then starts a fresh worker one step up in the same worktree. A disputed verdict or a named risk, such as a data migration, also counts. The next task starts low again. A budget saved in the [first interview](#interview-before-building) changes only where implementation starts: `save` uses a small model for fully specified work and `best quality` uses a strong one.
 
 Record why with `hypercoop record-usage T001 --model <name> --effort high --reason "second failed review"`, and read it back with `hypercoop usage --task T001`. To fix a model for a role instead, see [Model and effort per role](setup.md#model-and-effort-per-role).
 
@@ -65,7 +75,7 @@ Add `| boost: 2` to an implementation task for up to two independent challenge r
 
 ## Inspect the graph
 
-Add `| milestone: API` to group related tasks. Run `hypercoop graph --edges depends,files,ac,state` for Mermaid output with dependencies, shared files, shared criteria, and status labels. The default shows dependencies only. In the [dashboard](sessions.md#dashboard), toggle edges and select a task for details. A value of `n/d` means the session lacks that data.
+Add `| milestone: API` to group related tasks, or a path such as `| milestone: app/auth/login` to place them on a branch of the project's area tree. `hypercoop graph --format tree` prints that tree with progress for each area. Dependencies still decide the order of work and may cross areas. Run `hypercoop graph --edges depends,files,ac,state` for Mermaid output with dependencies, shared files, shared criteria, and status labels. The default shows dependencies only. In the [dashboard](sessions.md#dashboard), toggle edges and select a task for details. A value of `n/d` means the session lacks that data.
 
 ## Review and integration
 

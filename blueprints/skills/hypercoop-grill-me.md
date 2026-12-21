@@ -14,7 +14,7 @@ Use Grill mode in the sibling `../discovery/SKILL.md` in the main conversation. 
 
 1. Choose the unresolved decision with the greatest impact on the rest of the design. Ask exactly one question, recommend one answer with a reason and explain its main trade-off. Offer a free answer and wait for the reply.
 2. Test that answer against a concrete failure case. Follow dependent decisions before changing topics. Revise your recommendation when evidence changes. Skip settled questions.
-3. Stop when the behavior is testable or the user ends the interview. Stop after 12 questions by default. Summarize decisions, assumptions, open risks and a short acceptance example for each important outcome.
+3. Stop when no topic in discovery's coverage map is open or partial, or when the user ends the interview. There is no question limit. Summarize decisions, assumptions, open risks and a short acceptance example for each important outcome.
 
 For example, “Should the limit apply per account or per IP? I recommend per account because offices share IP addresses. Anonymous requests would need a separate limit.”
 

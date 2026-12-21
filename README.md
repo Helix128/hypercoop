@@ -38,7 +38,7 @@ The limiter and API guide can start together if they touch separate files. Middl
 
 ### Workflows
 
-Use `hypercoop graph` to visualize dependencies and [boost](docs/workflows.md#challenge-a-change) to challenge an implementation.
+Your agent [interviews you](docs/workflows.md#interview-before-building) until the request is clear. Use `hypercoop graph` to visualize dependencies, `hypercoop graph --format tree` to see progress by project area, and [boost](docs/workflows.md#challenge-a-change) to challenge an implementation.
 
 Release `v1.0.0` includes three named skills. Use [Grill Me](docs/workflows.md#grill-me) to settle one design decision at a time, [Teamwork](docs/workflows.md#teamwork) to take a feature through review, or [Swarm](docs/workflows.md#swarm) to distribute an existing plan.
 
