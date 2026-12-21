@@ -104,6 +104,7 @@
     <header class="stage-header">
     <div class="stage-bar">
       <div class="switch" role="group" aria-label="View">
+        <button type="button" class="switch-option" id="view-tree" aria-pressed="false">Tree</button>
         <button type="button" class="switch-option" id="view-board" aria-pressed="true">Board</button>
         <button type="button" class="switch-option" id="view-map" aria-pressed="false">Map</button>
       </div>
@@ -138,6 +139,7 @@
     <div class="map" id="map" hidden tabindex="0" role="group" aria-label="Task map. Drag to pan, scroll to zoom, drag a task to move it. Arrow keys pan, plus and minus zoom, 0 fits.">
       <svg class="map-svg" id="map-svg" role="listbox" aria-label="Task dependency map. Use arrow keys to move between tasks, Enter to inspect."></svg>
     </div>
+    <div class="tree" id="tree" hidden></div>
     <div class="board" id="board" aria-label="Task board"></div>
   </main>
 

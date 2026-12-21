@@ -60,6 +60,66 @@ function parseLayout(text, ids) {
   }
   return out;
 }
+
+// A milestone path such as "app/auth" names a branch of the area tree (AC-073).
+const areaPath = (milestone) => String(milestone ?? '').split('/').map((part) => part.trim()).filter(Boolean);
+
+// Counts include sub-areas. Siblings go by first wave then name; tasks without an area sit
+// under "No area" (path ''), which is always last. The project root has path '/'.
+function areaTree(tasks, wave) {
+  const make = (name, path) => ({ name, path, areas: [], tasks: [], done: 0, total: 0, claimed: 0, ready: 0, first: Infinity });
+  const root = make('', '/');
+  const index = new Map();
+  const count = (node, task) => {
+    node.total += 1;
+    if (task.status === 'integrated') node.done += 1;
+    else if (task.status === 'claimed') node.claimed += 1;
+    else if (task.status === 'ready') node.ready += 1;
+    node.first = Math.min(node.first, wave.get(task.id) ?? 0);
+  };
+  for (const task of tasks) {
+    const parts = areaPath(task.milestone);
+    let node = root;
+    count(root, task);
+    (parts.length ? parts : ['No area']).forEach((name, i) => {
+      const path = parts.slice(0, i + 1).join('/');
+      let next = index.get(path);
+      if (!next) {
+        next = make(name, path);
+        index.set(path, next);
+        node.areas.push(next);
+      }
+      node = next;
+      count(node, task);
+    });
+    node.tasks.push(task);
+  }
+  const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const sort = (node) => {
+    node.areas.sort((a, b) => (a.path === '') - (b.path === '') || a.first - b.first || compare(a.name, b.name));
+    node.tasks.sort((a, b) => (wave.get(a.id) ?? 0) - (wave.get(b.id) ?? 0) || compare(a.id, b.id));
+    node.areas.forEach(sort);
+  };
+  sort(root);
+  return root;
+}
+
+const areaCounts = (node) => [
+  `${node.done}/${node.total} done`,
+  node.claimed ? `${node.claimed} in progress` : '',
+  node.ready ? `${node.ready} ready` : '',
+].filter(Boolean).join(' · ');
+
+// Saved view and folded areas of one session; anything unexpected is dropped.
+const prefsKey = (session) => `hc.tree.${session}`;
+function parsePrefs(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { data = null; }
+  return {
+    view: ['tree', 'board', 'map'].includes(data?.view) ? data.view : null,
+    folded: Array.isArray(data?.folded) ? data.folded.filter((path) => typeof path === 'string') : [],
+  };
+}
 // pure helpers end
 
 const ORDER = ['ready', 'claimed', 'review', 'blocked', 'integrated'];
@@ -113,6 +173,11 @@ const ui = {
   hover: null,
   kinds: new Set(['depends']),
   lanes: [],
+  prefsFor: null,
+  picked: null,
+  settled: false,
+  folded: new Set(),
+  treeKey: null,
 };
 
 const EDGE_KINDS = ['depends', 'files', 'ac'];
@@ -398,6 +463,7 @@ function render(changed = false) {
   if (milestones.includes(current)) milestone.value = current;
   $('milestone-filter').hidden = !milestones.length;
   renderBoard(view, model, changed);
+  if (ui.mode === 'tree') renderTree();
   renderInspector();
   renderChanges();
   if (focusKey?.[0]) $(focusKey[0]).querySelector(`.row[data-id="${CSS.escape(focusKey[1])}"]`)?.focus();
@@ -902,6 +968,174 @@ function bindEdgeToggles() {
   }
 }
 
+// ---------- area tree ----------
+
+function savePrefs() {
+  try {
+    localStorage.setItem(prefsKey(ui.prefsFor), JSON.stringify({ view: ui.picked, folded: [...ui.folded] }));
+  } catch { /* storage blocked or full: the choice lasts for this page only */ }
+}
+
+// The saved view wins; otherwise the first load that has tasks decides, once.
+function settleView(view) {
+  if (ui.prefsFor !== view.name) {
+    ui.prefsFor = view.name;
+    let saved = null;
+    try { saved = localStorage.getItem(prefsKey(view.name)); } catch { /* storage blocked: defaults */ }
+    const prefs = parsePrefs(saved);
+    ui.picked = prefs.view;
+    ui.folded = new Set(prefs.folded);
+    ui.treeKey = null;
+    ui.settled = false;
+  }
+  if (ui.settled) return;
+  const mode = ui.picked || (view.tasks.length && (view.tasks.some((task) => areaPath(task.milestone).length) ? 'tree' : 'board'));
+  if (!mode) return;
+  ui.settled = true;
+  setMode(mode);
+}
+
+function pickView(mode) {
+  ui.picked = mode;
+  ui.settled = true;
+  if (ui.prefsFor !== null) savePrefs();
+  setMode(mode);
+}
+
+function treeItem(key, level, label, line) {
+  const item = el('li');
+  item.setAttribute('role', 'treeitem');
+  item.setAttribute('aria-level', String(level));
+  item.setAttribute('aria-label', label);
+  item.dataset.key = key;
+  item.tabIndex = -1;
+  item.append(line);
+  return item;
+}
+
+function areaItem(node, level) {
+  const name = node.path === '/' ? ui.view.name : node.name;
+  const open = !ui.folded.has(node.path);
+  const counts = areaCounts(node);
+  const line = el('div', 'tree-row tree-area');
+  const fold = el('span', 'tree-fold');
+  fold.setAttribute('aria-hidden', 'true');
+  line.append(fold, el('span', 'tree-name', name), el('span', 'tree-meta', counts));
+  const item = treeItem(`a:${node.path}`, level, `${name}, ${counts.replaceAll(' · ', ', ')}`, line);
+  item.dataset.path = node.path;
+  item.setAttribute('aria-expanded', String(open));
+  if (open) {
+    const group = el('ul');
+    group.setAttribute('role', 'group');
+    group.append(...node.tasks.map((task) => taskItem(task, level + 1)), ...node.areas.map((area) => areaItem(area, level + 1)));
+    item.append(group);
+  }
+  return item;
+}
+
+function taskItem(task, level) {
+  const model = ui.model;
+  const stalled = model.stalled(task);
+  const status = [stalled ? 'Stalled' : statusLabel(task)];
+  if (task.status === 'claimed') {
+    status.push(model.holderName(task));
+    if (model.age(task) !== null) status.push(duration(model.age(task)));
+  }
+  if (isRevised(task)) status.push(`changed in revision ${task.changed_in_revision}`);
+  const line = el('div', 'tree-row tree-task');
+  line.dataset.id = task.id;
+  const meta = el('span', stalled || (PHASE[task.phase] && task.phase !== 'review') ? 'tree-meta is-alert' : 'tree-meta', status.join(' · '));
+  line.append(glyph(task.status), el('span', 'row-id', task.id), el('span', 'tree-title', task.description), meta);
+  line.title = task.description;
+  if (ui.unseen.has(task.id)) line.classList.add('is-unseen');
+  if (ui.member && (task.holder === ui.member || task.integrated_by === ui.member)) line.classList.add('is-member');
+  const item = treeItem(`t:${task.id}`, level, `${task.id}, ${status.join(', ')}. ${task.description}`, line);
+  item.dataset.id = task.id;
+  item.setAttribute('aria-selected', String(ui.selected === task.id));
+  bindSeen(line, task.id);
+  item.addEventListener('focus', () => markSeen(task.id));
+  return item;
+}
+
+const treeItems = () => [...$('tree').querySelectorAll('[role="treeitem"]')];
+
+function setTreeStop(items, current) {
+  const stop = current || items.find((item) => item.dataset.key === ui.treeKey) || items[0];
+  for (const item of items) item.tabIndex = item === stop ? 0 : -1;
+  return stop;
+}
+
+// Rebuilt from the snapshot, but only swapped in when something visible changed, so a live
+// update leaves focus and scroll alone.
+function renderTree() {
+  const box = $('tree');
+  if (!ui.view) return;
+  const list = el('ul');
+  list.setAttribute('role', 'tree');
+  list.setAttribute('aria-label', 'Project areas and tasks');
+  if (ui.view.tasks.length) list.append(areaItem(areaTree(ui.view.tasks, ui.model.layer), 1));
+  const items = [...list.querySelectorAll('[role="treeitem"]')];
+  setTreeStop(items);
+  const old = box.firstElementChild;
+  if (old?.isEqualNode(list)) return;
+  const focused = box.contains(document.activeElement);
+  const top = box.scrollTop;
+  box.replaceChildren(list);
+  box.scrollTop = top;
+  if (focused) setTreeStop(items)?.focus({ preventScroll: true });
+}
+
+function toggleArea(item, open = item.getAttribute('aria-expanded') !== 'true') {
+  if (open) ui.folded.delete(item.dataset.path); else ui.folded.add(item.dataset.path);
+  ui.treeKey = item.dataset.key;
+  savePrefs();
+  renderTree();
+  setTreeStop(treeItems())?.focus();
+}
+
+function revealInTree(id) {
+  const parts = areaPath(ui.model.byId.get(id)?.milestone);
+  const paths = ['/', ...(parts.length ? parts.map((_, i) => parts.slice(0, i + 1).join('/')) : [''])];
+  if (paths.filter((path) => ui.folded.delete(path)).length) savePrefs();
+  ui.treeKey = `t:${id}`;
+  renderTree();
+  const items = treeItems();
+  setTreeStop(items)?.firstElementChild.scrollIntoView({ block: 'nearest' });
+}
+
+function markTreeSelection() {
+  for (const item of $('tree').querySelectorAll('[aria-selected]')) item.setAttribute('aria-selected', String(item.dataset.id === ui.selected));
+}
+
+function activateTreeItem(item) {
+  if (item.dataset.id) select(item.dataset.id, { from: item });
+  else toggleArea(item);
+}
+
+function treeKeys(event) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const item = event.target.closest('[role="treeitem"]');
+  if (!item) return;
+  const items = treeItems();
+  const at = items.indexOf(item);
+  const open = item.getAttribute('aria-expanded');
+  let next = null;
+  if (event.key === 'ArrowDown') next = items[at + 1];
+  else if (event.key === 'ArrowUp') next = items[at - 1];
+  else if (event.key === 'Home') next = items[0];
+  else if (event.key === 'End') next = items.at(-1);
+  else if (event.key === 'ArrowRight') {
+    if (open === 'false') toggleArea(item, true);
+    else if (open === 'true') next = item.querySelector('[role="treeitem"]');
+  } else if (event.key === 'ArrowLeft') {
+    if (open === 'true') toggleArea(item, false);
+    else next = item.parentElement.closest('[role="treeitem"]');
+  } else if (event.key === 'Enter' || event.key === ' ') activateTreeItem(item);
+  else return;
+  event.preventDefault();
+  next?.focus();
+}
+
 // ---------- pan, zoom, drag ----------
 
 function applyView() {
@@ -1369,6 +1603,7 @@ function select(id, { fly = false, from = null } = {}) {
   }
   for (const node of document.querySelectorAll(`.row[data-id="${CSS.escape(id)}"]`)) node.setAttribute('aria-current', 'true');
   for (const [key, node] of ui.nodes) node.setAttribute('aria-selected', String(key === id));
+  markTreeSelection();
   renderInspector();
   applyFocus();
   if (fly) flyTo(id);
@@ -1376,8 +1611,9 @@ function select(id, { fly = false, from = null } = {}) {
   if (from) $('inspect-close').focus({ preventScroll: true });
 }
 
-// Centers the node, keeping the current zoom.
+// Brings the task into view: unfolds its branch, or centers the node at the current zoom.
 function flyTo(id) {
+  if (ui.mode === 'tree') { revealInTree(id); return; }
   const at = ui.pos.get(id);
   const map = $('map');
   if (ui.mode !== 'map' || !at || !map.clientWidth) return;
@@ -1391,6 +1627,7 @@ function closeInspector() {
   ui.selected = null;
   for (const node of document.querySelectorAll('.row[aria-current]')) node.removeAttribute('aria-current');
   for (const node of ui.nodes.values()) node.setAttribute('aria-selected', 'false');
+  markTreeSelection();
   renderInspector();
   applyFocus();
   const back = ui.returnFocus;
@@ -1398,8 +1635,10 @@ function closeInspector() {
   if (back?.isConnected) back.focus();
   else if (back?.dataset.id) {
     const id = CSS.escape(back.dataset.id);
-    const visible = document.querySelector(`#board:not([hidden]) .row[data-id="${id}"], #queue .row[data-id="${id}"]`);
-    (visible || $(ui.mode === 'board' ? 'view-board' : 'view-map')).focus();
+    const inTree = document.querySelector(`#tree:not([hidden]) [role="treeitem"][data-id="${id}"]`);
+    const listed = document.querySelector(`#board:not([hidden]) .row[data-id="${id}"], #queue .row[data-id="${id}"]`);
+    const visible = back.getAttribute('role') === 'treeitem' ? inTree || listed : listed || inTree;
+    (visible || $(`view-${ui.mode}`)).focus();
   }
 }
 
@@ -1407,11 +1646,13 @@ function focusMember(id) {
   ui.member = ui.member === id ? null : id;
   if (ui.member) {
     ui.selected = null;
+    markTreeSelection();
     renderInspector();
   }
   for (const button of $('team').querySelectorAll('.member')) button.setAttribute('aria-pressed', 'false');
   renderTeam(ui.view, ui.model);
   if (ui.mode === 'board') renderBoard(ui.view, ui.model);
+  if (ui.mode === 'tree') renderTree();
   applyFocus();
   const first = ui.view.tasks.find((t) => t.status === 'claimed' && t.holder === ui.member)
     || ui.view.tasks.find((t) => t.integrated_by === ui.member);
@@ -1420,8 +1661,8 @@ function focusMember(id) {
 
 function setMode(mode) {
   ui.mode = mode;
-  $('view-map').setAttribute('aria-pressed', String(mode === 'map'));
-  $('view-board').setAttribute('aria-pressed', String(mode === 'board'));
+  for (const name of ['tree', 'board', 'map']) $(`view-${name}`).setAttribute('aria-pressed', String(mode === name));
+  $('tree').hidden = mode !== 'tree';
   $('map').hidden = mode !== 'map';
   $('board').hidden = mode !== 'board';
   for (const id of ['map-tools', 'map-legend', 'edge-toggles']) $(id).hidden = mode !== 'map';
@@ -1429,7 +1670,8 @@ function setMode(mode) {
   $('board-feedback').hidden = mode !== 'board' || !$('board-feedback').textContent;
   if (mode === 'board' && ui.view) renderBoard(ui.view, ui.model);
   if (mode === 'map' && ui.needFit) fit();
-  if (mode === 'map' && ui.selected) flyTo(ui.selected);
+  if (mode === 'tree') renderTree();
+  if (mode !== 'board' && ui.selected) flyTo(ui.selected);
 }
 
 // Arrow keys move between map nodes by their on-screen position.
@@ -1531,7 +1773,13 @@ async function load() {
   if (first) fit();
   // A #T012 style link opens straight onto that task.
   const linked = location.hash.slice(1);
-  if (first && linked === 'map') setMode('map');
+  if (first && linked === 'map') {
+    settleView({ name: view.name, tasks: [] });
+    ui.settled = true;
+    setMode('map');
+  } else {
+    settleView(view);
+  }
   if (first && ui.model.byId.has(linked)) select(linked, { fly: true });
   if (!view.local) connect();
 }
@@ -1590,6 +1838,12 @@ function showSignIn(message = '') {
   for (const node of ui.nodes.values()) node.remove();
   ui.nodes.clear();
   ui.cards.clear();
+  ui.prefsFor = null;
+  ui.picked = null;
+  ui.settled = false;
+  ui.folded.clear();
+  ui.treeKey = null;
+  $('tree').replaceChildren();
   ui.layoutFor = null;
   ui.layout = new Map();
   ui.pos = new Map();
@@ -1677,7 +1931,20 @@ $('member-limit').addEventListener('input', (event) => {
   event.currentTarget.removeAttribute('aria-invalid');
   $('capacity-feedback').textContent = '';
 });
-$('view-map').addEventListener('click', () => setMode('map'));
+for (const name of ['tree', 'board', 'map']) $(`view-${name}`).addEventListener('click', () => pickView(name));
+$('tree').addEventListener('keydown', treeKeys);
+$('tree').addEventListener('focusin', (event) => {
+  const item = event.target.closest('[role="treeitem"]');
+  if (!item) return;
+  ui.treeKey = item.dataset.key;
+  setTreeStop(treeItems(), item);
+});
+$('tree').addEventListener('click', (event) => {
+  const item = event.target.closest('.tree-row')?.parentElement;
+  if (!item) return;
+  item.focus({ preventScroll: true });
+  activateTreeItem(item);
+});
 bindEdgeToggles();
 const mapEl = $('map');
 mapEl.addEventListener('pointerdown', dragStart);
@@ -1696,7 +1963,6 @@ $('revision').addEventListener('click', () => {
   $('history').hidden = !open;
   $('revision').setAttribute('aria-expanded', String(open));
 });
-$('view-board').addEventListener('click', () => setMode('board'));
 for (const id of ['task-search', 'task-class', 'task-milestone']) {
   $(id).addEventListener('input', () => { if (ui.view) renderBoard(ui.view, ui.model); });
 }

@@ -166,7 +166,7 @@ The world rejects the generic SaaS admin look (stat-card grids, donuts, sidebar 
 A narrow violet family on an aubergine night, with a single warm amber kept for attention.
 
 ### Primary
-- **Integrated Lilac** (`integrated-lilac`): the "done" and "selected" color. It fills integrated octagons, rings the selected node, borders the current queue row and pressed member, fills the active Map/Board switch, lights the selected task's dependency chain, draws focus outlines, and fills the primary button.
+- **Integrated Lilac** (`integrated-lilac`): the "done" and "selected" color. It fills integrated octagons, rings the selected node, borders the current queue row and pressed member, fills the active view switch, lights the selected task's dependency chain, draws focus outlines, and fills the primary button.
 - **Claim Violet** (`claim-violet`): work in motion. It colors the half fill and stroke of claimed octagons, the critical-path trunk, filled load ticks, and border hover on buttons and inputs.
 
 ### Secondary
@@ -212,9 +212,10 @@ A narrow violet family on an aubergine night, with a single warm amber kept for 
 
 ## Layout
 
-The desk is a full-height CSS grid with a 56px top bar over three regions: a 320px rail, a fluid stage, and a 380px inspector that docks as a third column while a task is open. The stage has a slim bar (the Map/Board switch and the status legend) above either the map or the board.
+The desk is a full-height CSS grid with a 56px top bar over three regions: a 320px rail, a fluid stage, and a 380px inspector that docks as a third column while a task is open. The stage has a slim bar (the Tree/Board/Map switch, with filters or the map legend) above the chosen view.
 
 - **Map:** tasks are laid out in dependency layers from left to right. Each layer is a 212px column and each row is 88px tall, with 48px of padding. The ground carries a 24px construction grid that scrolls with the content. When more than 48px of columns are scrolled out of view on a side, that edge fades out over 64px (a mask down to 20% opacity) and a paging button appears in the bottom corner on that side, 16px in from the edges. "← Earlier tasks" sits bottom-left and "Later tasks →" sits bottom-right. Each press pages the map by one viewport width minus one column, so the last visible column stays in view as context. Selecting a task smoothly scrolls the map to center it, or jumps straight there under reduced motion.
+- **Tree:** one scrolling column, at most 960px wide: project, areas, sub-areas, tasks. Rounded 2px branch-violet lines join parent and child. Areas are bordered night-panel nodes with a fold triangle, the name in the display face, and text counts ("3/8 done · 2 in progress · 1 ready"). Task leaves are a status octagon, ID, title and status text; selection gets the lilac border. Indentation halves below 900px.
 - **Board:** four status columns (blocked, ready, in progress, integrated), each at least 200px wide with 16px gaps.
 - **Rhythm:** a 4px base, used mostly at 8, 12, 16, 20, 24, and 32px. Rail sections are 32px apart, queue rows 8px apart, inspector sections 24px apart.
 - **Responsive:** below 1280px the inspector stops docking and overlays the map from the right edge, and the progress octagon run is hidden. Below 900px everything stacks into a single column (top bar, rail, then the stage at least 70dvh tall), the board becomes one column, and the inspector covers the full screen. Esc closes the inspector at every width.
@@ -258,7 +259,7 @@ Quiet and firm, never shouting.
 - **Criteria tag:** a display-face ID (15px) on raised panel, 6px radius, no border.
 
 ### Navigation
-- **Map/Board switch:** a 10px-radius segmented control on night panel. The pressed option fills lilac with ground-colored text. The pressed state is exposed through `aria-pressed` and does not rely on color alone.
+- **Tree/Board/Map switch:** a 10px-radius segmented control on night panel. The pressed option fills lilac with ground-colored text. The pressed state is exposed through `aria-pressed` and does not rely on color alone.
 - **Top bar:** the mark, the session name in the display face, the repo in quiet ink, the "N of M integrated" label with its octagon run, the amber changes pill, the live status, and "Sign out".
 
 ### Queue Row (signature)
