@@ -2527,22 +2527,22 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
     );
     let task_usage: serde_json::Value =
         serde_json::from_str(&cli_out(root, &["usage", "--task", "T001", "--json"], 0)).unwrap();
-    assert_eq!(task_usage["total_tokens"], 500);
+    assert_eq!(task_usage["total_tokens"], serde_json::Value::Null);
     assert_eq!(task_usage["model"], "claude-haiku");
 
     let run_usage: serde_json::Value =
         serde_json::from_str(&cli_out(root, &["usage", "--json"], 0)).unwrap();
-    assert_eq!(run_usage["total_tokens"], 500);
+    assert_eq!(run_usage["total_tokens"], serde_json::Value::Null);
     assert_eq!(run_usage["entries_count"], 1);
 
     let status_txt = status(root);
     assert!(
-        status_txt.contains("usage: tasks=1, entries=1, tokens=500"),
+        status_txt.contains("usage: tasks=1, entries=1, tokens=unknown"),
         "{status_txt}"
     );
     let status_json: serde_json::Value =
         serde_json::from_str(&cli_out(root, &["status", "--json"], 0)).unwrap();
-    assert_eq!(status_json["usage"]["total_tokens"], 500);
+    assert_eq!(status_json["usage"]["total_tokens"], serde_json::Value::Null);
 
     // 5. Impl task T002 claim -> qa-packet -> complete --test-cmd (fail then pass)
     cli_out(root, &["claim", "T002", "--owner", "secret-impl-w1"], 0);
@@ -2692,7 +2692,7 @@ fn mcp_new_tools_and_gated_lifecycle_end_to_end() {
         "record_usage",
         json!({"task_id": "T001", "role": "worker", "input_tokens": 200, "output_tokens": 50}),
     );
-    assert_eq!(extra_usage["total_tokens"], 375);
+    assert_eq!(extra_usage["total_tokens"], serde_json::Value::Null);
 
     let completed = client.tool(
         10,

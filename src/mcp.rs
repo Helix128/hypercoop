@@ -2133,7 +2133,11 @@ mod tests {
         );
         assert_eq!(
             extra_usage["result"]["structuredContent"]["total_tokens"],
-            650
+            Value::Null
+        );
+        assert_eq!(
+            extra_usage["result"]["structuredContent"]["input_tokens"],
+            500
         );
         assert_eq!(
             extra_usage["result"]["structuredContent"]["entries_count"],
