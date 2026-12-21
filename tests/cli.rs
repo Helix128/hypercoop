@@ -1391,6 +1391,20 @@ fn doctor_checks_targets_and_config_with_controlled_path_and_home() {
         configured.contains("codex subagent default: small-model (effort: medium)"),
         "{configured}"
     );
+    let project = read(root, ".codex/config.toml");
+    write(
+        root,
+        ".codex/config.toml",
+        &project.replace(
+            "[agents]\n",
+            "[agents]\ndefault_subagent_model = \"project-model\"\n",
+        ),
+    );
+    let project_wins = doctor(0);
+    assert!(
+        project_wins.contains("codex subagent default: project-model (effort: medium)"),
+        "{project_wins}"
+    );
 
     write(root, "AGENTS.md", "drift");
     assert!(doctor(1).contains("codex: modified"));

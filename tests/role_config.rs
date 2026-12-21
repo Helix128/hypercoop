@@ -12,7 +12,8 @@ use hypercoop::{
 const ROLES: &str = "\n[roles.architect.claude]\nmodel = \"opus\"\neffort = \"high\"\n\n\
 [roles.architect.codex]\nmodel = \"gpt-6.2-sol\"\neffort = \"xhigh\"\n\n\
 [roles.researcher.claude]\nmodel = \"haiku\"\neffort = \"low\"\n\n\
-[roles.worker.codex]\nmodel = \"gpt-6.1-terra\"\n";
+[roles.worker.codex]\nmodel = \"gpt-6.1-terra\"\n\n\
+[roles.product-analyst.codex]\neffort = \"high\"\n";
 
 trait Pipe {
     fn pipe(&self) -> toml::Value;
@@ -74,6 +75,9 @@ fn init_applies_configured_models_per_client_and_status_stays_clean() {
     let worker: toml::Value = read(root, ".codex/agents/worker.toml").pipe();
     assert_eq!(worker["model"].as_str(), Some("gpt-6.1-terra"));
     assert!(worker.get("model_reasoning_effort").is_none());
+    let analyst: toml::Value = read(root, ".codex/agents/product-analyst.toml").pipe();
+    assert!(analyst.get("model").is_none());
+    assert_eq!(analyst["model_reasoning_effort"].as_str(), Some("high"));
     let researcher = read(root, ".claude/agents/researcher.md");
     assert!(researcher.contains("model: haiku\n") && researcher.contains("effort: low\n"));
 
