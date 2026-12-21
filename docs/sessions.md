@@ -118,6 +118,7 @@ The dashboard shows:
 
 - **Needs you:** a ranked list of what deserves attention, each with its reason: stalled claims, ready tasks the finish waits on, in-progress work on the critical path, and ready tasks nobody has claimed.
 - **Team:** each member's role, current load, completed tasks, and the client they work from.
+- **Tree:** the project, its areas and sub-areas (from each task's `milestone:` path), and their tasks, with completed and total counts per area and what is in progress or ready. Select an area to fold it; select a task to inspect it. Arrow keys, Home, End and Enter work. The dashboard opens here when at least one task has an area and on the Board otherwise, then remembers the view you pick and the folded areas in this browser.
 - **Map:** the task graph from left to right, with the critical path drawn as a thick trunk. Select a task to dim everything except what it waits on and what it unlocks. Tasks added or changed in the latest plan revision are marked. See below for the controls.
 - **Board:** the same tasks in Ready, In progress, Blocked, and Integrated columns, with search and filters. The local board also shows Ready to integrate after a QA pass.
 - **Plan revision:** the header shows the current plan revision; select it to open the revision history.
