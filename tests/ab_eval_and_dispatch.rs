@@ -490,11 +490,11 @@ fn dispatch_routes_disjoint_impl_waves_and_high_concurrency_research() {
     // Research routing verifies clean context, cheapest viable model, artifact pointers, and strong model reservation.
     assert_eq!(plan.research_plan.effective_cap, 16);
     assert_eq!(plan.research_plan.model_tier, "cheapest_viable");
-    assert_eq!(plan.research_plan.effort, "low");
+    assert_eq!(plan.research_plan.effort, "medium");
     let qa = &plan.research_plan.qa;
     assert_eq!((qa.mode.as_str(), qa.sample_size), ("sampled", 8));
     assert_eq!(qa.model_tier, "cheapest_viable");
-    assert_eq!(qa.effort, "low");
+    assert_eq!(qa.effort, "medium");
     assert_eq!(qa.retry_mode, "delta");
     assert_eq!(qa.escalate_tier, "standard");
     assert_eq!(plan.research_plan.context_mode, "fresh_clean");
@@ -505,7 +505,13 @@ fn dispatch_routes_disjoint_impl_waves_and_high_concurrency_research() {
     );
     assert_eq!(
         plan.research_plan.strong_model_reserved_for,
-        vec!["synthesis", "verification", "escalation_on_failure"]
+        vec!["synthesis"]
+    );
+    assert_eq!(plan.delegation.selection, "lead_chooses");
+    assert_eq!(plan.delegation.max_step, 1);
+    assert_eq!(
+        plan.delegation.step_up_reasons,
+        ["qa_step_up", "disputed_verdict", "named_risk"]
     );
     assert_eq!(plan.research_plan.tasks.len(), 2);
     assert_eq!(
