@@ -639,7 +639,7 @@ kbd {
   .row, .member, .chip, .button, .switch, .signin-panel, .map-more, .tree-area, .tree li::before, .tree li::after { border-color: CanvasText; }
   [aria-selected="true"] > .tree-row { border: 2px solid Highlight; }
   .is-unseen::after, .node-notch { background: Highlight; fill: Highlight; }
-  .switch-option[aria-pressed="true"] { background: Highlight; color: HighlightText; }
+  .switch-option[aria-pressed="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
 }
 
 /* Inspector overlays the map below desktop width. */
