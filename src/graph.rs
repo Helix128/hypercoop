@@ -1,4 +1,5 @@
-//! Task graph model (AC-041): lanes, typed edges and status classes, with Mermaid output.
+//! Task graph model (AC-041): lanes, typed edges and status classes, with Mermaid and
+//! area tree (AC-073) output.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -61,6 +62,7 @@ pub struct GraphNode {
     pub status: String,
     pub class: TaskClass,
     pub milestone: Option<String>,
+    pub description: String,
     pub wave: usize,
     pub boost: Option<u8>,
     pub owner: Option<String>,
@@ -124,6 +126,7 @@ impl TaskGraph {
                     status,
                     class: task.class,
                     milestone: task.milestone.clone(),
+                    description: task.description.clone(),
                     wave: wave_of.get(task.id.as_str()).copied().unwrap_or(0),
                     boost: task.boost,
                     owner: record.and_then(|r| r.owner.clone()),
@@ -223,6 +226,48 @@ impl TaskGraph {
         Self::build(&inspection.tasks, &records)
     }
 
+    /// The area tree from `milestone:` paths, and the tasks that have no area.
+    fn areas(&self) -> (Vec<Area<'_>>, Vec<&GraphNode>) {
+        let mut areas = Vec::new();
+        let mut unassigned = Vec::new();
+        for node in &self.nodes {
+            let path: Vec<&str> = node
+                .milestone
+                .as_deref()
+                .map(segments)
+                .into_iter()
+                .flatten()
+                .collect();
+            if path.is_empty() {
+                unassigned.push(node);
+            } else {
+                Area::insert(&mut areas, &path, node);
+            }
+        }
+        Area::sort(&mut areas);
+        (areas, unassigned)
+    }
+
+    /// Render the area tree as text, `No area` last.
+    pub fn to_tree(&self) -> String {
+        let (mut areas, unassigned) = self.areas();
+        if !unassigned.is_empty() {
+            areas.push(Area {
+                name: "No area".to_owned(),
+                first_wave: 0,
+                nodes: unassigned,
+                children: Vec::new(),
+            });
+        }
+        let all: Vec<&GraphNode> = self.nodes.iter().collect();
+        let (done, total) = count(&all);
+        let mut out = format!("Project {done}/{total}\n");
+        for (i, area) in areas.iter().enumerate() {
+            area.text("", i + 1 == areas.len(), &mut out);
+        }
+        out
+    }
+
     /// Render Mermaid `flowchart TD`. `state` adds owner and QA attempts to node labels.
     pub fn to_mermaid(&self, kinds: &BTreeSet<EdgeKind>) -> String {
         const STATUSES: [(&str, &str); 7] = [
@@ -237,31 +282,50 @@ impl TaskGraph {
                 "fill:#ffd8a8,stroke:#d9480f,color:#333333",
             ),
         ];
-        let by_id: BTreeMap<&str, &GraphNode> =
-            self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
         let mut out = String::from("flowchart TD\n");
-        for (index, lane) in self.lanes.iter().enumerate() {
-            out.push_str(&format!(
-                "  subgraph lane{index}[\"{}\"]\n",
-                escape(&lane.label)
-            ));
-            for id in &lane.nodes {
-                let node = by_id[id.as_str()];
-                let mut label = format!("{} w{}", node.id, node.wave);
-                if let Some(boost) = node.boost {
-                    label.push_str(&format!(" boost {boost}"));
-                }
-                if kinds.contains(&EdgeKind::State) {
-                    if let Some(owner) = &node.owner {
-                        label.push_str(&format!("<br/>{}", escape(owner)));
-                    }
-                    if node.qa_attempts > 0 {
-                        label.push_str(&format!("<br/>qa {}", node.qa_attempts));
-                    }
-                }
-                out.push_str(&format!("    {}[\"{label}\"]:::{}\n", node.id, node.status));
+        let node_line = |node: &GraphNode, indent: &str| {
+            let mut label = format!("{} w{}", node.id, node.wave);
+            if let Some(boost) = node.boost {
+                label.push_str(&format!(" boost {boost}"));
             }
-            out.push_str("  end\n");
+            if kinds.contains(&EdgeKind::State) {
+                if let Some(owner) = &node.owner {
+                    label.push_str(&format!("<br/>{}", escape(owner)));
+                }
+                if node.qa_attempts > 0 {
+                    label.push_str(&format!("<br/>qa {}", node.qa_attempts));
+                }
+            }
+            format!("{indent}{}[\"{label}\"]:::{}\n", node.id, node.status)
+        };
+        // Contracts without paths keep the flat lane order (class before milestone within
+        // a wave); with paths, areas follow the text tree order and class lanes come last.
+        let paths = self
+            .nodes
+            .iter()
+            .any(|n| n.milestone.as_ref().is_some_and(|m| m.contains('/')));
+        let (areas, unassigned) = self.areas();
+        let mut top: Vec<((bool, usize, bool, String), Area)> = areas
+            .into_iter()
+            .map(|area| ((false, area.first_wave, true, area.name.clone()), area))
+            .collect();
+        let mut classes: BTreeMap<&str, Vec<&GraphNode>> = BTreeMap::new();
+        for node in unassigned {
+            classes.entry(node.class.as_str()).or_default().push(node);
+        }
+        for (name, nodes) in classes {
+            let area = Area {
+                name: name.to_owned(),
+                first_wave: nodes[0].wave,
+                nodes,
+                children: Vec::new(),
+            };
+            top.push(((paths, area.first_wave, false, area.name.clone()), area));
+        }
+        top.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut index = 0;
+        for (_, area) in &top {
+            area.mermaid(1, &mut index, &node_line, &mut out);
         }
         for edge in self.edges.iter().filter(|e| kinds.contains(&e.kind)) {
             match (&edge.kind, &edge.label) {
@@ -278,6 +342,115 @@ impl TaskGraph {
             out.push_str(&format!("  classDef {status} {style}\n"));
         }
         out
+    }
+}
+
+/// Segments of a `milestone:` path: split on `/`, trimmed, empty ones dropped.
+fn segments(milestone: &str) -> impl Iterator<Item = &str> {
+    milestone
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// One branch of the area tree.
+struct Area<'a> {
+    name: String,
+    first_wave: usize,
+    /// Tasks placed directly on this branch, by wave then ID.
+    nodes: Vec<&'a GraphNode>,
+    children: Vec<Area<'a>>,
+}
+
+impl<'a> Area<'a> {
+    fn insert(areas: &mut Vec<Self>, path: &[&str], node: &'a GraphNode) {
+        let at = areas
+            .iter()
+            .position(|a| a.name == path[0])
+            .unwrap_or_else(|| {
+                areas.push(Area {
+                    name: path[0].to_owned(),
+                    first_wave: node.wave,
+                    nodes: Vec::new(),
+                    children: Vec::new(),
+                });
+                areas.len() - 1
+            });
+        let area = &mut areas[at];
+        area.first_wave = area.first_wave.min(node.wave);
+        match &path[1..] {
+            [] => area.nodes.push(node),
+            rest => Self::insert(&mut area.children, rest, node),
+        }
+    }
+
+    /// Siblings go by first wave, then name.
+    fn sort(areas: &mut [Self]) {
+        areas.sort_by(|a, b| (a.first_wave, &a.name).cmp(&(b.first_wave, &b.name)));
+        for area in areas {
+            Self::sort(&mut area.children);
+        }
+    }
+
+    /// `(completed, total)` tasks, sub-branches included.
+    fn count(&self) -> (usize, usize) {
+        self.children
+            .iter()
+            .map(Self::count)
+            .fold(count(&self.nodes), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    fn text(&self, prefix: &str, last: bool, out: &mut String) {
+        let (done, total) = self.count();
+        let (guide, pad) = guides(last);
+        out.push_str(&format!("{prefix}{guide}{} {done}/{total}\n", self.name));
+        let prefix = format!("{prefix}{pad}");
+        let len = self.nodes.len() + self.children.len();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let (guide, _) = guides(i + 1 == len);
+            out.push_str(&format!(
+                "{prefix}{guide}{} [{}] {}\n",
+                node.id, node.status, node.description
+            ));
+        }
+        for (i, child) in self.children.iter().enumerate() {
+            child.text(&prefix, self.nodes.len() + i + 1 == len, out);
+        }
+    }
+
+    fn mermaid(
+        &self,
+        depth: usize,
+        index: &mut usize,
+        node_line: &impl Fn(&GraphNode, &str) -> String,
+        out: &mut String,
+    ) {
+        let indent = "  ".repeat(depth);
+        out.push_str(&format!(
+            "{indent}subgraph lane{index}[\"{}\"]\n",
+            escape(&self.name)
+        ));
+        *index += 1;
+        for node in &self.nodes {
+            out.push_str(&node_line(node, &format!("{indent}  ")));
+        }
+        for child in &self.children {
+            child.mermaid(depth + 1, index, node_line, out);
+        }
+        out.push_str(&format!("{indent}end\n"));
+    }
+}
+
+fn count(nodes: &[&GraphNode]) -> (usize, usize) {
+    let done = nodes.iter().filter(|n| n.status == "completed").count();
+    (done, nodes.len())
+}
+
+fn guides(last: bool) -> (&'static str, &'static str) {
+    if last {
+        ("└── ", "    ")
+    } else {
+        ("├── ", "│   ")
     }
 }
 

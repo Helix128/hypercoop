@@ -35,7 +35,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop approve [--by <name>]
      hypercoop mode [<auto|strict>]
      hypercoop dispatch [--client <codex|claude|opencode|agy>] [--client-limit <N>] [--priority <balanced|time|quota>] [--impl-max <N>] [--research-max <N>] [--json]
-     hypercoop graph [--format mermaid] [--edges depends,files,ac,state]
+     hypercoop graph [--format <mermaid|tree>] [--edges depends,files,ac,state (mermaid only)]
      hypercoop ab-eval [--save] [--json]
      hypercoop ab-eval show <DECISION_ID> [--json]
      hypercoop ready [--max <N>] [--json]
@@ -520,7 +520,7 @@ fn print_ab_outcome(outcome: &ab_eval::AbEvalOutcome, json: bool) {
 }
 
 fn run_graph(mut args: &[OsString]) -> ExitCode {
-    let mut format = false;
+    let mut tree = None;
     let mut edges = None;
     while let Some((flag, rest)) = args.split_first() {
         args = rest;
@@ -529,7 +529,9 @@ fn run_graph(mut args: &[OsString]) -> ExitCode {
         };
         args = rest;
         match (flag.to_str(), val.to_str()) {
-            (Some("--format"), Some("mermaid")) if !format => format = true,
+            (Some("--format"), Some(name @ ("mermaid" | "tree"))) if tree.is_none() => {
+                tree = Some(name == "tree");
+            }
             (Some("--edges"), Some(list)) if edges.is_none() => {
                 match graph::parse_edge_kinds(list) {
                     Ok(kinds) => edges = Some(kinds),
@@ -542,10 +544,20 @@ fn run_graph(mut args: &[OsString]) -> ExitCode {
             _ => return usage_error(),
         }
     }
+    let tree = tree == Some(true);
+    if tree && edges.is_some() {
+        eprintln!("error: --edges has no effect with --format tree; remove it or use mermaid");
+        return ExitCode::from(2);
+    }
     let kinds = edges.unwrap_or_else(|| BTreeSet::from([graph::EdgeKind::Depends]));
     match graph::TaskGraph::load(Path::new(".")) {
         Ok(graph) => {
-            print!("{}", graph.to_mermaid(&kinds));
+            let text = if tree {
+                graph.to_tree()
+            } else {
+                graph.to_mermaid(&kinds)
+            };
+            print!("{text}");
             ExitCode::SUCCESS
         }
         Err(error) => {
