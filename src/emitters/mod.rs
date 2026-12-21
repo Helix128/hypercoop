@@ -242,7 +242,7 @@ fn progressive_disclosure_block(rules_path: &str, skill_path: &str, global: bool
         "{BEGIN_MARKER}\n\
          # Hypercoop\n\n\
          {intro}\n\n\
-         Before acting on any request, ask the user about every ambiguity they would notice in the result, with the question tool when available, and keep asking until everything is clear. Read the code first and never ask what it answers. Details are in Clarify First in the rules below.\n\n\
+         Before acting on any request, ask the user about every ambiguity they would notice in the result, with the question tool when available, and keep asking until everything is clear. Read the code first and never ask what it answers. A subagent returns its questions to the lead instead. Details are in Clarify First in the rules below.\n\n\
          - Rules & workflow: `{home}{rules_path}`\n\
          - Discovery skill: `{home}{skill_path}`\n\
          - {contracts}: `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`\n\
@@ -493,6 +493,7 @@ mod tests {
                 "Before acting on any request, ask the user about every ambiguity they would notice"
             ));
             assert!(block.contains("keep asking until everything is clear"));
+            assert!(block.contains("A subagent returns its questions to the lead"));
         }
 
         let claude_md = &all["CLAUDE.md"].content;
