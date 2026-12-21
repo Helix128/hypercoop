@@ -81,7 +81,7 @@ fn discovery_has_grill_mode() {
             "one question at a time",
             "recommended answer listed first plus a free answer",
             "orders the next question by dependency",
-            "after 12 questions by default",
+            "Stop when no open question remains or the user ends it",
             ".hypercoop/interview/<slug>.md",
             "(question, options, recommended, chosen, evidence)",
             "trace to a logged decision or to code evidence",
@@ -144,6 +144,7 @@ fn delegation_policy_lives_only_in_the_workflow_rule() {
             "start the next task from the starting point again",
             "A user instruction or a role in `.hypercoop/config.toml` wins",
             "start a fresh `worker` there one step up",
+            "moves only where implementation starts",
         ],
     );
     for suffix in ["skills/hypercoop-swarm.md", "skills/hypercoop-teamwork.md"] {
@@ -193,4 +194,84 @@ fn boost_loop_described_in_worker_and_qa_auditor() {
             ],
         );
     }
+}
+
+#[test]
+fn global_rule_clarifies_before_acting() {
+    blueprint_has(
+        "rules/global.md",
+        &[
+            "Before acting on any user request",
+            "auto mode skips approval, not clarification",
+            "Never ask what they answer",
+            "behavior, looks, scope, cost, data or risk",
+            "Decide internal details",
+            "one reasonable reading needs no questions",
+            "`AskUserQuestion` (Claude Code), `question` (OpenCode) or `request_user_input` (Codex)",
+            "otherwise numbered questions in chat",
+            "up to four independent questions per round",
+            "recommended option first",
+            "room for a free answer",
+            "There is no question limit",
+            "\"you decide the rest\"",
+            "Never do anything destructive or irreversible on an assumption",
+            "Only the main conversation asks",
+        ],
+    );
+}
+
+#[test]
+fn worker_returns_ambiguities_to_the_lead() {
+    body_has(
+        "worker",
+        &["do not guess", "return the question to the lead"],
+    );
+}
+
+#[test]
+fn discovery_maps_requirements_until_clear() {
+    blueprint_has(
+        "skills/discovery.md",
+        &[
+            "outcome, users, scope and exclusions, behavior, edge cases and errors, looks, data, integrations, constraints, quality bar, and how it will be checked",
+            "`clear`, `partial`, `open` or `not relevant`",
+            "for each area the request touches",
+            "tell the user in one line what is still unclear",
+            "Stop when no topic is `open` or `partial`",
+            "There is no question limit",
+        ],
+    );
+    for (name, source) in EMBEDDED {
+        for old in ["12 questions", "3–4 focused"] {
+            assert!(!source.contains(old), "{name} still limits the interview");
+        }
+    }
+}
+
+#[test]
+fn first_discovery_asks_how_to_work_and_drafts_areas() {
+    blueprint_has(
+        "skills/discovery.md",
+        &[
+            ".hypercoop/interview/project.md",
+            "Detect installed clients instead of asking",
+            "`save`",
+            "`balanced`",
+            "`best quality`",
+            "any to prefer or avoid",
+            "only if the user wants a fixed model",
+            "prototype or hobby",
+            "Isolated QA always runs, and roles stay fixed",
+            "Turn the answer into concrete acceptance criteria",
+            "draft the area tree before the tasks",
+            "`milestone: area/sub-area`",
+        ],
+    );
+    blueprint_has(
+        "rules/workflow.md",
+        &[
+            "`save` starts fully specified implementation on the small tier",
+            "`best quality` starts implementation on the strong tier",
+        ],
+    );
 }

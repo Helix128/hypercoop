@@ -22,6 +22,7 @@ All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and l
 - Phase 1 (discovery and blind A/B): `PRD.md` (`AC-XXX`), `ARCHITECTURE.md`, `TASKS.md` (`depends:`, `files:`, `class:`), and `ab-eval` / `evaluate_ab` two-order consistency, tie resolution, disqualification on material errors, and `.hypercoop/decisions/<ID>.json` persistence.
 - Phase 2 (adaptive `dispatch`): `S+V` fast path (`effective_cap = 1`) for small/coupled/sequential/empty-`files:`/`quota` `impl` DAGs; `ParallelWaves` (`2..=4`, `producer_to_consumer`) for disjoint explicit-`files:` `impl` waves; `research` / `read-only` capped up to `12..=16` (bounded by `client_limit`), `cheapest_viable` model, `fresh_clean` context, `no_heavy_fork: true`, `.hypercoop/artifacts/<TASK_ID>.md`, and strong model reservation for synthesis. Plan advice (AC-035): `impl` QA `standard`, escalation `strong`, effort `medium`; `research` effort `medium` with sampled, delta QA at `cheapest_viable`. The lead chooses per spawn (AC-067), `record-qa` returns `step_up` (AC-068), and usage keeps the `reason` (AC-069).
 - AC-036 to AC-042: `tests/role_briefs.rs` pins the `qa-auditor` literal-evidence, discovery grill mode (`.hypercoop/interview/<slug>.md`) and wave handoff (`.hypercoop/handoff/wave-N.md`) phrases; parser tests cover `milestone:` and `boost: N` (1..=3, impl only); `tests/ab_eval_and_dispatch.rs` asserts `boost_tasks`; `tests/graph.rs` snapshots `hypercoop graph`; `tests/dashboard_graph.rs` covers dashboard lanes, edges and null QA and usage values shown as `n/d`.
+- AC-070 to AC-074: `tests/role_briefs.rs` pins the clarify-first rule, the coverage map without a question limit, the first-project questions and the area tree; an emitter test pins the one-line rule in the managed blocks; `tests/graph.rs` covers `graph --format tree`; `tests/dashboard_graph.rs` covers the Tree view.
 - Phase 3 (QA isolation, integration gate, usage, and config coexistence):
   - `qa-packet` / `get_qa_packet` excludes worker owner/traces/prior QA findings.
   - `complete` / `complete_task` runs `git merge-tree` + detached `_gate_<TASK_ID>` test command under `.hypercoop/integration.lock`, leaving `main` and `docs/TASKS.md` untouched on conflicts or failing `--test-cmd`.
@@ -46,7 +47,7 @@ Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly 
    - Run `hypercomp install codex` (from `hypercompact/`) and `hypercoop init --target codex && hypercoop setup --target codex --local`.
    - Confirm `hypercoop doctor --target codex` reports `complete`, `MCP: registered`, and `hypercompact (hypercomp): available`.
 2. Interactive workflow in `codex`:
-   - Invoke `$discovery` to run a 3–4 round interview and (for an architectural trade-off) confirm blind two-order A/B evaluation via `evaluate_ab` saves `.hypercoop/decisions/<ID>.json`.
+   - Invoke `$discovery` with a vague request, confirm it keeps asking until the coverage map is clear (dialog in Plan mode, numbered chat questions otherwise), and (for an architectural trade-off) confirm blind two-order A/B evaluation via `evaluate_ab` saves `.hypercoop/decisions/<ID>.json`.
    - Confirm `architect` runs read-only without terminal commands.
    - Run an `impl` wave via `dispatch_plan` / `claim_task`, verify `hypercomp` folds noisy test output and `hypercomp show <REF_ID>` recovers it from both the worktree and main repo root after merge, and verify `qa-auditor` completes via `get_qa_packet` -> `record_qa` -> `complete_task`.
 
@@ -55,6 +56,7 @@ Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly 
    - Run `hypercomp install claude` and `hypercoop init --target claude && hypercoop setup --target claude --local`.
    - Confirm `.mcp.json` retains both `hypercompact-skills` and `hypercoop`, `.claude/settings.json` retains `PreToolUse`/`PostToolUse`/`SessionStart` hooks alongside `enabledMcpjsonServers`, and `hypercoop doctor --target claude` passes.
 2. Interactive workflow in `claude`:
+   - Give a vague request without naming a skill and confirm `AskUserQuestion` appears before any edit, asks again after a vague answer, and stops on "you decide the rest" with the assumptions listed.
    - Invoke `/discovery` and verify `PRD.md`, `ARCHITECTURE.md`, and `TASKS.md` (with mixed `class: research` and `class: impl` tasks).
    - Confirm `research` tasks dispatch to clean-context `haiku` / Explore workers writing `.hypercoop/artifacts/<TASK_ID>.md` and returning compact summaries, while `sonnet`/`opus` handles synthesis and isolated `qa-auditor` verification.
    - Confirm `PostToolUse` folding emits recoverable refs and `record_qa` attaches `evidence_refs` + `usage`.
