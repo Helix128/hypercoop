@@ -43,8 +43,8 @@ pub fn agent(bp: &Blueprint<'_>, config: &Config) -> Result<(String, String), St
         permissions.push(rule("webfetch", "*", "deny"));
         permissions.push(rule("websearch", "*", "deny"));
     }
-    let setting = config.role_setting(name, "opencode");
-    let model = setting.and_then(|s| {
+    let setting = config.effective_role_setting(name, "opencode");
+    let model = setting.as_ref().and_then(|s| {
         let model = s.model.as_deref()?;
         Some(match s.effort {
             Some(effort) => format!("{model}#{}", effort.as_str()),

@@ -79,7 +79,7 @@ Run `hypercoop dashboard` from the project, or explicitly ask your agent to open
 
 ## Model and effort per role
 
-Each role uses its shipped defaults unless you configure it in `.hypercoop/config.toml`. The example below selects models separately for Claude Code and Codex. Antigravity keeps its Orchestrator. OpenCode is shown after the example. Check your account for model availability.
+Each role uses its shipped defaults unless you configure it in `.hypercoop/config.toml`. For Claude Code and OpenCode the defaults are: architect on Opus at `medium`; qa-auditor, worker, and product-analyst on Sonnet at `medium`; researcher on Haiku at `low`. OpenCode uses `anthropic/claude-<tier>-5-5`. A `[roles.<id>.<client>]` table replaces the default for that role and client. Codex profiles carry only an effort default of `medium`. The example below selects models separately for Claude Code and Codex. Antigravity keeps its Orchestrator. OpenCode is shown after the example. Check your account for model availability.
 
 ```toml
 [roles.architect.claude]

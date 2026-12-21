@@ -9,7 +9,7 @@ use hypercoop::{
     dispatch::{DispatchOptions, dispatch_plan},
 };
 
-const ROLES: &str = "\n[roles.architect.claude]\nmodel = \"opus\"\neffort = \"medium\"\n\n\
+const ROLES: &str = "\n[roles.architect.claude]\nmodel = \"opus\"\neffort = \"high\"\n\n\
 [roles.architect.codex]\nmodel = \"gpt-6.2-sol\"\neffort = \"xhigh\"\n\n\
 [roles.researcher.claude]\nmodel = \"haiku\"\neffort = \"low\"\n\n\
 [roles.worker.codex]\nmodel = \"gpt-6.1-terra\"\n";
@@ -67,7 +67,7 @@ fn init_applies_configured_models_per_client_and_status_stays_clean() {
     );
 
     let architect = read(root, ".claude/agents/architect.md");
-    assert!(architect.contains("model: opus\n") && architect.contains("effort: medium\n"));
+    assert!(architect.contains("model: opus\n") && architect.contains("effort: high\n"));
     let codex: toml::Value = read(root, ".codex/agents/architect.toml").pipe();
     assert_eq!(codex["model"].as_str(), Some("gpt-6.2-sol"));
     assert_eq!(codex["model_reasoning_effort"].as_str(), Some("xhigh"));
@@ -87,7 +87,7 @@ fn init_applies_configured_models_per_client_and_status_stays_clean() {
     ] {
         assert_eq!(read(root, path), read(plain.path(), path), "{path}");
     }
-    assert!(!read(root, ".claude/agents/worker.md").contains("model:"));
+    assert!(read(root, ".claude/agents/worker.md").contains("model: sonnet\neffort: medium\n"));
 
     let out = status(root);
     assert!(out.status.success());
@@ -153,7 +153,7 @@ fn global_init_ignores_project_config_and_emits_defaults() {
         String::from_utf8_lossy(&out.stderr)
     );
     let claude = read(home.path(), ".claude/agents/architect.md");
-    assert!(!claude.contains("model:") && !claude.contains("effort:"));
+    assert!(claude.contains("model: opus\n") && claude.contains("effort: medium\n"));
     let codex: toml::Value = read(home.path(), ".codex/agents/architect.toml").pipe();
     assert!(codex.get("model").is_none());
 }
@@ -225,4 +225,20 @@ fn dispatch_lists_configured_opencode_selection() {
     let sel = &json["configured_role_selection"]["worker"]["opencode"];
     assert_eq!(sel["model"], "anthropic/claude-sonnet-5-5");
     assert_eq!(sel["effort"], "high");
+}
+
+#[test]
+fn opencode_profiles_default_to_medium_effort_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(hc(root, &["init", "--target", "opencode"]).status.success());
+    for (role, model) in [
+        ("architect", "anthropic/claude-opus-5-5#medium"),
+        ("worker", "anthropic/claude-sonnet-5-5#medium"),
+        ("qa-auditor", "anthropic/claude-sonnet-5-5#medium"),
+        ("researcher", "anthropic/claude-haiku-5-5#low"),
+    ] {
+        let body = read(root, &format!(".opencode/agents/{role}.md"));
+        assert!(body.contains(&format!("model: {model}\n")), "{role}: {body}");
+    }
 }

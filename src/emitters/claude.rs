@@ -25,13 +25,13 @@ pub fn agent(bp: &Blueprint<'_>, config: &Config) -> Result<(String, String), St
     if web_access(bp) {
         tools.extend(["WebSearch", "WebFetch"]);
     }
-    let setting = config.role_setting(name, "claude");
+    let setting = config.effective_role_setting(name, "claude");
     let header = Profile {
         name,
         description,
         tools: tools.join(", "),
-        model: setting.and_then(|s| s.model.as_deref()),
-        effort: setting.and_then(|s| s.effort).map(|e| e.as_str()),
+        model: setting.as_ref().and_then(|s| s.model.as_deref()),
+        effort: setting.as_ref().and_then(|s| s.effort).map(|e| e.as_str()),
     };
     Ok((
         format!(".claude/agents/{name}.md"),
