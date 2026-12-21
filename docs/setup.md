@@ -71,7 +71,7 @@ Project `init` writes `AGENTS.md`, `.agents/rules/workflow.md`, `.agents/skills/
 
 `doctor --target opencode` reports MCP registration and agent profiles. The subagent limit does not apply. It also reports whether the Hypercompact OpenCode plugin is present (`plugins/hypercompact.js`, globally or in `.opencode/`, or a `plugins` entry naming it). That check is informational. Hypercompact stays Layer 0 for OpenCode, and Hypercoop never edits its plugin.
 
-OpenCode runs subagents in the background. The lead starts every worker of a wave in one batch and waits for the completion notice. It resumes a failed task by continuing the same child session. See [workflows](workflows.md#background-subagents).
+OpenCode runs subagents in the background. The lead starts every worker of a wave in one batch and waits for the completion notice. It resumes a failed task by continuing the same child session, unless the audit returned `step_up: true`. See [workflows](workflows.md#background-subagents).
 
 ## Dashboard opening
 

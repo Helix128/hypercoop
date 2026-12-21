@@ -2134,6 +2134,7 @@ mod tests {
                 "root": root,
                 "task_id": "T001",
                 "role": "worker",
+                "reason": "data migration",
                 "input_tokens": 300,
                 "output_tokens": 100
             }),
@@ -2141,6 +2142,10 @@ mod tests {
         assert_eq!(
             extra_usage["result"]["structuredContent"]["total_tokens"],
             Value::Null
+        );
+        assert_eq!(
+            extra_usage["result"]["structuredContent"]["reasons"],
+            json!(["disputed verdict", "data migration"])
         );
         assert_eq!(
             extra_usage["result"]["structuredContent"]["input_tokens"],

@@ -1646,6 +1646,7 @@ fn parallel_git_worktree_lifecycle_with_qa_remediation() {
     assert_eq!(qa_fail["status"], "needs_fix");
     assert_eq!(qa_fail["attempts"], 2);
     assert_eq!(qa_fail["escalate"], false);
+    assert_eq!(qa_fail["step_up"], false);
 
     let resumed: serde_json::Value = serde_json::from_str(&cli_out(
         root,
@@ -1731,7 +1732,7 @@ fn qa_escalation_and_merge_conflict_recovery() {
 
     // Fail T001 max_qa_retries (2) times -> escalated.
     cli_out(root, &["claim", "T001", "--no-worktree"], 0);
-    cli_out(
+    let last_chance = cli_out(
         root,
         &[
             "record-qa",
@@ -1742,6 +1743,10 @@ fn qa_escalation_and_merge_conflict_recovery() {
             "attempt 1",
         ],
         0,
+    );
+    assert!(
+        last_chance.contains("escalate=false, step_up=true"),
+        "{last_chance}"
     );
     cli_out(root, &["claim", "T001", "--no-worktree"], 0);
     let escalated: serde_json::Value = serde_json::from_str(&cli_out(
@@ -1760,6 +1765,7 @@ fn qa_escalation_and_merge_conflict_recovery() {
     .unwrap();
     assert_eq!(escalated["status"], "escalated");
     assert_eq!(escalated["escalate"], true);
+    assert_eq!(escalated["step_up"], false);
 
     let ready_json: serde_json::Value =
         serde_json::from_str(&cli_out(root, &["ready", "--json"], 0)).unwrap();

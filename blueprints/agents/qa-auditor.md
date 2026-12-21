@@ -29,7 +29,7 @@ For `research` tasks, audit the artifact itself:
 - For each sampled claim, re-open the cited source and match the quote and number to the page; check its content supports the claim.
 - Re-score the evidence ledger with a neutral prompt (do not reuse the worker's framing) and require at least one counter-case.
 - Confirm no repository file other than the artifact changed (`complete_task` also enforces this).
-- Prefer a clean context over a bigger model; use the strong tier only for a disputed verdict.
+- Prefer a clean context over a bigger model; a disputed verdict goes one step up, which is the standard tier for a research audit.
 
 When Layer 0 Hypercompact (`hypercomp`) folds test or command logs, inspect them via `hypercomp show <REF_ID>` and optionally cite recoverable pointers for `record_qa --hc-ref` / `evidence_refs`.
 

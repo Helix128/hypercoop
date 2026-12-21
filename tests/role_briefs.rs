@@ -130,6 +130,10 @@ fn delegation_policy_lives_only_in_the_workflow_rule() {
         &[
             "choose both explicitly at each spawn",
             "inherits the session's model",
+            "small tier (`cheapest_viable` in `dispatch`; for example Haiku, Luna, Hydrogen) for search, extraction, mechanical edits, and research with its QA",
+            "Standard tier (for example Sonnet, Terra) for implementation and its QA",
+            "Strong tier (for example Opus, Sol, Neon) only for contract review and synthesis",
+            "effort `low` for short, fully specified work and `medium` otherwise",
             "at most one step above the starting point",
             "in model or effort but not both",
             "`step_up: true`",
