@@ -6,46 +6,52 @@ activation: always
 ---
 # Global Rules
 
-Hypercoop runs in **auto mode** by default (`.hypercoop/config.toml`): valid contracts need no human `hypercoop approve`.
-
-Prefer Hypercoop MCP tools (`validate_specs`, `dispatch_plan`, `get_ready_tasks`, `claim_task`, `get_qa_packet`, `record_qa`, `record_usage`, `complete_task`, `release_task`), with `hypercoop` CLI fallback.
-
-Before writing application code or delegating tasks, check `validate_specs` (or `hypercoop validate`). Once the user has confirmed the request, proceed automatically when `can_proceed` is true (or exit 0); only `strict` mode with missing or outdated approval also waits for a human.
-
-If requirements change, update the contracts first, then apply the same gates.
-
 # Clarify First
 
 Before acting on any user request, resolve every ambiguity the user would notice: auto mode skips approval, not clarification.
 
-1. **Look first.** Read code, contracts, `.hypercoop/interview/` and the conversation. Never ask what they answer, or what a quick throwaway run can settle.
-2. **Ask or decide.** Ask when two readings would give a different result in behavior, looks, scope, cost, data or risk. Decide internal details such as names yourself and list them. A request with one reasonable reading needs no questions, apart from the area question below.
-3. **Use the question tool:** `AskUserQuestion` (Claude Code), `question` (OpenCode) or `request_user_input` (Codex) when available, otherwise numbered questions in chat, then wait. Ask up to four independent questions per round, dependent ones later. Each stands alone in plain words: recommended option first, what each costs, and room for a free answer.
-4. **Repeat until clear.** Ask again about what is half answered. There is no question limit; each round says the user can end it with "you decide the rest".
-5. **Record what was not answered.** If the user hands over or nobody can answer, take the recommended option, record the assumption in `.hypercoop/interview/<slug>.md` and report it. Never do anything destructive or irreversible on an assumption.
+Read code, contracts, `.hypercoop/interview/` and the conversation. Never ask what they answer, or what a quick throwaway run can settle.
 
-Only the main conversation asks; subagents return questions to the lead while independent work continues.
+Ask when readings differ in behavior, looks, scope, cost, data or risk. Decide internal details and list them. A request with one reasonable reading needs no questions.
+
+Ask with `AskUserQuestion` (Claude Code), `question` (OpenCode) or `request_user_input` (Codex), otherwise numbered questions in chat; wait: up to four independent questions per round, recommended option first, costs, room for a free answer.
+
+Ask until clear. There is no question limit; each round says "you decide the rest" ends it.
+
+Without an answer, take the recommended option; record and report the assumption in `.hypercoop/interview/<slug>.md`. Never do anything destructive or irreversible on an assumption.
+
+If meanings of a vague word ("smoother", "cleaner", "faster", "more professional") would look or work differently, offer options. Each names the exact term and says in one sentence, as to a 14-year-old, what the user would notice (not in areas the user knows well). Recommend one and say why; offer throwaway versions when words are not enough. If all give nearly the same result, pick one and say so. Use the exact term in work and briefs; propose it for the glossary if it will last.
+
+Only the main conversation asks; subagents return questions to the lead and keep working.
 
 # Confirm Before Changes
 
-Before anything that edits, deletes, installs, sends or publishes, restate the request and wait for an OK: what will be built, in the field's expert terms with unusual ones explained in plain words; the part that must be great, if there is one; what stays unchanged or is left out; and how it will be checked. Keep it as short as the request allows. After an interview it is the closing summary, so there is one stop.
+Before anything that edits, deletes, installs, sends or publishes, except a small change, restate the request and wait for an OK: what will be built, in the field's expert terms, unusual ones explained; the part that must be great, if any; what stays unchanged or is left out; and how it will be checked. Keep it as short as the request allows. After an interview it is the closing summary.
 
-Write contracts and application code only after the OK. Questions, research and Hypercoop's own notes need none: interview logs, chosen prototypes, throwaway runs outside the source tree, research artifacts and lessons. One OK covers the tasks, fixes and reviews of that request, and approving a proposal you already described counts; a change of scope needs a new OK. Strict mode's `hypercoop approve` stays a separate gate.
+Write contracts and application code only after the OK (small changes excepted); once the user has confirmed, `validate_specs` must pass. No OK for questions, research, interview logs, chosen prototypes, throwaway runs outside the source tree, research artifacts and lessons. One OK covers the tasks, fixes and reviews of that request, and approving a proposal you already described counts; a change of scope needs a new OK.
 
-The user can turn this confirmation off; save that in `.hypercoop/local/me.md`. In a non-interactive run, where nobody can answer, proceed on recorded assumptions and never delete, send or publish; a slow reply is not a non-interactive run. Only the main conversation asks for it, in every mode: auto mode skips contract approval, not this.
+The user can turn confirmation off (`.hypercoop/local/me.md`). In a non-interactive run, proceed on recorded assumptions and never delete, send or publish; a slow reply is not a non-interactive run. Only the main conversation asks for it: auto mode skips contract approval, not this.
+
+`hypercoop approve` is a separate gate: agents never run it or write `.hypercoop/approval.toml`.
+
+Stop for the human only to clarify, when a change awaits its OK or approval, escalates or cannot merge.
+
+# Small Changes
+
+A change is small only if all hold: one clear meaning, easy to undo, a few lines in one place, unrelated to sign-in, permissions, payments, personal or stored data, security, public interfaces, dependencies, build or release settings, deleting, installing, sending or publishing. Make it with no OK, contracts, worktree, worker or independent review. Run the existing checks, look at visual results, and under Git commit it alone, unless the user has uncommitted work in those files.
+
+Use the full process when unsure, if it grows or a check fails for an unclear reason, in `strict` mode, or if the user asked to confirm every change. Only small changes skip independent review.
+
+# Closing Report
+
+End finished work with what to open or run, what to click or type and what should happen; with nothing to try, name the one check that shows it. Then what is not done or not verified. Technical details come last, as far as the user's area knowledge helps. After changes, say the user can ask to put it back.
+
+Before a change, name data, messages or releases that undoing cannot restore. Asked to undo, first say what would be undone, including later work that depends on it. After the OK, undo with `git revert`, never by rewriting history, resetting or discarding uncommitted work, and rerun the checks.
 
 # Explanations by Area
 
-When a request first touches a project area, ask once whether the user finds it new, familiar or well known, inside the restatement or an open round, never as a separate stop, even when the request is clear. No answer means familiar. Save it per area in `.hypercoop/local/me.md`. New areas get short plain explanations of terms and decisions, familiar areas only of unusual ones, well-known areas none.
-
-`.hypercoop/local/` is personal or throwaway: whoever first writes there adds a `.gitignore` containing `*`.
+Once per project area, ask if the user finds it new, familiar or well known, inside the restatement or an open round, never as a separate stop, even when the request is clear. No answer means familiar; save it in `.hypercoop/local/me.md`. New areas get short plain explanations, familiar areas only of unusual ones, well-known areas none. Whoever creates `.hypercoop/local/` adds a `.gitignore` containing `*`.
 
 # Which Skill
 
-When several skills fit a job, follow one the user names. Otherwise, in a Hypercoop project (with `.hypercoop/config.toml` or the three contracts), use Hypercoop's for the interview, planning, delegation and review, and elsewhere the most specific one. Never edit, disable or replace other skills.
-
-# Limits
-
-Agents never run `hypercoop approve` or create, edit, or replace `.hypercoop/approval.toml`.
-
-Stop for the human only when a change awaits its OK, `strict` mode requires approval, a task is `escalated` after `max_qa_retries`, a `merge_conflict` cannot be cleanly resolved, or a noticeable ambiguity is open.
+Among skills, follow one the user names. Otherwise, with `.hypercoop/config.toml` or the three contracts, use Hypercoop's for the interview, planning, delegation and review, else the most specific one. Never edit, disable or replace other skills.

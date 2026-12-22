@@ -27,6 +27,12 @@ Interview the user in the main thread, following Clarify First in the installed 
 
 Do not repeat settled questions or invent questions to fill the map. A small request may need one question or none.
 
+For a vague word, write one option per exact meaning. For "make the list scroll smoother":
+
+- **Higher frame rate** (recommended, because the list stutters now): movement stops jerking while you scroll.
+- **Scroll momentum:** the list keeps gliding after you let go, then slows down.
+- **Eased jumps:** "Back to top" slides there instead of blinking to it.
+
 ## Throwaway versions
 
 When a choice depends on look or feel, or a complex interface needs its main flows settled, offer three quick throwaway versions as one of the answers and build them only if chosen. Build only the part being decided, make them different from each other and from the usual default, keep them labelled, and put visual ones behind one switcher.
@@ -43,7 +49,7 @@ If `.hypercoop/interview/project.md` does not exist, ask once, in one round, how
 
 - **Budget:** `save` (cheapest, more retries), `balanced` (recommended) or `best quality` (strong models for implementation, highest cost). The delegation policy in the workflow rules reads this.
 - **Models:** any to prefer or avoid. Suggest a `[roles]` entry in `.hypercoop/config.toml` only if the user wants a fixed model, because on some clients it is a pin.
-- **Project type:** prototype or hobby (main path, light tests), production (failure cases, security, broader tests) or research (questions, evidence, reproducibility). This sets the depth of criteria, tests and research. Isolated QA always runs, and roles stay fixed.
+- **Project type:** prototype or hobby (main path, light tests), production (failure cases, security, broader tests) or research (questions, evidence, reproducibility). This sets the depth of criteria, tests and research. No project type removes isolated QA from a task, and roles stay fixed.
 - **Excellence:** what would make the result excellent, and a reference if there is one. Turn the answer into concrete acceptance criteria. Do not put praise or a persona in briefs.
 
 ## Area tree
