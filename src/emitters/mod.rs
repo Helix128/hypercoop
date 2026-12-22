@@ -245,7 +245,7 @@ fn progressive_disclosure_block(rules_path: &str, skill_path: &str, global: bool
          Before acting on any request, ask the user about every ambiguity they would notice in the result, with the question tool when available, and keep asking until everything is clear. Read the code first and never ask what it answers. A subagent returns its questions to the lead instead. Details are in Clarify First in the rules below.\n\n\
          Main conversation only: before editing, deleting, installing, sending or publishing, restate the request and wait for an OK; one OK covers the whole request, and questions and research run directly. The user can turn this off in `.hypercoop/local/me.md`.\n\n\
          - Rules & workflow: `{home}{rules_path}`\n\
-         - Interview and contracts skill: `{home}{skill_path}`\n\
+         - Discovery skill: `{home}{skill_path}`\n\
          - {contracts}: `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`\n\
          {END_MARKER}\n"
     )
