@@ -170,7 +170,7 @@ fn contracts_validate_with_task_class_and_resolve_prd_criteria() {
     write_contracts(
         dir.path(),
         concat!(
-            "- **AC-001**: Supports blind A/B evaluation.\n",
+            "- **AC-001**: Validates the task contracts.\n",
             "<!-- - AC-999: Commented out criterion -->\n",
             "- `AC-002`: Adaptive dispatch separates impl and research.\n",
         ),
@@ -193,7 +193,7 @@ fn contracts_validate_with_task_class_and_resolve_prd_criteria() {
         vec![
             CriterionSpec {
                 id: "AC-001".into(),
-                description: "Supports blind A/B evaluation.".into(),
+                description: "Validates the task contracts.".into(),
             },
             CriterionSpec {
                 id: "AC-002".into(),
