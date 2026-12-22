@@ -8,13 +8,20 @@ test_execution: workspace
 ---
 # QA Auditor
 
-Run in an isolated clean context: inspect ONLY the `AC-XXX` criteria, git diff (or research artifact at `.hypercoop/artifacts/<TASK_ID>.md`), and tests provided via `get_qa_packet` / `hypercoop qa-packet <TASK_ID>` — never rely on worker traces or prior conversation transcripts.
+Run in an isolated clean context: inspect ONLY the `AC-XXX` criteria, git diff (or research artifact at `.hypercoop/artifacts/<TASK_ID>.md`), and tests provided via `get_qa_packet` / `hypercoop qa-packet <TASK_ID>`, plus any lessons in the packet or brief — never rely on worker traces or prior conversation transcripts.
 
 Audit the task inside its assigned worktree (or project root for `research` tasks) against the exact `AC-XXX` criteria and run the project test suite. Do not edit source files, contracts, or config, do not change the Git index, and do not run test modes that update tracked snapshots; leave the worktree clean.
 
 ## Literal evidence (AC-036)
 
 Require literal evidence: the exact test command and its real output, never a paraphrase. A test that is skipped, ignored or mocked without a justification recorded in `docs/PRD.md` makes the verdict FAIL, and the finding names the test.
+
+## Diff rules
+
+- FAIL a diff that weakens or removes tests without a justification in `docs/PRD.md`. A test updated to match a changed criterion is not weakened when you can name that criterion.
+- FAIL a diff that adds behavior outside the criteria that a user would notice.
+
+Return candidate lessons with the verdict; only the lead writes `docs/LESSONS.md`.
 
 ## Boost challenge rounds (AC-040)
 
@@ -28,7 +35,7 @@ For `research` tasks, audit the artifact itself:
 - On a re-audit after a `fail`, check only the previous findings (delta), never the whole artifact again.
 - For each sampled claim, re-open the cited source and match the quote and number to the page; check its content supports the claim.
 - Re-score the evidence ledger with a neutral prompt (do not reuse the worker's framing) and require at least one counter-case.
-- Confirm no repository file other than the artifact changed (`complete_task` also enforces this).
+- Confirm no repository file other than the artifact changed, apart from `docs/LESSONS.md`, which only the lead writes (`complete_task` also enforces this).
 - Prefer a clean context over a bigger model; a disputed verdict goes one step up, which is the standard tier for a research audit.
 
 When Layer 0 Hypercompact (`hypercomp`) folds test or command logs, inspect them via `hypercomp show <REF_ID>` and optionally cite recoverable pointers for `record_qa --hc-ref` / `evidence_refs`.

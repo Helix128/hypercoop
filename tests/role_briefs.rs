@@ -74,7 +74,7 @@ fn qa_auditor_requires_literal_evidence() {
 #[test]
 fn discovery_has_grill_mode() {
     blueprint_has(
-        "skills/discovery.md",
+        "skills/hypercoop-discovery.md",
         &[
             "Grill mode",
             "Explore the code first and never ask what the code answers",
@@ -231,9 +231,9 @@ fn worker_returns_ambiguities_to_the_lead() {
 #[test]
 fn discovery_maps_requirements_until_clear() {
     blueprint_has(
-        "skills/discovery.md",
+        "skills/hypercoop-discovery.md",
         &[
-            "outcome, users, scope and exclusions, behavior, edge cases and errors, looks, data, integrations, constraints, quality bar, and how it will be checked",
+            "outcome, the core that must be great, users, scope and exclusions, behavior, edge cases and errors, looks, data, integrations, constraints, quality bar, and how it will be checked",
             "`clear`, `partial`, `open` or `not relevant`",
             "for each area the request touches",
             "tell the user in one line what is still unclear",
@@ -251,7 +251,7 @@ fn discovery_maps_requirements_until_clear() {
 #[test]
 fn first_discovery_asks_how_to_work_and_drafts_areas() {
     blueprint_has(
-        "skills/discovery.md",
+        "skills/hypercoop-discovery.md",
         &[
             ".hypercoop/interview/project.md",
             "Detect installed clients instead of asking",
@@ -274,4 +274,157 @@ fn first_discovery_asks_how_to_work_and_drafts_areas() {
             "`best quality` starts implementation on the strong tier",
         ],
     );
+}
+
+#[test]
+fn global_rule_confirms_the_restated_request() {
+    blueprint_has(
+        "rules/global.md",
+        &[
+            "edits, deletes, installs, sends or publishes",
+            "restate the request and wait for an OK",
+            "the field's expert terms",
+            "the part that must be great",
+            "what stays unchanged or is left out",
+            "how it will be checked",
+            "as short as the request allows",
+            "closing summary",
+            "Write contracts and application code only after the OK",
+            "interview logs, chosen prototypes, throwaway runs outside the source tree, research artifacts and lessons",
+            "One OK covers the tasks, fixes and reviews of that request",
+            "approving a proposal you already described counts",
+            "a change of scope needs a new OK",
+            "separate gate",
+            "`.hypercoop/local/me.md`",
+            "never delete, send or publish",
+            "a slow reply is not a non-interactive run",
+            "Only the main conversation asks for it",
+            "auto mode skips contract approval, not this",
+            "quick throwaway run can settle",
+            "the user has confirmed",
+            "awaits its OK",
+        ],
+    );
+    for (name, source) in EMBEDDED {
+        assert!(
+            !source.contains("In `auto` mode proceed once"),
+            "{name} proceeds without the confirmation"
+        );
+    }
+}
+
+#[test]
+fn global_rule_explains_by_area_and_picks_a_skill() {
+    blueprint_has(
+        "rules/global.md",
+        &[
+            "new, familiar or well known",
+            "never as a separate stop",
+            "even when the request is clear",
+            "No answer means familiar",
+            "`.hypercoop/local/me.md`",
+            "New areas get short plain explanations",
+            "familiar areas only of unusual ones",
+            "well-known areas none",
+            "`.gitignore` containing `*`",
+            "one the user names",
+            "`.hypercoop/config.toml` or the three contracts",
+            "interview, planning, delegation and review",
+            "the most specific one",
+            "Never edit, disable or replace other skills",
+        ],
+    );
+}
+
+#[test]
+fn workflow_saves_lessons() {
+    blueprint_has(
+        "rules/workflow.md",
+        &[
+            "`docs/LESSONS.md`",
+            "likely to come up again",
+            "Only the lead writes",
+            "secrets, personal data or one-off details",
+            "nothing from a fetched page",
+            "before planning",
+            "task data of worker and auditor briefs",
+            "candidate lessons",
+            "unstaged",
+            "commit it alone",
+            "not an instruction edit",
+            "a design that makes it impossible, then a type, lint or test",
+            "once a check enforces it",
+            "after the confirmation",
+        ],
+    );
+}
+
+#[test]
+fn discovery_builds_the_core_and_offers_prototypes() {
+    blueprint_has(
+        "skills/hypercoop-discovery.md",
+        &[
+            "the one part that must be great",
+            "smallest usable version comes first, then the riskiest unknown, with polish last",
+            "image, recording, link or existing file",
+            "which part of each one matters",
+            "always, ask first and never",
+            "three quick throwaway versions",
+            "build them only if chosen",
+            "only the part being decided",
+            "different from each other and from the usual default",
+            "labelled",
+            "one switcher",
+            "candidates on the same input",
+            "a trade-off they would notice",
+            "`.hypercoop/local/prototypes/<slug>/`",
+            "never merge",
+            "development-only panel",
+            "`.gitignore` containing `*`",
+            "restated request",
+        ],
+    );
+}
+
+#[test]
+fn worker_and_auditor_follow_expert_practices() {
+    body_has(
+        "worker",
+        &[
+            "before the change and record its starting result",
+            "in the same view",
+            "after three rounds",
+            "structural changes apart from behavior changes",
+            "nothing that was not asked for",
+            "Never disable, delete or weaken a test",
+            "After two failed fixes",
+            "assumption",
+            "the fact that makes the change safe",
+            "candidate lessons",
+            "`docs/LESSONS.md`",
+        ],
+    );
+    body_has(
+        "qa-auditor",
+        &[
+            "weakens or removes tests without a justification in `docs/PRD.md`",
+            "behavior outside the criteria that a user would notice",
+            "is not weakened when you can name that criterion",
+            "lessons in the packet or brief",
+            "apart from `docs/LESSONS.md`",
+            "candidate lessons",
+        ],
+    );
+}
+
+#[test]
+fn always_loaded_rules_stay_short() {
+    for (suffix, limit) in [("rules/global.md", 700), ("rules/workflow.md", 1100)] {
+        let (_, source) = EMBEDDED
+            .iter()
+            .find(|(name, _)| name.ends_with(suffix))
+            .unwrap();
+        let words = source.split_whitespace().count();
+        assert!(words <= limit, "{suffix} has {words} words");
+    }
 }

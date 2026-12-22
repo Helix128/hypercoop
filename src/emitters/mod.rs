@@ -106,14 +106,14 @@ pub fn render_with_mode(
             (
                 "CLAUDE.md",
                 ".claude/rules/workflow.md",
-                ".claude/skills/discovery/SKILL.md",
+                ".claude/skills/hypercoop-discovery/SKILL.md",
                 rules.clone(),
             )
         } else {
             (
                 "AGENTS.md",
                 ".agents/rules/workflow.md",
-                ".agents/skills/discovery/SKILL.md",
+                ".agents/skills/hypercoop-discovery/SKILL.md",
                 format!("---\ntrigger: always_on\n---\n{rules}"),
             )
         };
@@ -193,14 +193,14 @@ pub fn render_global(target: Target) -> Result<Outputs, String> {
                 "CLAUDE.md",
                 ".claude/CLAUDE.md",
                 ".claude/rules/workflow.md",
-                ".claude/skills/discovery/SKILL.md",
+                ".claude/skills/hypercoop-discovery/SKILL.md",
             )
         } else {
             (
                 "AGENTS.md",
                 ".codex/AGENTS.md",
                 ".agents/rules/workflow.md",
-                ".agents/skills/discovery/SKILL.md",
+                ".agents/skills/hypercoop-discovery/SKILL.md",
             )
         };
         let opencode = matches!(target, Target::Opencode);
@@ -229,7 +229,7 @@ fn progressive_disclosure_block(rules_path: &str, skill_path: &str, global: bool
     let (intro, contracts) = if global {
         (
             "Hypercoop is installed for every project: contract-driven workflow, adaptive DAG dispatch, and isolated QA.",
-            "Contracts, written per project by the discovery skill",
+            "Contracts, written per project by the hypercoop-discovery skill",
         )
     } else {
         (
@@ -243,6 +243,7 @@ fn progressive_disclosure_block(rules_path: &str, skill_path: &str, global: bool
          # Hypercoop\n\n\
          {intro}\n\n\
          Before acting on any request, ask the user about every ambiguity they would notice in the result, with the question tool when available, and keep asking until everything is clear. Read the code first and never ask what it answers. A subagent returns its questions to the lead instead. Details are in Clarify First in the rules below.\n\n\
+         Main conversation only: before editing, deleting, installing, sending or publishing, restate the request and wait for an OK; one OK covers the whole request, and questions and research run directly. The user can turn this off in `.hypercoop/local/me.md`.\n\n\
          - Rules & workflow: `{home}{rules_path}`\n\
          - Discovery skill: `{home}{skill_path}`\n\
          - {contracts}: `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`\n\
@@ -481,7 +482,7 @@ mod tests {
             "docs/PRD.md",
             "docs/ARCHITECTURE.md",
             "docs/TASKS.md",
-            ".agents/skills/discovery/SKILL.md",
+            ".agents/skills/hypercoop-discovery/SKILL.md",
             ".agents/rules/workflow.md",
         ] {
             assert!(agents_md.contains(expected), "{agents_md}");
@@ -494,6 +495,15 @@ mod tests {
             ));
             assert!(block.contains("keep asking until everything is clear"));
             assert!(block.contains("A subagent returns its questions to the lead"));
+            for part in [
+                "Main conversation only",
+                "restate the request and wait for an OK",
+                "one OK covers the whole request",
+                "questions and research run directly",
+                "turn this off in `.hypercoop/local/me.md`",
+            ] {
+                assert!(block.contains(part), "{block}");
+            }
         }
 
         let claude_md = &all["CLAUDE.md"].content;
@@ -503,7 +513,7 @@ mod tests {
             "docs/PRD.md",
             "docs/ARCHITECTURE.md",
             "docs/TASKS.md",
-            ".claude/skills/discovery/SKILL.md",
+            ".claude/skills/hypercoop-discovery/SKILL.md",
             ".claude/rules/workflow.md",
         ] {
             assert!(claude_md.contains(expected), "{claude_md}");
@@ -556,7 +566,7 @@ mod tests {
         for path in [
             "AGENTS.md",
             ".agents/rules/workflow.md",
-            ".agents/skills/discovery/SKILL.md",
+            ".agents/skills/hypercoop-discovery/SKILL.md",
         ] {
             assert!(outputs.contains_key(path), "{path}");
         }
@@ -638,7 +648,7 @@ mod tests {
         for path in [
             "AGENTS.md",
             ".agents/rules/workflow.md",
-            ".agents/skills/discovery/SKILL.md",
+            ".agents/skills/hypercoop-discovery/SKILL.md",
         ] {
             assert_eq!(codex[path], opencode[path], "{path}");
         }
@@ -655,7 +665,7 @@ mod tests {
         let global = render_global(Target::Opencode).unwrap();
         assert!(global.contains_key(".config/opencode/agents/worker.md"));
         assert!(global.contains_key(".agents/rules/workflow.md"));
-        assert!(global.contains_key(".agents/skills/discovery/SKILL.md"));
+        assert!(global.contains_key(".agents/skills/hypercoop-discovery/SKILL.md"));
         for path in global.keys() {
             assert!(
                 !path.starts_with(".opencode/") && !path.ends_with("AGENTS.md"),

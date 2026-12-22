@@ -1301,6 +1301,20 @@ fn strip_verbatim_drive(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// The lead saves corrections here at any time, so research snapshots leave it out.
+const LESSONS_PATH: &str = "docs/LESSONS.md";
+
+/// Snapshot key of the lessons file: git reports paths from the top of the repository.
+fn lessons_key(root: &Path) -> String {
+    let prefix = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--show-prefix"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+        .unwrap_or_default();
+    format!("{prefix}{LESSONS_PATH}")
+}
+
 /// Snapshot of paths reported by `git status` outside `.hypercoop/`.
 /// Returns `Ok(None)` when git is unavailable or `root` is not in a git repo.
 /// Ignored paths and commits are not covered.
@@ -1329,6 +1343,7 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
     }
     let own = canon.join(".hypercoop");
     let tasks_md = canon.join("docs/TASKS.md");
+    let lessons_md = canon.join(LESSONS_PATH);
     let mut parts = status.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
     let mut out = BTreeMap::new();
     while let Some(part) = parts.next() {
@@ -1344,7 +1359,7 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
         }
         for (raw, status) in paths {
             let abs = top.join(path_from_bytes(raw));
-            if abs.starts_with(&own) || abs == tasks_md {
+            if abs.starts_with(&own) || abs == tasks_md || abs == lessons_md {
                 continue;
             }
             let key = tree_key(raw);
@@ -1467,10 +1482,12 @@ fn verify_tree_unchanged(
     let after = tree_snapshot(root)?.ok_or_else(|| {
         format!("research task {task_id}: cannot recompute working tree snapshot (git unavailable)")
     })?;
+    // Snapshots taken by earlier versions may still list the lessons file.
+    let lessons = lessons_key(root);
     let differing: Vec<&String> = before
         .keys()
         .chain(after.keys().filter(|k| !before.contains_key(*k)))
-        .filter(|k| before.get(*k) != after.get(*k))
+        .filter(|k| **k != lessons && before.get(*k) != after.get(*k))
         .collect();
     if differing.is_empty() {
         return Ok(());

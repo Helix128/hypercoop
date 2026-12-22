@@ -944,3 +944,94 @@ fn concurrent_research_complete_blocked_by_integration_lock_preserves_checkoffs(
     assert!(tasks_md.contains("- [x] T001:"), "{tasks_md}");
     assert!(tasks_md.contains("- [x] T002:"), "{tasks_md}");
 }
+
+/// Runs T001 with the given edits to docs/LESSONS.md and returns the completion result.
+fn lessons_case(
+    tracked: bool,
+    staged: bool,
+    branch_edits_it: bool,
+) -> (tempfile::TempDir, Result<(), String>) {
+    let repo = init_git_project(
+        "- AC-001: Lessons never block integration.\n",
+        "- [ ] T001: Feature | depends: - | accepts: AC-001 | files: a.txt\n",
+    );
+    let root = repo.path();
+    let lessons = root.join("docs/LESSONS.md");
+    if tracked {
+        fs::write(&lessons, "- old\n").unwrap();
+        git(root, &["add", "docs/LESSONS.md"]);
+        git(root, &["commit", "-m", "lessons"]);
+    }
+    let claimed = claim_task(root, "T001", Some("w1"), true, false).unwrap();
+    let wt = root.join(claimed.worktree.as_deref().unwrap());
+    fs::write(wt.join("a.txt"), "one\n").unwrap();
+    git(&wt, &["add", "a.txt"]);
+    if branch_edits_it {
+        fs::write(wt.join("docs/LESSONS.md"), "- branch\n").unwrap();
+        git(&wt, &["add", "docs/LESSONS.md"]);
+    }
+    git(&wt, &["commit", "-m", "feature"]);
+    record_qa(root, "T001", QaResult::Pass, "ok", None, None).unwrap();
+    fs::write(&lessons, "- new\n").unwrap();
+    if staged {
+        git(root, &["add", "docs/LESSONS.md"]);
+    }
+    let result = complete_task_with_gate(root, "T001", true, false, None).map(|_| ());
+    (repo, result)
+}
+
+#[test]
+fn unsaved_lessons_do_not_block_integration() {
+    for tracked in [true, false] {
+        let (repo, result) = lessons_case(tracked, false, false);
+        result.unwrap();
+        assert_eq!(
+            fs::read_to_string(repo.path().join("docs/LESSONS.md")).unwrap(),
+            "- new\n"
+        );
+        assert!(repo.path().join("a.txt").is_file());
+    }
+}
+
+#[test]
+fn staged_or_conflicting_lessons_block_integration() {
+    for (tracked, staged, branch) in [
+        (true, true, false),
+        (true, false, true),
+        (false, false, true),
+    ] {
+        let (repo, result) = lessons_case(tracked, staged, branch);
+        let err = result.unwrap_err();
+        assert!(err.contains("docs/LESSONS.md"), "{err}");
+        assert_eq!(
+            fs::read_to_string(repo.path().join("docs/LESSONS.md")).unwrap(),
+            "- new\n"
+        );
+        assert!(!repo.path().join("a.txt").exists());
+    }
+}
+
+#[test]
+fn renaming_lessons_on_the_branch_is_reported_before_the_merge() {
+    let repo = init_git_project(
+        "- AC-001: Lessons never block integration.\n",
+        "- [ ] T001: Feature | depends: - | accepts: AC-001 | files: a.txt\n",
+    );
+    let root = repo.path();
+    fs::write(root.join("docs/LESSONS.md"), "- old\n").unwrap();
+    git(root, &["add", "docs/LESSONS.md"]);
+    git(root, &["commit", "-m", "lessons"]);
+    let claimed = claim_task(root, "T001", Some("w1"), true, false).unwrap();
+    let wt = root.join(claimed.worktree.as_deref().unwrap());
+    git(&wt, &["mv", "docs/LESSONS.md", "docs/NOTES.md"]);
+    git(&wt, &["commit", "-m", "rename"]);
+    record_qa(root, "T001", QaResult::Pass, "ok", None, None).unwrap();
+    fs::write(root.join("docs/LESSONS.md"), "- new\n").unwrap();
+    let err = complete_task_with_gate(root, "T001", true, false, None)
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        err.contains("uncommitted changes") && err.contains("docs/LESSONS.md"),
+        "{err}"
+    );
+}

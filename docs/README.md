@@ -5,7 +5,7 @@
 ## Guides
 
 - [Setup](setup.md) covers project and user configuration, source builds, and role profiles.
-- [Workflows](workflows.md) walks through discovery, dispatch, independent review, and integration. It includes the three named skills.
+- [Workflows](workflows.md) walks through `hypercoop-discovery`, the confirmation before changes, dispatch, independent review, and integration. It includes the three named skills.
 - [Shared sessions](sessions.md) covers the optional server, dashboards, plan revisions, and recovery.
 - [Alternatives](alternatives.md) compares Hypercoop with GitHub Spec Kit and Agent Orchestrator.
 

@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Setup](setup.md) · [Shared sessions](sessions.md)
 
-Release `v1.0.0` includes discovery, task planning, review, integration, and the three named skills below. After upgrading from an earlier release, run `hypercoop init` again for your client to install them. They are instructions your coding agent loads. They do not add CLI subcommands or replace native slash commands. Ask for a skill by its full name in chat.
+Release `v1.0.0` includes discovery, task planning, review, integration, and the three named skills below. After upgrading from an earlier release, run `hypercoop init` again for your client to install them. They are instructions your coding agent loads. They do not add CLI subcommands or replace native slash commands. Ask for a skill by its full name in chat. The interview and contracts skill, formerly `discovery`, is now `hypercoop-discovery`, so it does not collide with other skills of that name. `hypercoop init --force` removes the old copy if you never edited it, and tells you about it when run without `--force`.
 
 ## From ready to runnable
 
@@ -22,9 +22,19 @@ Claude Code and OpenCode show the questions in a dialog. Codex shows a dialog in
 
 The first discovery of a project also asks about budget, preferred models, project type and what would make the result excellent. The answers are in `.hypercoop/interview/project.md`. Edit or delete that file to change them.
 
+## Confirmation, prototypes and lessons
+
+Before it edits, deletes, installs, sends or publishes anything, your agent restates what it will build, what it leaves alone and how it will check the result, then waits for your OK. One OK covers that request; a change of scope asks again. Questions and research run directly. To turn the confirmation off, tell the agent; it saves the choice in `.hypercoop/local/me.md`. That folder is ignored by Git.
+
+When a choice depends on how something looks or feels, the agent can offer three throwaway versions to compare. They live in `.hypercoop/local/prototypes/` and are never merged.
+
+When a request first touches an area of your project, the agent asks whether it is new, familiar or well known to you, and explains accordingly.
+
+If you correct something likely to come up again, the lead agent adds a line to `docs/LESSONS.md`. Commit it like any file so your team gets it. An uncommitted change to it does not block integration or a research task.
+
 ## Grill Me
 
-This is the same interview, one question at a time. You can also ask the discovery skill to use grill mode. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
+This is the same interview, one question at a time. You can also ask `hypercoop-discovery` to use grill mode. Discovery records choices and evidence in `.hypercoop/interview/<slug>.md`. Keep credentials out of answers.
 
 > Use hypercoop-grill-me to challenge the design of our API rate limit. Ask me one question at a time and recommend an answer.
 
@@ -56,7 +66,7 @@ Record why with `hypercoop record-usage T001 --model <name> --effort high --reas
 
 ## Rate limit example
 
-The discovery skill writes numbered, testable criteria to `docs/PRD.md` and the interface choices to `docs/ARCHITECTURE.md`. The following excerpt from `docs/TASKS.md` assumes those three criteria already exist.
+The `hypercoop-discovery` skill writes numbered, testable criteria to `docs/PRD.md` and the interface choices to `docs/ARCHITECTURE.md`. The following excerpt from `docs/TASKS.md` assumes those three criteria already exist.
 
 ```text
 - [ ] T001: Pick a limiter and serve an observable HTTP 429 in the test route | depends: T004 | accepts: AC-001 | files: src/limiter.rs
@@ -65,7 +75,7 @@ The discovery skill writes numbered, testable criteria to `docs/PRD.md` and the 
 - [ ] T004: Check which existing limiter supports the test clock and record the choice | depends: - | accepts: AC-001 | class: research
 ```
 
-Run `hypercoop validate` to check the task graph and acceptance references. In strict mode only a human can approve the contracts. In auto mode valid contracts can proceed.
+Run `hypercoop validate` to check the task graph and acceptance references. In strict mode only a human can approve the contracts. In auto mode, valid contracts proceed once you have confirmed the request.
 
 Run `hypercoop dispatch` to see which tasks can run concurrently. T003 can use a separate worktree while T004 investigates the clock requirement. T001 starts once the decision is available. T002 then reuses T001's integrated implementation. The client may impose tighter limits than the plan recommends.
 

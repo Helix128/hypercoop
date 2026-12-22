@@ -23,6 +23,7 @@ All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and l
 - Phase 2 (adaptive `dispatch`): `S+V` fast path (`effective_cap = 1`) for small/coupled/sequential/empty-`files:`/`quota` `impl` DAGs; `ParallelWaves` (`2..=4`, `producer_to_consumer`) for disjoint explicit-`files:` `impl` waves; `research` / `read-only` capped up to `12..=16` (bounded by `client_limit`), `cheapest_viable` model, `fresh_clean` context, `no_heavy_fork: true`, `.hypercoop/artifacts/<TASK_ID>.md`, and strong model reservation for synthesis. Plan advice (AC-035): `impl` QA `standard`, escalation `strong`, effort `medium`; `research` effort `medium` with sampled, delta QA at `cheapest_viable`. The lead chooses per spawn (AC-067), `record-qa` returns `step_up` (AC-068), and usage keeps the `reason` (AC-069).
 - AC-036 to AC-042: `tests/role_briefs.rs` pins the `qa-auditor` literal-evidence, discovery grill mode (`.hypercoop/interview/<slug>.md`) and wave handoff (`.hypercoop/handoff/wave-N.md`) phrases; parser tests cover `milestone:` and `boost: N` (1..=3, impl only); `tests/ab_eval_and_dispatch.rs` asserts `boost_tasks`; `tests/graph.rs` snapshots `hypercoop graph`; `tests/dashboard_graph.rs` covers dashboard lanes, edges and null QA and usage values shown as `n/d`.
 - AC-070 to AC-074: `tests/role_briefs.rs` pins the clarify-first rule, the coverage map without a question limit, the first-project questions and the area tree; an emitter test pins the one-line rule in the managed blocks; `tests/graph.rs` covers `graph --format tree`; `tests/dashboard_graph.rs` covers the Tree view.
+- AC-075 to AC-080: `tests/role_briefs.rs` pins the confirmation, explanations, lessons, prototype and expert-practice phrases and the rule word limits; an emitter test pins the confirmation line in the managed blocks; `tests/worktree_gate.rs` and `tests/research_guard.rs` cover `docs/LESSONS.md`; `init` tests cover the renamed `hypercoop-discovery` skill and the cleanup of the old one.
 - Phase 3 (QA isolation, integration gate, usage, and config coexistence):
   - `qa-packet` / `get_qa_packet` excludes worker owner/traces/prior QA findings.
   - `complete` / `complete_task` runs `git merge-tree` + detached `_gate_<TASK_ID>` test command under `.hypercoop/integration.lock`, leaving `main` and `docs/TASKS.md` untouched on conflicts or failing `--test-cmd`.
@@ -47,7 +48,7 @@ Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly 
    - Run `hypercomp install codex` (from `hypercompact/`) and `hypercoop init --target codex && hypercoop setup --target codex --local`.
    - Confirm `hypercoop doctor --target codex` reports `complete`, `MCP: registered`, and `hypercompact (hypercomp): available`.
 2. Interactive workflow in `codex`:
-   - Invoke `$discovery` with a vague request, confirm it keeps asking until the coverage map is clear (dialog in Plan mode, numbered chat questions otherwise), and (for an architectural trade-off) confirm blind two-order A/B evaluation via `evaluate_ab` saves `.hypercoop/decisions/<ID>.json`.
+   - Invoke `$hypercoop-discovery` with a vague request, confirm it keeps asking until the coverage map is clear (dialog in Plan mode, numbered chat questions otherwise), and (for an architectural trade-off) confirm blind two-order A/B evaluation via `evaluate_ab` saves `.hypercoop/decisions/<ID>.json`.
    - Confirm `architect` runs read-only without terminal commands.
    - Run an `impl` wave via `dispatch_plan` / `claim_task`, verify `hypercomp` folds noisy test output and `hypercomp show <REF_ID>` recovers it from both the worktree and main repo root after merge, and verify `qa-auditor` completes via `get_qa_packet` -> `record_qa` -> `complete_task`.
 
@@ -57,7 +58,7 @@ Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly 
    - Confirm `.mcp.json` retains both `hypercompact-skills` and `hypercoop`, `.claude/settings.json` retains `PreToolUse`/`PostToolUse`/`SessionStart` hooks alongside `enabledMcpjsonServers`, and `hypercoop doctor --target claude` passes.
 2. Interactive workflow in `claude`:
    - Give a vague request without naming a skill and confirm `AskUserQuestion` appears before any edit, asks again after a vague answer, and stops on "you decide the rest" with the assumptions listed.
-   - Invoke `/discovery` and verify `PRD.md`, `ARCHITECTURE.md`, and `TASKS.md` (with mixed `class: research` and `class: impl` tasks).
+   - Invoke `/hypercoop-discovery` and verify `PRD.md`, `ARCHITECTURE.md`, and `TASKS.md` (with mixed `class: research` and `class: impl` tasks).
    - Confirm `research` tasks dispatch to clean-context `haiku` / Explore workers writing `.hypercoop/artifacts/<TASK_ID>.md` and returning compact summaries, while `sonnet`/`opus` handles synthesis and isolated `qa-auditor` verification.
    - Confirm `PostToolUse` folding emits recoverable refs and `record_qa` attaches `evidence_refs` + `usage`.
 
@@ -66,7 +67,7 @@ Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly 
    - Install the Hypercompact OpenCode plugin and run `hypercoop init --target opencode && hypercoop setup --target opencode`.
    - Confirm `opencode.jsonc` contains `hypercoop` next to the existing entries and `hypercoop doctor --target opencode` passes.
 2. Interactive workflow in a user-started `opencode` session:
-   - Invoke the discovery skill and confirm `.opencode/agents/` holds one profile per role.
+   - Invoke the `hypercoop-discovery` skill and confirm `.opencode/agents/` holds one profile per role.
    - Run a wave: confirm workers start in the background in one batch, workers cannot start subagents, and `qa-auditor` completes via `get_qa_packet` -> `record_qa` -> `complete_task`.
 
 ### Antigravity CLI (`agy`)
@@ -74,4 +75,4 @@ Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly 
    - Run `hypercomp install agy` and `hypercoop init --target agy && hypercoop setup --target agy --global`.
    - Confirm `~/.gemini/config/mcp_config.json` contains `hypercoop`, `.agents/plugins/hypercompact/` and `~/.gemini/config/plugins/hypercompact/` remain intact, and `hypercoop doctor --target agy` passes.
 2. Interactive workflow in a user-started `agy` session:
-   - Invoke `/discovery`, inspect `.agents/rules/workflow.md` auto-loading, and verify native subagent/Swarm execution against `hypercoop` MCP tools (`dispatch_plan`, `get_ready_tasks`, `claim_task`, `get_qa_packet`, `record_qa`, `record_usage`, `complete_task`).
+   - Invoke `/hypercoop-discovery`, inspect `.agents/rules/workflow.md` auto-loading, and verify native subagent/Swarm execution against `hypercoop` MCP tools (`dispatch_plan`, `get_ready_tasks`, `claim_task`, `get_qa_packet`, `record_qa`, `record_usage`, `complete_task`).

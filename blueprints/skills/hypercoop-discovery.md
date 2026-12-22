@@ -1,8 +1,8 @@
 ---
 schema_version: 1
 kind: skill
-id: discovery
-description: Interviews the user and drafts project contracts.
+id: hypercoop-discovery
+description: Use when a Hypercoop project needs requirements interviewed, or its PRD, architecture and task contracts drafted or changed.
 context: main
 writes: [specs]
 ---
@@ -10,16 +10,32 @@ writes: [specs]
 
 Support both greenfield and brownfield repositories. For existing codebases, inspect the current directory structure, stack, and conventions before drafting `docs/ARCHITECTURE.md`.
 
+## Core first
+
+Find the core: the one part that must be great. Draft tasks so its smallest usable version comes first, then the riskiest unknown, with polish last.
+
+Ask for references (image, recording, link or existing file) and which part of each one matters. Record boundaries in three levels: always, ask first and never.
+
 ## Interview
 
-Interview the user in the main thread, following Clarify First in the installed rules, until the coverage map is clear. Work like someone taking a fingerprint: each round presses again where the print is still faint.
+Interview the user in the main thread, following Clarify First in the installed rules, until the coverage map is clear. Each round asks again where the answers are still thin.
 
-1. Keep a coverage map in `.hypercoop/interview/<slug>.md`. Its topics are outcome, users, scope and exclusions, behavior, edge cases and errors, looks, data, integrations, constraints, quality bar, and how it will be checked. Mark each one `clear`, `partial`, `open` or `not relevant`, for the project and for each area the request touches.
+1. Keep a coverage map in `.hypercoop/interview/<slug>.md`. Its topics are outcome, the core that must be great, users, scope and exclusions, behavior, edge cases and errors, looks, data, integrations, constraints, quality bar, and how it will be checked. Mark each one `clear`, `partial`, `open` or `not relevant`, for the project and for each area the request touches.
 2. Fill in what the code and the conversation already answer, with the evidence. Ask about the `open` and `partial` topics with the greatest effect on the rest first, up to four independent questions per round.
 3. After each round, update the map and tell the user in one line what is still unclear. An answer that is vague, conflicts with an earlier one or opens a new question leaves its topic `partial`, so ask again in more concrete terms, for example with two worked examples to choose from.
-4. Stop when no topic is `open` or `partial`, or when the user hands the rest over. There is no question limit. Then summarize the agreed scope, the internal choices you made and any assumptions before writing contracts.
+4. Stop when no topic is `open` or `partial`, or when the user hands the rest over. There is no question limit. Then close with the restated request of Confirm Before Changes, adding the internal choices you made and any assumptions, and get the OK before writing contracts.
 
 Do not repeat settled questions or invent questions to fill the map. A small request may need one question or none.
+
+## Throwaway versions
+
+When a choice depends on look or feel, or a complex interface needs its main flows settled, offer three quick throwaway versions as one of the answers and build them only if chosen. Build only the part being decided, make them different from each other and from the usual default, keep them labelled, and put visual ones behind one switcher.
+
+When a small experiment can settle a technical choice, run the candidates on the same input and record the result. Ask the user only when the results leave a trade-off they would notice.
+
+Keep throwaway versions in `.hypercoop/local/prototypes/<slug>/`, record the choice, and never merge their code. If `.hypercoop/local/` is new, write a `.gitignore` containing `*` in it first.
+
+For values tuned by feel, such as timing or spacing, offer a development-only panel as part of the scope.
 
 ## First discovery of a project
 
@@ -51,4 +67,4 @@ Populate lean contracts in `docs/PRD.md`, `docs/ARCHITECTURE.md`, and `docs/TASK
 - `docs/ARCHITECTURE.md`: stack, directory structure, data model, and concrete API/CLI interfaces and boundaries.
 - `docs/TASKS.md`: atomic DAG tasks linked to `AC-XXX` IDs, with minimal `depends:`, disjoint `files:` scopes, and optional `class: impl|research` (`impl` for code changes in worktrees, `research` for clean-context read-only exploration writing `.hypercoop/artifacts/<TASK_ID>.md`).
 
-During discovery write only those three contract files and the logs in `.hypercoop/interview/`; do not write application code. In `auto` mode proceed once the interview has ended and `validate_specs` passes without blocking on `hypercoop approve`; in `strict` mode ask the user to review and run `hypercoop approve`.
+During discovery write only those three contract files, the logs in `.hypercoop/interview/`, settings and throwaway versions in `.hypercoop/local/`, and corrections in `docs/LESSONS.md`; do not write application code. In `auto` mode, once the user has confirmed the restated request and `validate_specs` passes, proceed without blocking on `hypercoop approve`; in `strict` mode ask the user to review and run `hypercoop approve`.

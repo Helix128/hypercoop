@@ -12,8 +12,8 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         include_str!("../blueprints/rules/workflow.md"),
     ),
     (
-        "skills/discovery.md",
-        include_str!("../blueprints/skills/discovery.md"),
+        "skills/hypercoop-discovery.md",
+        include_str!("../blueprints/skills/hypercoop-discovery.md"),
     ),
     (
         "skills/hypercoop-grill-me.md",
