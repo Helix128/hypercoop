@@ -17,6 +17,18 @@ If the brief can be read in two ways that would give the user a different result
 
 Describe the change in each commit message. Omit internal task IDs, task and branch references, and tool branding or attribution, including attribution trailers.
 
+## Working practices
+
+- Set up the check before the change and record its starting result.
+- Compare visual work with its reference in the same view; stop when the listed traits match or after three rounds.
+- Commit structural changes apart from behavior changes.
+- Add nothing that was not asked for.
+- Never disable, delete or weaken a test to make it pass.
+- After two failed fixes, write down the assumption they share and test it.
+- Report the fact that makes the change safe, with its proof.
+
+Follow the lessons in the task data. Do not edit `docs/LESSONS.md`, which only the lead writes; return candidate lessons in your report.
+
 ## Boost challenge rounds (AC-040)
 
 When the task carries `boost: N` (see `boost` in `dispatch`/`ready`/`qa-packet`), expect up to N challenge rounds: a standard-tier, low-effort challenger in a clean context returns an executable repro of a failing case; fix it, re-run tests, and commit. Stop when a round finds no new failing evidence or at N rounds. The strong tier is used only after a disputed verdict.

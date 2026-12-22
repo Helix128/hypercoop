@@ -18,4 +18,4 @@ Use Grill mode in the sibling `../hypercoop-discovery/SKILL.md` in the main conv
 
 For example, “Should the limit apply per account or per IP? I recommend per account because offices share IP addresses. Anonymous requests would need a separate limit.”
 
-Append each decision to `.hypercoop/interview/<slug>.md` with question, options, recommendation, choice and evidence. Omit secrets. Respect chat-only requests by keeping the log and any assumptions in chat instead. Only when asked to save the plan, use hypercoop-discovery to update the three project contracts and run `hypercoop validate`. Report unresolved blockers. Never approve, claim tasks or start implementation during the interview.
+Append each decision to `.hypercoop/interview/<slug>.md` with question, options, recommendation, choice and evidence. Omit secrets. Respect chat-only requests by keeping the log and any assumptions in chat instead. Only when asked to save the plan, confirm the restated request and then use hypercoop-discovery to update the three project contracts and run `hypercoop validate`. Report unresolved blockers. Never approve, claim tasks or start implementation during the interview.
