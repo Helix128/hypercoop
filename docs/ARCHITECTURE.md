@@ -156,7 +156,7 @@ Delegation in OpenCode: subagents start in the background through the `subagent`
 
 `src/installed.rs` owns `<home>/.config/hypercoop/installed.json` (digests of the files `init --global` wrote and the settings `setup --global` added) and `src/shipped-global.txt`, the digests of the global files released in v1.0.0 to v2.0.1. `init` uses both to refresh files the user did not edit. `src/uninstall.rs` plans every removal from the record, the current renderer and that list before it changes anything, edits shared configuration in place, and deletes the program last.
 
-AC-092: `setup --global` and `uninstall` share one path for every shared file: copy once to `<home>/.config/hypercoop/backups/`, edit the text, compare the parsed documents, replace atomically. For Claude Code the registration is a skills-directory plugin folder, chosen from `claude --version` and the managed settings files on disk.
+AC-092: `setup --global` and `uninstall` share one path for every shared file: copy once to `<home>/.config/hypercoop/backups/`, edit the text, compare the parsed documents, replace atomically. For Claude Code the registration is a skills-directory plugin folder, kept only when `claude plugin list --json` shows it.
 
 ## Local delivery workflow
 
