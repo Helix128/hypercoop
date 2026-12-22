@@ -57,7 +57,9 @@ fn link_path(config: &Path, repo: &Path) -> PathBuf {
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     );
     let common = std::str::from_utf8(&output).unwrap().trim_end();
-    let name: String = Sha256::digest(common.as_bytes())
+    // The client hashes the canonical path, which on Windows differs from Git's output.
+    let common = fs::canonicalize(common).unwrap();
+    let name: String = Sha256::digest(common.as_os_str().as_encoded_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();

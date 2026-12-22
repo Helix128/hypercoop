@@ -863,7 +863,9 @@ impl McpClient {
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         );
         let common = std::str::from_utf8(&output.stdout).unwrap().trim_end();
-        let name: String = Sha256::digest(common.as_bytes())
+        // The client hashes the canonical path, which on Windows differs from Git's output.
+        let common = fs::canonicalize(common).unwrap();
+        let name: String = Sha256::digest(common.as_os_str().as_encoded_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -2842,7 +2844,13 @@ fn help_splits_the_local_workflow_from_team_sessions() {
         assert!(!text.contains("hypercoop dispatch"), "{command}: {text}");
     }
 
-    for args in [&["session"][..], &["serve", "--nope"], &["admin", "nope"]] {
+    // Windows refuses the server commands before reading their arguments.
+    let usage_errors: &[&[&str]] = if cfg!(windows) {
+        &[&["session"]]
+    } else {
+        &[&["session"], &["serve", "--nope"], &["admin", "nope"]]
+    };
+    for args in usage_errors {
         // Exit 2 with the list on stderr.
         let error = spec_command(root.path(), args, 2);
         assert!(
