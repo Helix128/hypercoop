@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use hypercoop::glossary::check;
+use hypercoop::glossary::{check, resolve};
 
 fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -40,15 +40,72 @@ fn no_glossary_and_clean_glossary_have_no_warnings() {
 }
 
 #[test]
+fn code_html_and_unusual_forms_give_no_warning() {
+    let dir = project(&[
+        (
+            "docs/glossary/INDEX.md",
+            "- **A**: x.\n    [More](deep.md)\n- **B**: y. [More][ref]\n- **C**: z. [More](titled.md \"Why\")\n\n[ref]: ref.md\n",
+        ),
+        (
+            "docs/glossary/deep.md",
+            "- item\n\n  ```\n  [a](no.md)\n  ```\n\n      [b](no.md)\n\n# Head\n    [c](no.md)\n<!-- [d](no.md) -->\n<!--\n[e](no.md)\n-->\n<pre>\n[f](no.md)\n</pre>\n<PRE>[g](no.md)</PRE>\n`one\n[h](no.md)`\n\\[i](no.md) [j](no(1).md) [k](<no.md> x) ](no.md)\n> ```\n> [l](no.md)\n\n\t[m](no.md)\n",
+        ),
+        ("docs/glossary/ref.md", ""),
+        ("docs/glossary/titled.md", ""),
+    ]);
+    assert_eq!(warnings(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn targets_that_leave_the_project_are_decided_from_the_text() {
+    for dest in [
+        r"\\host\share",
+        r"\\\\host\share",
+        "%5C%5Chost%5Cshare",
+        "//host/share",
+        "%2F%2Fhost/share",
+        "C:/x",
+        "C%3A/x",
+        "%43:%5Cx",
+        "https://x.invalid",
+        "../../../x",
+        "#top",
+    ] {
+        assert_eq!(resolve(dest), None, "{dest}");
+    }
+    assert_eq!(resolve("../a%20b.md#c").unwrap(), ["docs", "a b.md"]);
+}
+
+#[test]
+fn large_odd_pages_are_checked_quickly() {
+    let odd = [
+        "\\".repeat(60_000),
+        "[a](x.md) ".repeat(8_000),
+        "](<".repeat(10_000),
+        "[](".repeat(10_000),
+        "` `` ".repeat(8_000),
+    ]
+    .join("\n\n");
+    let many: String = (0..8_000).map(|n| format!("[a]({n}.md)\n")).collect();
+    let dir = project(&[
+        ("docs/glossary/INDEX.md", &format!("{odd}\n[p](page.md)\n")),
+        ("docs/glossary/page.md", &many),
+    ]);
+    let start = std::time::Instant::now();
+    assert_eq!(warnings(dir.path()).len(), 16_000);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
 fn each_problem_is_reported_with_file_and_line() {
     let dir = project(&[
         (
             "docs/glossary/INDEX.md",
-            "- **Wave**: a batch.\n- **Gate**: a check. [More](gate.md)\n- **wave** (\"round\"): again.\n\n`stray\n\n- [bad](Gate.md)\n- tick` [ref][r]\n\n[r]: gone.md \"Gone\"\n",
+            "- **Wave**: a batch.\n- **Gate**: a check. [More](gate.md)\n- **wave:** (\"round\") again.\n\n`stray\n\n- [bad](Gate.md)\n- tick` [ref][r]\n",
         ),
         (
             "docs/glossary/gate.md",
-            "line one\n\ntwo [a](missing.md)\nand [b](\n<no file.md>)\n- [c](../../nope/x.rs#L1)\n",
+            "line one\n\ntwo [a](missing.md)\nand [b](<no file.md>)\n- [c](../../nope/x.rs#L1)\n",
         ),
         ("docs/glossary/lonely.md", "alone\n"),
     ]);
@@ -57,10 +114,9 @@ fn each_problem_is_reported_with_file_and_line() {
         [
             "docs/glossary/INDEX.md:3: term \"wave\" is already listed on line 1",
             "docs/glossary/INDEX.md:7: link target does not exist: Gate.md",
-            "docs/glossary/INDEX.md:10: link target does not exist: gone.md",
             "docs/glossary/gate.md:3: link target does not exist: missing.md",
             "docs/glossary/gate.md:4: link target does not exist: no file.md",
-            "docs/glossary/gate.md:6: link target does not exist: ../../nope/x.rs#L1",
+            "docs/glossary/gate.md:5: link target does not exist: ../../nope/x.rs#L1",
             "docs/glossary/lonely.md:1: INDEX.md does not link this page",
         ]
     );

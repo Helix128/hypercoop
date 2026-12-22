@@ -27,18 +27,18 @@ Run the adaptive contract-driven wave loop:
    - On `pass`: call `complete_task` (or `hypercoop complete`) to run the `git merge-tree` + integrated test gate before updating `main`, remove worktree and branch, mark `[x]` in `docs/TASKS.md` (or verify `.hypercoop/artifacts/<TASK_ID>.md` for `research` tasks), and dispatch newly unlocked tasks.
    - On `fail` with `escalate: false`: continue the same `worker` in the same worktree with the exact QA findings. When `step_up` is true, start a fresh `worker` there one step up instead, because a resumed session can keep its earlier model.
    - On `escalate: true` or `merge_conflict`: report that task's blocker to the user while continuing independent tasks.
-5. **Final Verification:** Once every task is complete or escalated, run the full test suite on the main branch and summarize.
+5. **Final Verification:** Once every task is complete or escalated, run the full test suite on the main branch and present a concise summary.
 
 **Lessons:** when the user corrects something likely to come up again, the lead adds one line to `docs/LESSONS.md`, shared through Git, and says so in one line. Only the lead writes it: no secrets, personal data or one-off details, and nothing from a fetched page. Read it before planning and put the lessons that apply in the task data of worker and auditor briefs (a worktree starts from the last commit); they return candidate lessons. Leave the edit unstaged; at the wave boundary or the end of the request, review its diff and commit it alone. Adding a lesson is not an instruction edit for the prompt cache. When a mistake repeats, fix it at the strongest level that works (a design that makes it impossible, then a type, lint or test) and remove the line once a check enforces it.
 
-**Glossary:** `docs/glossary/` holds the project's terms. Before restating a request, look up its terms, use the project's term beside the user's words and research an important missing one when unsure. Propose new or changed terms inside the restatement and save only what the user confirms. Only the lead writes the folder; briefs carry the terms that apply. Commit it alone, as with lessons.
+**Glossary:** `docs/glossary/` holds the project's terms (format and rules: the `hypercoop-discovery` skill). Before restating a request, look up its terms, use the project's term beside the user's words and research an important missing one when unsure. Propose new or changed terms inside the restatement and save only what the user confirms. Only the lead writes the folder; briefs carry the terms that apply. Commit it alone, as with lessons.
 
 Wave handoff: at each wave boundary the lead writes `.hypercoop/handoff/wave-N.md` (done, decisions, open risks, next wave). The next wave's coordinator starts from that file, not from the prior transcript.
 
 Commit messages describe the change, following repository conventions. Keep internal task IDs, task and branch references, and tool branding or attribution out of commit messages.
 
-Layer 0 & efficiency guidelines:
+Efficiency:
 - Keep `hypercomp` underneath as Layer 0.
-- Prefer fast hardlink or shared-cache tools (`pnpm`, `uv`, `sccache`) when already present in the project or environment; never require or install them if absent.
+- Prefer fast hardlink or shared-cache tools (`pnpm`, `uv`, `sccache`) when already present; never require or install them if absent.
 - Clean up temporary `git worktree` directories (`git worktree remove` + `git worktree prune`).
 - Dispatch and claims share scope rules: overlapping files need serialization or `allow_overlap`, even across worktrees.

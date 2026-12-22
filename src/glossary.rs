@@ -2,9 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const DIR: &str = "docs/glossary";
@@ -75,8 +76,9 @@ pub fn check(root: &Path) -> Vec<Warning> {
         .collect();
     names.sort();
 
+    let mut listed = HashMap::new();
     // `None` until the index has been read, so a skipped index reports no unlinked page.
-    let mut linked: Option<HashSet<Vec<String>>> = None;
+    let mut index = None;
     for name in &names {
         let file = format!("{DIR}/{name}");
         let text = match read_page(&root, &dir.join(name)) {
@@ -86,21 +88,18 @@ pub fn check(root: &Path) -> Vec<Warning> {
                 continue;
             }
         };
-        let is_index = name == INDEX;
-        let mut targets = HashSet::new();
-        for (line, dest) in links(&text) {
-            let Some(parts) = resolve(&dest) else {
-                continue;
-            };
-            if !exists(&root, &parts) {
-                let message = format!("link target does not exist: {dest}");
-                out.push(warning(&file, line, message));
+        let lines = lines(&text);
+        for (line, _, visible) in &lines {
+            for dest in links(visible) {
+                if resolve(dest).is_some_and(|parts| !exists(&root, &parts, &mut listed)) {
+                    let message = format!("link target does not exist: {dest}");
+                    out.push(warning(&file, *line, message));
+                }
             }
-            targets.insert(parts);
         }
-        if is_index {
-            duplicate_terms(&file, &text, &mut out);
-            linked = Some(targets);
+        if name == INDEX {
+            duplicate_terms(&file, &lines, &mut out);
+            index = Some(decode(&text));
         }
     }
 
@@ -109,10 +108,10 @@ pub fn check(root: &Path) -> Vec<Warning> {
         let file = format!("{DIR}/{INDEX}");
         out.push(warning(&file, 1, "the glossary has pages but no INDEX.md"));
     }
-    if let Some(linked) = linked {
+    // Any mention counts, so a form of link that is not read here never looks missing.
+    if let Some(index) = index {
         for name in names.iter().filter(|name| *name != INDEX) {
-            let parts = vec!["docs".into(), "glossary".into(), name.clone()];
-            if !linked.contains(&parts) {
+            if !index.contains(name.as_str()) {
                 let file = format!("{DIR}/{name}");
                 out.push(warning(&file, 1, "INDEX.md does not link this page"));
             }
@@ -162,204 +161,155 @@ fn list_item(line: &str) -> Option<&str> {
         .find_map(|mark| line.strip_prefix(mark))
 }
 
-/// Markdown blocks outside code blocks, each with the number of its first line.
-fn blocks(text: &str) -> Vec<(usize, String)> {
-    let mut out: Vec<(usize, String)> = Vec::new();
-    let mut open: Option<(char, usize)> = None;
-    let (mut new_block, mut after_blank, mut in_list, mut indented_code) =
-        (true, true, false, false);
-    for (index, line) in text.lines().enumerate() {
-        let body = line.trim_start_matches([' ', '\t', '>']);
-        if let Some((mark, count)) = open {
-            if fence(body)
-                .is_some_and(|(m, n, rest)| m == mark && n >= count && rest.trim().is_empty())
-            {
-                open = None;
-            }
-            continue;
-        }
-        if body.is_empty() {
-            (new_block, after_blank) = (true, true);
-            continue;
-        }
-        let indented = line.starts_with("    ") || line.starts_with('\t');
-        if indented && !in_list && (after_blank || indented_code) {
-            (indented_code, after_blank) = (true, false);
-            continue;
-        }
-        (indented_code, after_blank) = (false, false);
-        let item = list_item(body);
-        if !indented {
-            in_list = item.is_some() || (in_list && line.starts_with(' '));
-        }
-        // ```` ```a``` ```` on one line is a code span, not a fence.
-        if let Some((mark, count, rest)) = fence(item.unwrap_or(body))
-            && (mark == '~' || !rest.contains('`'))
-        {
-            (open, new_block) = (Some((mark, count)), true);
-            continue;
-        }
-        if new_block || item.is_some() || body.starts_with(['#', '|']) {
-            out.push((index + 1, String::new()));
-            new_block = false;
-        }
-        if let Some((_, block)) = out.last_mut() {
-            block.push_str(body);
-            block.push('\n');
-        }
-    }
-    out
+fn indented(line: &str) -> bool {
+    line.starts_with("    ") || line.starts_with('\t')
 }
 
-/// Blanks code spans, keeping line breaks.
-fn mask_code(block: &str) -> Vec<u8> {
-    let mut bytes = block.as_bytes().to_vec();
-    let run = |from: usize| {
-        block.as_bytes()[from..]
-            .iter()
-            .take_while(|b| **b == b'`')
-            .count()
+/// What carries over from one line to the next.
+#[derive(Default)]
+struct Open {
+    /// Length of the backtick run that opened a code span.
+    span: Option<usize>,
+    /// The text that ends a comment or a `<pre>` block.
+    html: Option<&'static str>,
+}
+
+/// The line with code, comments, `<pre>` blocks and escaped brackets blanked.
+fn visible(line: &str, open: &mut Open) -> String {
+    let bytes = line.as_bytes();
+    let mut out = bytes.to_vec();
+    let starts = |at: usize, what: &str| {
+        bytes[at..]
+            .get(..what.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(what.as_bytes()))
     };
     let mut i = 0;
     while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'`' => {
-                let open = run(i);
-                let mut j = i + open;
-                let mut end = None;
-                while j < bytes.len() {
-                    let close = run(j);
-                    if close == open {
-                        end = Some(j + close);
-                        break;
-                    }
-                    j += close.max(1);
-                }
-                if let Some(end) = end {
-                    for byte in &mut bytes[i..end] {
-                        if *byte != b'\n' {
-                            *byte = b' ';
-                        }
-                    }
-                }
-                i = end.unwrap_or(i + open);
+        let from = i;
+        let run = bytes[i..].iter().take_while(|b| **b == b'`').count();
+        if let Some(end) = open.html {
+            if starts(i, end) {
+                open.html = None;
+                i += end.len();
+            } else {
+                i += 1;
             }
-            _ => i += 1,
+        } else if let Some(length) = open.span {
+            if run == length {
+                open.span = None;
+            }
+            i += run.max(1);
+        } else if run > 0 {
+            open.span = Some(run);
+            i += run;
+        } else if starts(i, "<!--") {
+            open.html = Some("-->");
+            i += 2;
+        } else if starts(i, "<pre") {
+            open.html = Some("</pre>");
+            i += 4;
+        } else if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(|b| b"\\`[]<".contains(b)) {
+            i += 2;
+        } else {
+            i += 1;
+            continue;
         }
+        let to = i.min(out.len());
+        out[from..to].fill(b' ');
     }
-    bytes
+    // Only whole characters or ASCII are blanked, so this never replaces anything.
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Link destinations of inline links, images and reference definitions, with their lines.
-fn links(text: &str) -> Vec<(usize, String)> {
+/// Lines outside code blocks: number, the line as written and what of it is prose.
+fn lines(text: &str) -> Vec<(usize, &str, String)> {
     let mut out = Vec::new();
-    for (first, block) in blocks(text) {
-        let bytes = mask_code(&block);
-        let line = |at: usize| first + bytes[..at].iter().filter(|b| **b == b'\n').count();
-        let mut definitions = true;
-        let mut start = 0;
-        for row in bytes.split_inclusive(|b| *b == b'\n') {
-            definitions = definitions
-                && row.starts_with(b"[")
-                && !row.starts_with(b"[^")
-                && row
-                    .windows(2)
-                    .position(|w| w == b"]:")
-                    .is_some_and(|colon| {
-                        let dest = destination(&bytes, start + colon + 2);
-                        if let Some((dest, _)) = dest {
-                            out.push((line(start), dest));
-                        }
-                        true
-                    });
-            start += row.len();
-        }
-        for at in 0..bytes.len().saturating_sub(1) {
-            let escapes = bytes[..at]
-                .iter()
-                .rev()
-                .take_while(|b| **b == b'\\')
-                .count();
-            if &bytes[at..at + 2] != b"](" || escapes % 2 == 1 {
+    let mut open = Open::default();
+    let mut block: Option<(char, usize, bool)> = None;
+    for (index, line) in text.lines().enumerate() {
+        let body = line.trim_start_matches([' ', '\t', '>']);
+        let quoted = line.trim_start().starts_with('>');
+        if let Some((mark, count, in_quote)) = block {
+            // A quoted block also ends with its quote.
+            if !in_quote || quoted {
+                if fence(body)
+                    .is_some_and(|(m, n, rest)| m == mark && n >= count && rest.trim().is_empty())
+                {
+                    block = None;
+                }
                 continue;
             }
-            if let Some((dest, end)) = destination(&bytes, at + 2)
-                && closes(&bytes, end)
+            block = None;
+        }
+        if open.html.is_none() {
+            let inner = if quoted {
+                let inner = line.trim_start().trim_start_matches('>');
+                inner.strip_prefix(' ').unwrap_or(inner)
+            } else {
+                line
+            };
+            if body.is_empty() {
+                open.span = None;
+                continue;
+            }
+            if indented(inner) && open.span.is_none() {
+                continue;
+            }
+            let item = list_item(body);
+            if item.is_some() || body.starts_with(['#', '|']) {
+                open.span = None;
+            }
+            // ```` ```a``` ```` on one line is a code span, not a fence.
+            if let Some((mark, count, rest)) = fence(item.unwrap_or(body))
+                && (mark == '~' || !rest.contains('`'))
             {
-                out.push((line(at), dest));
+                block = Some((mark, count, quoted));
+                open.span = None;
+                continue;
+            }
+            if item.is_some_and(indented) {
+                continue;
             }
         }
+        out.push((index + 1, line, visible(line, &mut open)));
     }
     out
 }
 
-fn skip_space(bytes: &[u8], mut at: usize) -> usize {
-    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-        at += 1;
-    }
-    at
-}
-
-/// The destination that starts at `at`, as written, and where it ends.
-fn destination(bytes: &[u8], at: usize) -> Option<(String, usize)> {
-    let start = skip_space(bytes, at);
-    let text = |from: usize, to: usize| String::from_utf8_lossy(&bytes[from..to]).into_owned();
-    // Bounded, so a page full of unclosed links stays cheap.
-    let limit = bytes.len().min(start + 2048);
-    if bytes.get(start) == Some(&b'<') {
-        let end = (start + 1..limit).find(|i| matches!(bytes[*i], b'>' | b'\n'))?;
-        return (bytes[end] == b'>').then(|| (text(start + 1, end), end + 1));
-    }
-    let (mut end, mut depth) = (start, 0usize);
-    while end < limit && !bytes[end].is_ascii_whitespace() {
-        match bytes[end] {
-            b'\\' => end += 1,
-            b'(' => depth += 1,
-            b')' if depth == 0 => break,
-            b')' => depth -= 1,
-            _ => {}
+/// Targets of `[text](target)` and `[text](<target>)`. Other forms are not read.
+fn links(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut bracket = false;
+    for (at, byte) in line.bytes().enumerate() {
+        bracket |= byte == b'[';
+        if !bracket || !line[at..].starts_with("](") {
+            continue;
         }
-        end += 1;
-    }
-    let end = end.min(bytes.len());
-    Some((text(start, end), end))
-}
-
-/// Whether an inline link ends here, after an optional title.
-fn closes(bytes: &[u8], at: usize) -> bool {
-    let mut at = skip_space(bytes, at);
-    let quote = match bytes.get(at) {
-        Some(b'"') => Some(b'"'),
-        Some(b'\'') => Some(b'\''),
-        Some(b'(') => Some(b')'),
-        _ => None,
-    };
-    if let Some(quote) = quote {
-        let limit = bytes.len().min(at + 1000);
-        let Some(end) = (at + 1..limit).find(|i| bytes[*i] == quote && bytes[*i - 1] != b'\\')
-        else {
-            return false;
+        bracket = false;
+        let rest = &line[at + 2..];
+        // Each search stops at the next link's own bracket, which keeps the scan linear.
+        let target = if let Some(rest) = rest.strip_prefix('<') {
+            rest.find(['<', '>'])
+                .filter(|end| rest[*end..].starts_with(">)"))
+                .map(|end| &rest[..end])
+        } else {
+            rest.find(|c: char| c.is_whitespace() || "()<".contains(c))
+                .filter(|end| rest[*end..].starts_with(')'))
+                .map(|end| &rest[..end])
         };
-        at = skip_space(bytes, end + 1);
+        out.extend(target);
     }
-    bytes.get(at) == Some(&b')')
+    out
 }
 
-/// Path parts below the project root, or `None` for what is not a file of the project.
-fn resolve(dest: &str) -> Option<Vec<String>> {
-    let path = dest.split(['#', '?']).next().unwrap_or_default();
-    // A scheme, a drive letter or a protocol-relative address.
-    let scheme = path.split_once(':').is_some_and(|(scheme, _)| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-    });
-    if path.is_empty() || scheme || path.starts_with("//") {
+/// Path parts below the project root, or `None` for what is not clearly a file of the project.
+/// Decided from the text alone, so no other disk or host is ever touched.
+pub fn resolve(dest: &str) -> Option<Vec<String>> {
+    let path = decode(dest.split(['#', '?']).next().unwrap_or_default());
+    // A colon is a scheme or a drive; a backslash may be a Windows path or a network share.
+    if path.is_empty() || path.starts_with("//") || path.contains([':', '\\', '\0']) {
         return None;
     }
-    let path = decode(path);
     let mut parts: Vec<String> = if path.starts_with('/') {
         Vec::new()
     } else {
@@ -403,21 +353,28 @@ fn decode(path: &str) -> String {
 
 /// Matches names exactly, so a link that works only on a case-insensitive disk is reported.
 /// Stops at a link that leaves the project: nothing behind it is read.
-fn exists(root: &Path, parts: &[String]) -> bool {
+/// `listed` keeps each folder's names, so many links cost one reading of it.
+fn exists(
+    root: &Path,
+    parts: &[String],
+    listed: &mut HashMap<PathBuf, Option<HashSet<OsString>>>,
+) -> bool {
     let mut current = root.to_path_buf();
     for part in parts {
-        let listed = fs::read_dir(&current).map(|entries| {
-            entries
-                .flatten()
-                .any(|entry| entry.file_name() == part.as_str())
+        let names = listed.entry(current.clone()).or_insert_with(|| {
+            let entries = fs::read_dir(&current).ok()?;
+            Some(entries.flatten().map(|entry| entry.file_name()).collect())
         });
+        if names
+            .as_ref()
+            .is_some_and(|n| !n.contains(OsStr::new(part)))
+        {
+            return false;
+        }
         current.push(part);
         let Ok(meta) = current.symlink_metadata() else {
             return false;
         };
-        if listed.is_ok_and(|found| !found) {
-            return false;
-        }
         if !meta.is_dir() && !meta.is_file() {
             match current.canonicalize() {
                 Ok(real) if real.starts_with(root) => current = real,
@@ -430,20 +387,23 @@ fn exists(root: &Path, parts: &[String]) -> bool {
 }
 
 /// Index lines such as `- **Term**: meaning`.
-fn duplicate_terms(file: &str, text: &str, out: &mut Vec<Warning>) {
+fn duplicate_terms(file: &str, lines: &[(usize, &str, String)], out: &mut Vec<Warning>) {
     let mut seen = HashMap::new();
-    for (first, block) in blocks(text) {
-        let Some((term, _)) = list_item(&block)
-            .and_then(|item| item.strip_prefix("**"))
+    let entry = |line| list_item(str::trim_start(line))?.strip_prefix("**");
+    for (number, raw, visible) in lines {
+        let Some((term, _)) = entry(visible)
+            .and(entry(raw))
             .and_then(|rest| rest.split_once("**"))
         else {
             continue;
         };
         let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
-        let line = *seen.entry(term.to_lowercase()).or_insert(first);
-        if line != first {
-            let message = format!("term \"{term}\" is already listed on line {line}");
-            out.push(warning(file, first, message));
+        // `**Term:**` and `**Term**:` are the same term.
+        let term = term.trim_end_matches([':', ' ']);
+        let first = *seen.entry(term.to_lowercase()).or_insert(*number);
+        if first != *number {
+            let message = format!("term \"{term}\" is already listed on line {first}");
+            out.push(warning(file, *number, message));
         }
     }
 }

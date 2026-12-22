@@ -473,6 +473,7 @@ fn glossary_guidance_is_shipped() {
             "Before restating a request",
             "beside the user's words",
             "research an important missing one",
+            "format and rules: the `hypercoop-discovery` skill",
             "inside the restatement",
             "save only what the user confirms",
             "Only the lead writes the folder",
