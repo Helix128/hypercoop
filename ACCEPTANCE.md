@@ -29,6 +29,8 @@ All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and l
 - Phase 3 (QA isolation, integration gate, usage, and config coexistence):
   - `qa-packet` / `get_qa_packet` excludes worker owner/traces/prior QA findings.
   - `complete` / `complete_task` runs `git merge-tree` + detached `_gate_<TASK_ID>` test command under `.hypercoop/integration.lock`, leaving `main` and `docs/TASKS.md` untouched on conflicts or failing `--test-cmd`.
+  - After a merge conflict, `record-qa` / `record_qa` accepts a new audit and `complete` runs again; the audit packet leaves out changes that arrived from the main branch.
+  - `release` / `release_task` without `--force` refuses a branch with unmerged commits before it removes anything.
   - `record-usage` / `usage` / `status` aggregate per-task and run-level tokens, USD, and quota without erasing prior non-null fields.
   - `record-qa --hc-ref` / `evidence_refs` validates and stores `HypercompactEvidenceRef` pointers (tested with local `hypercomp` stubs and when `hypercomp` is absent).
   - The managed blocks in `AGENTS.md` and `CLAUDE.md` leave user text exactly as it was across `init` and `init --force`.

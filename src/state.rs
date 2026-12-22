@@ -659,11 +659,24 @@ pub fn record_qa_with_evidence(
     let config = config::load(root)?;
     let mut record =
         load(root, task_id)?.ok_or_else(|| format!("task {task_id} has not been claimed yet"))?;
-    if !matches!(record.status, TaskState::InProgress | TaskState::NeedsFix) {
+    if !matches!(
+        record.status,
+        TaskState::InProgress | TaskState::NeedsFix | TaskState::MergeConflict
+    ) {
         return Err(format!(
             "cannot record QA for task {task_id} in status '{}'",
             record.status.as_str()
         ));
+    }
+    if result == QaResult::Pass
+        && let Some(rel) = record.worktree.as_deref()
+    {
+        let worktree = worktree::resolve_worktree_path(root, rel);
+        if worktree.is_dir() && !worktree::is_clean(&worktree)? {
+            return Err(format!(
+                "cannot record a pass for task {task_id}: its worktree has uncommitted changes; commit them and review the result"
+            ));
+        }
     }
 
     let now = now_secs();
@@ -698,6 +711,7 @@ pub fn record_qa_with_evidence(
                 step_up = record.attempts >= 2 || record.attempts + 1 == config.max_qa_retries;
                 record.attempts += 1;
                 record.status = TaskState::NeedsFix;
+                record.escalation_reason = None;
                 false
             }
         }
@@ -748,11 +762,12 @@ pub fn qa_packet(root: &Path, task_id: &str) -> Result<QaAuditPacket, String> {
     {
         let wt_abs = worktree::resolve_worktree_path(root, wt_rel);
         let is_clean = worktree::is_clean(&wt_abs)?;
-        let (diff_stat, diff) = worktree::diff_from_base(&wt_abs, base)?;
+        let base = worktree::review_base(root, &wt_abs, base)?;
+        let (diff_stat, diff) = worktree::diff_from_base(&wt_abs, &base)?;
         (
             Some(wt_rel.clone()),
             record.branch.clone(),
-            Some(base.clone()),
+            Some(base),
             is_clean,
             diff_stat,
             diff,
@@ -900,6 +915,9 @@ pub fn complete_task_with_gate(
                 merge_commit = Some(sha);
             }
             MergeResult::Conflict(details) => {
+                let details = format!(
+                    "{details}; merge the main branch in {wt_rel}, resolve and commit, then record a new QA audit"
+                );
                 record.status = TaskState::MergeConflict;
                 record.escalation_reason = Some(details.clone());
                 record.updated_at = now_secs();
@@ -2036,6 +2054,18 @@ mod tests {
         fs::write(wt_abs.join("untracked.txt"), "wip\n").unwrap();
 
         assert!(release_task(repo.path(), "T001", false).is_err());
+        for args in [vec!["add", "untracked.txt"], vec!["commit", "-m", "wip"]] {
+            let output = Command::new("git")
+                .current_dir(&wt_abs)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+        }
+        let err = release_task(repo.path(), "T001", false).unwrap_err();
+        assert!(err.contains("--force"), "{err}");
+        assert!(wt_abs.join("untracked.txt").exists());
+        assert!(load(repo.path(), "T001").unwrap().is_some());
         let rel = release_task(repo.path(), "T001", true).unwrap();
         assert!(rel.released);
         assert!(!wt_abs.exists());
@@ -2092,7 +2122,8 @@ mod tests {
         let outcome = complete_task(repo.path(), "T001", true, false).unwrap();
         assert!(!outcome.merged);
         assert!(outcome.merge_conflict);
-        assert!(outcome.conflict_details.is_some());
+        let details = outcome.conflict_details.unwrap();
+        assert!(details.contains("record a new QA audit"), "{details}");
         assert_eq!(outcome.completed, 0);
 
         let rec = load(repo.path(), "T001").unwrap().unwrap();
@@ -2102,6 +2133,62 @@ mod tests {
             fs::read_to_string(repo.path().join("docs/TASKS.md"))
                 .unwrap()
                 .contains("- [ ] T001:")
+        );
+
+        // The conflict is still there: a new pass does not bypass the merge check.
+        let git = |cwd: &Path, args: &[&str]| {
+            Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        record_qa(repo.path(), "T001", QaResult::Pass, "again", None, None).unwrap();
+        assert!(
+            complete_task(repo.path(), "T001", true, false)
+                .unwrap()
+                .merge_conflict
+        );
+
+        // A failed audit after a conflict is an ordinary failure.
+        let failed = record_qa(
+            repo.path(),
+            "T001",
+            QaResult::Fail,
+            "unresolved",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(failed.status, TaskState::NeedsFix);
+        assert!(failed.escalation_reason.is_none());
+
+        // Another file lands on main, then the worktree merges main and resolves.
+        fs::write(repo.path().join("other.txt"), "from main\n").unwrap();
+        assert!(git(repo.path(), &["add", "other.txt"]).status.success());
+        assert!(
+            git(repo.path(), &["commit", "-m", "other"])
+                .status
+                .success()
+        );
+        let main_head = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
+        let main_head = String::from_utf8(main_head).unwrap();
+        assert!(!git(&wt_abs, &["merge", main_head.trim()]).status.success());
+        assert!(record_qa(repo.path(), "T001", QaResult::Pass, "mid-merge", None, None).is_err());
+        fs::write(wt_abs.join("README.md"), "main and branch edit\n").unwrap();
+        assert!(git(&wt_abs, &["add", "README.md"]).status.success());
+        assert!(git(&wt_abs, &["commit", "-m", "resolve"]).status.success());
+
+        let packet = qa_packet(repo.path(), "T001").unwrap();
+        assert_eq!(packet.base_commit.as_deref(), Some(main_head.trim()));
+        assert!(packet.diff.contains("main and branch edit"));
+        assert!(!packet.diff.contains("other.txt"));
+
+        record_qa(repo.path(), "T001", QaResult::Pass, "resolved", None, None).unwrap();
+        assert!(
+            complete_task(repo.path(), "T001", true, false)
+                .unwrap()
+                .merged
         );
     }
 

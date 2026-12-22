@@ -174,7 +174,10 @@ impl Drop for GateWorktreeGuard {
 }
 
 pub fn is_clean(worktree_path: &Path) -> Result<bool, String> {
-    let output = run_git_checked(worktree_path, &["status", "--porcelain"])?;
+    let output = run_git_checked(
+        worktree_path,
+        &["status", "--porcelain", "--untracked-files=normal"],
+    )?;
     Ok(output.trim().is_empty())
 }
 
@@ -289,6 +292,12 @@ pub fn merge_task_branch_gated_locked(
     }
     let main_head = run_git_checked(root, &["rev-parse", "HEAD"])?;
     let branch_head = run_git_checked(root, &["rev-parse", branch])?;
+    // The review saw the worktree's HEAD; merging only the branch would drop the difference.
+    if run_git_checked(&abs_worktree, &["rev-parse", "HEAD"])? != branch_head {
+        return Err(format!(
+            "the task worktree is not on the tip of {branch}; put its commits on that branch and check it out before completing"
+        ));
+    }
     ensure_main_safe_to_merge(root, &main_head, &branch_head)?;
 
     let merge_tree_out = run_git_raw(
@@ -429,6 +438,30 @@ pub fn remove(
         return Ok(());
     }
 
+    let refuse_unmerged = |cwd: &Path, commit: &str, what: &str| {
+        if force || is_ancestor(cwd, commit, &run_git_checked(root, &["rev-parse", "HEAD"])?)? {
+            return Ok(());
+        }
+        Err(format!(
+            "{what} has commits that are not merged; they were kept (--force discards them)"
+        ))
+    };
+
+    // Check everything before removing anything, so a refusal leaves the task as it was.
+    let branch = match branch {
+        Some(name) => {
+            let ref_name = format!("refs/heads/{name}");
+            let exists = run_git_raw(root, &["show-ref", "--verify", "--quiet", &ref_name])?;
+            if exists.status.success() {
+                refuse_unmerged(root, &ref_name, &format!("branch {name}"))?;
+                Some(name)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
     if let Some(rel) = worktree_rel {
         let abs_worktree = resolve_worktree_path(root, rel);
         if fs::symlink_metadata(&abs_worktree).is_ok() {
@@ -438,22 +471,66 @@ pub fn remove(
             if force {
                 run_git_checked(root, &["worktree", "remove", "--force", abs_str])?;
             } else {
-                run_git_checked(root, &["worktree", "remove", abs_str])?;
+                // A detached HEAD can hold commits that no branch points to.
+                refuse_unmerged(&abs_worktree, "HEAD", "the task worktree")?;
+                run_git_checked(
+                    root,
+                    &[
+                        "-c",
+                        "status.showUntrackedFiles=normal",
+                        "worktree",
+                        "remove",
+                        abs_str,
+                    ],
+                )?;
             }
         }
         run_git_checked(root, &["worktree", "prune"])?;
     }
 
     if let Some(branch_name) = branch {
-        let ref_name = format!("refs/heads/{branch_name}");
-        let exists = run_git_raw(root, &["show-ref", "--verify", "--quiet", &ref_name])?;
-        if exists.status.success() {
-            let flag = if force { "-D" } else { "-d" };
-            run_git_checked(root, &["branch", flag, branch_name])?;
-        }
+        // Again, in case a live worker committed meanwhile. `-d` would compare with an upstream.
+        refuse_unmerged(
+            root,
+            &format!("refs/heads/{branch_name}"),
+            &format!("branch {branch_name}"),
+        )?;
+        run_git_checked(root, &["branch", "-D", branch_name])?;
     }
 
     Ok(())
+}
+
+fn is_ancestor(cwd: &Path, commit: &str, of: &str) -> Result<bool, String> {
+    let output = run_git_raw(cwd, &["merge-base", "--is-ancestor", commit, of])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "git merge-base --is-ancestor failed: {}",
+            combine_output(&output)
+        )),
+    }
+}
+
+/// Commit to review a task from. After a merge of main into the worktree, the claim-time base would
+/// put main's own changes in the diff, so use the newest main commit that the worktree merged.
+pub fn review_base(root: &Path, worktree_path: &Path, base_commit: &str) -> Result<String, String> {
+    let main_head = run_git_checked(root, &["rev-parse", "HEAD"])?;
+    let task_head = run_git_checked(worktree_path, &["rev-parse", "HEAD"])?;
+    let output = run_git_raw(worktree_path, &["merge-base", &main_head, &task_head])?;
+    let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    // On the task's own line, the merge base may be a task commit that someone merged by hand.
+    // Starting there would hide it from the review, so keep the claim-time base.
+    let range = format!("{base_commit}..{task_head}");
+    let own_line = run_git_checked(worktree_path, &["rev-list", "--first-parent", &range])?;
+    if output.status.success()
+        && !own_line.lines().any(|commit| commit == merge_base)
+        && is_ancestor(worktree_path, base_commit, &merge_base)?
+    {
+        return Ok(merge_base);
+    }
+    Ok(base_commit.to_owned())
 }
 
 fn normalize_relative_dir(dir: &str) -> String {
@@ -896,6 +973,76 @@ mod tests {
     }
 
     #[test]
+    fn remove_keeps_unmerged_commits_and_untracked_files() {
+        let repo = init_repo();
+        let config = Config::default();
+        let info = create(repo.path(), &config, "T001").unwrap();
+        let wt = repo.path().join(&info.path);
+        let release = |force| remove(repo.path(), Some(&info.branch), Some(&info.path), force);
+
+        git(repo.path(), &["config", "status.showUntrackedFiles", "no"]);
+        fs::write(wt.join("new.txt"), "wip\n").unwrap();
+        assert!(release(false).is_err());
+        assert!(wt.join("new.txt").exists());
+
+        // The branch itself has nothing new: only the detached HEAD does.
+        git(&wt, &["checkout", "--detach"]);
+        git(&wt, &["add", "new.txt"]);
+        git(&wt, &["commit", "-m", "detached work"]);
+        let err = release(false).unwrap_err();
+        assert!(err.contains("the task worktree"), "{err}");
+        assert!(wt.join("new.txt").exists());
+        let err = merge_and_cleanup(repo.path(), &info.branch, &info.path, "T001", "Detached")
+            .unwrap_err();
+        assert!(err.contains("not on the tip"), "{err}");
+        assert!(wt.join("new.txt").exists());
+
+        // Merged into main, but not into the branch's upstream: nothing is lost, so it goes.
+        git(&wt, &["checkout", "-B", &info.branch]);
+        git(repo.path(), &["branch", "old", "HEAD"]);
+        git(repo.path(), &["merge", &info.branch]);
+        git(&wt, &["branch", "--set-upstream-to=old"]);
+        release(false).unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn review_base_never_hides_task_commits() {
+        let repo = init_repo();
+        let config = Config::default();
+        git(repo.path(), &["branch", "rewound"]);
+        git(repo.path(), &["commit", "--allow-empty", "-m", "second"]);
+        let info = create(repo.path(), &config, "T001").unwrap();
+        let wt = repo.path().join(&info.path);
+        let commit = |cwd: &Path, name: &str| {
+            fs::write(cwd.join(name), "x\n").unwrap();
+            git(cwd, &["add", name]);
+            git(cwd, &["commit", "-m", name]);
+            run_git_checked(cwd, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let base = || review_base(repo.path(), &wt, &info.base_commit).unwrap();
+
+        commit(&wt, "first.txt");
+        assert_eq!(base(), info.base_commit);
+
+        let main_head = commit(repo.path(), "main.txt");
+        git(&wt, &["merge", "--no-edit", &main_head]);
+        assert_eq!(base(), main_head);
+        commit(repo.path(), "later.txt");
+        assert_eq!(base(), main_head);
+
+        // The main checkout already contains part of the task: show all of it anyway.
+        git(repo.path(), &["merge", "--no-edit", &info.branch]);
+        assert_eq!(base(), info.base_commit);
+        commit(&wt, "second.txt");
+        assert_eq!(base(), info.base_commit);
+
+        // Main was rewritten to before the claim.
+        git(repo.path(), &["checkout", "rewound"]);
+        assert_eq!(base(), info.base_commit);
+    }
+
+    #[test]
     fn merge_conflict_auto_aborts_and_leaves_main_clean() {
         let repo = init_repo();
         let config = Config::default();
@@ -923,6 +1070,11 @@ mod tests {
         assert!(!merge_in_progress(repo.path()).unwrap());
         assert!(is_clean(repo.path()).unwrap());
         assert!(wt_dir.exists());
+
+        let err = remove(repo.path(), Some(&info.branch), Some(&info.path), false).unwrap_err();
+        assert!(err.contains("--force"), "{err}");
+        assert!(wt_dir.exists());
+        git(repo.path(), &["show-ref", "--verify", "refs/heads/hc/t002"]);
 
         remove(repo.path(), Some(&info.branch), Some(&info.path), true).unwrap();
         assert!(!wt_dir.exists());
