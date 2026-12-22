@@ -526,7 +526,8 @@ fn ensure_main_safe_to_merge(root: &Path, main_head: &str, branch: &str) -> Resu
     let merge_base = run_git_checked(root, &["merge-base", main_head, branch])
         .map_err(|_| "main repository has uncommitted changes to tracked files".to_owned())?;
     let range = format!("{merge_base}..{branch}");
-    let branch_diff_out = run_git_raw(root, &["diff", "--name-only", "-z", &range])?;
+    let branch_diff_out =
+        run_git_raw(root, &["diff", "--name-only", "--no-renames", "-z", &range])?;
     if !branch_diff_out.status.success() {
         return Err(format!(
             "git diff --name-only {range} failed: {}",

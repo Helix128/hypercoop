@@ -75,7 +75,7 @@ The `hypercoop-discovery` skill writes numbered, testable criteria to `docs/PRD.
 - [ ] T004: Check which existing limiter supports the test clock and record the choice | depends: - | accepts: AC-001 | class: research
 ```
 
-Run `hypercoop validate` to check the task graph and acceptance references. In strict mode only a human can approve the contracts. In auto mode valid contracts can proceed.
+Run `hypercoop validate` to check the task graph and acceptance references. In strict mode only a human can approve the contracts. In auto mode, valid contracts proceed once you have confirmed the request.
 
 Run `hypercoop dispatch` to see which tasks can run concurrently. T003 can use a separate worktree while T004 investigates the clock requirement. T001 starts once the decision is available. T002 then reuses T001's integrated implementation. The client may impose tighter limits than the plan recommends.
 

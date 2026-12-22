@@ -47,7 +47,7 @@ pub fn run(
     with_git_hook: bool,
 ) -> Result<(), String> {
     let summary = run_in(Path::new("."), target, mode, force, with_git_hook)?;
-    print_summary(&summary);
+    print_summary(&summary, force);
     Ok(())
 }
 
@@ -88,11 +88,11 @@ pub(crate) fn run_global_in(home: &Path, target: Target, force: bool) -> Result<
 
 pub fn run_global(target: Target, force: bool) -> Result<(), String> {
     let summary = run_global_in(&crate::setup::home()?, target, force)?;
-    print_summary(&summary);
+    print_summary(&summary, force);
     Ok(())
 }
 
-fn print_summary(summary: &Summary) {
+fn print_summary(summary: &Summary, force: bool) {
     let removed = match summary.removed {
         0 => String::new(),
         count => format!(" | removed: {count}"),
@@ -102,13 +102,18 @@ fn print_summary(summary: &Summary) {
         summary.created, summary.unchanged, summary.updated, summary.preserved
     );
     if !summary.leftover.is_empty() {
-        println!("{}", leftover_notice(&summary.leftover));
+        println!("{}", leftover_notice(&summary.leftover, force));
     }
 }
 
-fn leftover_notice(paths: &[String]) -> String {
+fn leftover_notice(paths: &[String], force: bool) -> String {
+    let advice = if force {
+        "It could not be removed, so delete it yourself"
+    } else {
+        "Run init again with --force to remove it"
+    };
     format!(
-        "leftover skill from an earlier version: {}. Run init again with --force to remove it",
+        "leftover skill from an earlier version: {}. {advice}",
         paths.join(", ")
     )
 }
@@ -179,7 +184,7 @@ fn apply(
     legacy.retain(|path| is_shipped_discovery(root, path));
     if !conflicts.is_empty() {
         if !force && !legacy.is_empty() {
-            conflicts.push(leftover_notice(&legacy));
+            conflicts.push(leftover_notice(&legacy, force));
         }
         return Err(conflicts.join("\n"));
     }
@@ -756,6 +761,13 @@ mod tests {
             assert_eq!(err.matches(OLD).count(), 1, "{err}");
             assert!(dir.path().join(OLD).is_file());
         }
+    }
+
+    #[test]
+    fn notice_after_a_failed_removal_does_not_repeat_the_force_advice() {
+        let paths = [OLD.to_owned()];
+        assert!(leftover_notice(&paths, false).contains("--force"));
+        assert!(!leftover_notice(&paths, true).contains("--force"));
     }
 
     #[test]

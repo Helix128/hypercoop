@@ -6,7 +6,7 @@ About the evidence:
 
 - "Call" refers to the timestamps of a machine transcript of twitch.tv/videos/2957890644. The transcript has no speaker labels, so who said what is inferred and may be wrong.
 - Sources without a link are cited by name only.
-- Most of this is practitioner opinion. The measured parts are the two Anthropic studies listed below and arXiv 2512.14012 and 2602.00496.
+- Most of this is practitioner opinion. The measured parts are the two Anthropic studies listed below.
 
 ## Applied
 
@@ -21,7 +21,7 @@ About the evidence:
 | Ask for references and which part of each matters | Call 4:23, 5:34; Steinberger | Discovery, "Core first" |
 | State what is left out and what must stay as it is | xQc playbook (ctlst/xqc-vibe-coding) | Restated request |
 | Boundaries in three levels: always, ask first, never | Osmani, on writing a good spec | Discovery, "Core first" |
-| Say how ambitious the result should be | Claude Code best practices | Discovery, first-project questions |
+| Say how ambitious the result should be | Claude Code best practices | Discovery, the "Excellence" question |
 | Explain according to how well the user knows the area, not their job title | Anthropic study of Claude Code expertise (400k sessions) | Global rule, "Explanations by Area" |
 | Explain changes and terms | Osmani; Anthropic skill-formation trial (52 people) | Global rule, "Explanations by Area" |
 | Set up the check before the change | Cherny; Hashimoto; Willison | Worker profile |

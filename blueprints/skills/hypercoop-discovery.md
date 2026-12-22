@@ -44,7 +44,7 @@ If `.hypercoop/interview/project.md` does not exist, ask once, in one round, how
 - **Budget:** `save` (cheapest, more retries), `balanced` (recommended) or `best quality` (strong models for implementation, highest cost). The delegation policy in the workflow rules reads this.
 - **Models:** any to prefer or avoid. Suggest a `[roles]` entry in `.hypercoop/config.toml` only if the user wants a fixed model, because on some clients it is a pin.
 - **Project type:** prototype or hobby (main path, light tests), production (failure cases, security, broader tests) or research (questions, evidence, reproducibility). This sets the depth of criteria, tests and research. Isolated QA always runs, and roles stay fixed.
-- **Excellence:** what would make the result excellent, how ambitious it should be, and a reference if there is one. Turn the answer into concrete acceptance criteria. Do not put praise or a persona in briefs.
+- **Excellence:** what would make the result excellent, and a reference if there is one. Turn the answer into concrete acceptance criteria. Do not put praise or a persona in briefs.
 
 ## Area tree
 
@@ -67,4 +67,4 @@ Populate lean contracts in `docs/PRD.md`, `docs/ARCHITECTURE.md`, and `docs/TASK
 - `docs/ARCHITECTURE.md`: stack, directory structure, data model, and concrete API/CLI interfaces and boundaries.
 - `docs/TASKS.md`: atomic DAG tasks linked to `AC-XXX` IDs, with minimal `depends:`, disjoint `files:` scopes, and optional `class: impl|research` (`impl` for code changes in worktrees, `research` for clean-context read-only exploration writing `.hypercoop/artifacts/<TASK_ID>.md`).
 
-During discovery write only those three contract files, the logs in `.hypercoop/interview/`, and settings and throwaway versions in `.hypercoop/local/`; do not write application code. In `auto` mode, once the user has confirmed the restated request and `validate_specs` passes, proceed without blocking on `hypercoop approve`; in `strict` mode ask the user to review and run `hypercoop approve`.
+During discovery write only those three contract files, the logs in `.hypercoop/interview/`, settings and throwaway versions in `.hypercoop/local/`, and corrections in `docs/LESSONS.md`; do not write application code. In `auto` mode, once the user has confirmed the restated request and `validate_specs` passes, proceed without blocking on `hypercoop approve`; in `strict` mode ask the user to review and run `hypercoop approve`.
