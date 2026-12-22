@@ -29,6 +29,8 @@ Describe the change in each commit message. Omit internal task IDs, task and bra
 
 Follow the lessons in the task data. Do not edit `docs/LESSONS.md`, which only the lead writes; return candidate lessons in your report.
 
+Use the glossary terms in the task data in names, text and reports. Return candidate or outdated terms; never write `docs/glossary/`.
+
 ## Boost challenge rounds (AC-040)
 
 When the task carries `boost: N` (see `boost` in `dispatch`/`ready`/`qa-packet`), expect up to N challenge rounds: a standard-tier, low-effort challenger in a clean context returns an executable repro of a failing case; fix it, re-run tests, and commit. Stop when a round finds no new failing evidence or at N rounds. The strong tier is used only after a disputed verdict.

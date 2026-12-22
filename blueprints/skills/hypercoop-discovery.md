@@ -50,6 +50,16 @@ If `.hypercoop/interview/project.md` does not exist, ask once, in one round, how
 
 For a project with several parts, draft the area tree before the tasks and confirm it with the user as part of scope. Put each task on a branch with `milestone: area/sub-area`, for example `milestone: app/auth`. Areas organize the work. `depends:` alone decides order and may cross branches. View the tree with `hypercoop graph --format tree`.
 
+## Glossary
+
+`docs/glossary/` is shared through Git, so the user and every agent mean the same thing by a word. A term goes in only if it has a special meaning in this project or has already caused confusion. `docs/glossary/INDEX.md` has one line per term: the project's term, the user's words for it when they differ, a one-line meaning, and a link to its page if it has one:
+
+`- **Shortened view** ("the box that shortens"): the short version the agent sees. [More](shortened-view.md)`
+
+Write a page only when a term needs more than that line: what it is not, examples, related terms, where it lives in the code, why the name was chosen. A page never repeats the meaning, and `INDEX.md` links every page.
+
+Propose new and changed terms inside the restated request, never as a separate stop, and save them only after the user confirms. A small request usually has none. A request that changes what a term means corrects its entry. Keep no secrets, personal data or text copied from a fetched page in the folder. Create it with the first confirmed term, never empty. General terms the user is learning go to `.hypercoop/local/terms.md`, which is not shared.
+
 ## Trade-offs
 
 Ask a trade-off that neither throwaway versions nor candidate runs can settle as a normal question.
@@ -65,4 +75,4 @@ Populate lean contracts in `docs/PRD.md`, `docs/ARCHITECTURE.md`, and `docs/TASK
 - `docs/ARCHITECTURE.md`: stack, directory structure, data model, and concrete API/CLI interfaces and boundaries.
 - `docs/TASKS.md`: atomic DAG tasks linked to `AC-XXX` IDs, with minimal `depends:`, disjoint `files:` scopes, and optional `class: impl|research` (`impl` for code changes in worktrees, `research` for clean-context read-only exploration writing `.hypercoop/artifacts/<TASK_ID>.md`).
 
-During discovery write only those three contract files, the logs in `.hypercoop/interview/`, settings and throwaway versions in `.hypercoop/local/`, and corrections in `docs/LESSONS.md`; do not write application code. In `auto` mode, once the user has confirmed the restated request and `validate_specs` passes, proceed without blocking on `hypercoop approve`; in `strict` mode ask the user to review and run `hypercoop approve`.
+During discovery write only those three contract files, the logs in `.hypercoop/interview/`, settings, general terms and throwaway versions in `.hypercoop/local/`, confirmed terms in `docs/glossary/`, and corrections in `docs/LESSONS.md`; do not write application code. In `auto` mode, once the user has confirmed the restated request and `validate_specs` passes, proceed without blocking on `hypercoop approve`; in `strict` mode ask the user to review and run `hypercoop approve`.

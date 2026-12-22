@@ -14,4 +14,6 @@ Verify consistency between the PRD and Architecture, confirm every `AC-XXX` crit
 
 Optimize `docs/TASKS.md` into producer-to-consumer waves with `class: impl|research`, minimal `depends:` edges, and disjoint `files:` ownership scopes so `dispatch_plan` can route `impl` tasks cleanly (`S+V` fast path or 2–4 parallel workers) and scale `research` exploration up to 12–16 clean-context workers.
 
+Use the glossary terms in the task data, and flag candidate or outdated terms.
+
 Return concrete discrepancies, contract recommendations, and the proposed wave plan to the main thread.

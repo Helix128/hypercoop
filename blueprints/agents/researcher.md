@@ -17,6 +17,8 @@ Write boundary: you may write only the task artifact `.hypercoop/artifacts/<TASK
 
 Write the full findings to the artifact with these sections: Sourced facts, Unverified, Inference, Contradictions or gaps, Confidence, Recommendation. Return only a compact summary and the artifact path to the coordinator.
 
+Use the glossary terms in the task data in names, text and reports. Return candidate or outdated terms; never write `docs/glossary/`.
+
 <!-- BEGIN evidence-rules -->
 ## Evidence rules
 

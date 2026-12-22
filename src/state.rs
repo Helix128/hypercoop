@@ -1321,16 +1321,18 @@ fn strip_verbatim_drive(path: &Path) -> PathBuf {
 
 /// The lead saves corrections here at any time, so research snapshots leave it out.
 const LESSONS_PATH: &str = "docs/LESSONS.md";
+/// The lead saves confirmed terms here at any time, so research snapshots leave it out too.
+const GLOSSARY_PATH: &str = "docs/glossary/";
 
-/// Snapshot key of the lessons file: git reports paths from the top of the repository.
-fn lessons_key(root: &Path) -> String {
+/// Snapshot key of a project path: git reports paths from the top of the repository.
+fn snapshot_key(root: &Path, path: &str) -> String {
     let prefix = Command::new("git")
         .current_dir(root)
         .args(["rev-parse", "--show-prefix"])
         .output()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
         .unwrap_or_default();
-    format!("{prefix}{LESSONS_PATH}")
+    format!("{prefix}{path}")
 }
 
 /// Snapshot of paths reported by `git status` outside `.hypercoop/`.
@@ -1362,6 +1364,7 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
     let own = canon.join(".hypercoop");
     let tasks_md = canon.join("docs/TASKS.md");
     let lessons_md = canon.join(LESSONS_PATH);
+    let glossary = canon.join(GLOSSARY_PATH);
     let mut parts = status.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
     let mut out = BTreeMap::new();
     while let Some(part) = parts.next() {
@@ -1377,7 +1380,9 @@ fn tree_snapshot(root: &Path) -> Result<Option<BTreeMap<String, TreeEntry>>, Str
         }
         for (raw, status) in paths {
             let abs = top.join(path_from_bytes(raw));
-            if abs.starts_with(&own) || abs == tasks_md || abs == lessons_md {
+            // A file or link named like the glossary folder is not the folder.
+            let in_glossary = abs != glossary && abs.starts_with(&glossary);
+            if abs.starts_with(&own) || abs == tasks_md || abs == lessons_md || in_glossary {
                 continue;
             }
             let key = tree_key(raw);
@@ -1500,12 +1505,14 @@ fn verify_tree_unchanged(
     let after = tree_snapshot(root)?.ok_or_else(|| {
         format!("research task {task_id}: cannot recompute working tree snapshot (git unavailable)")
     })?;
-    // Snapshots taken by earlier versions may still list the lessons file.
-    let lessons = lessons_key(root);
+    // Snapshots taken by earlier versions may still list the lessons file or the glossary.
+    let lessons = snapshot_key(root, LESSONS_PATH);
+    let glossary = snapshot_key(root, GLOSSARY_PATH);
     let differing: Vec<&String> = before
         .keys()
         .chain(after.keys().filter(|k| !before.contains_key(*k)))
-        .filter(|k| **k != lessons && before.get(*k) != after.get(*k))
+        .filter(|k| **k != lessons && !k.starts_with(&glossary))
+        .filter(|k| before.get(*k) != after.get(*k))
         .collect();
     if differing.is_empty() {
         return Ok(());

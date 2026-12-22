@@ -372,3 +372,73 @@ fn old_snapshot_with_lessons_does_not_fail_the_task() {
     write_artifact(r);
     complete_task(r, "T001", true, false).unwrap();
 }
+
+#[test]
+fn glossary_may_change_in_any_way_during_research() {
+    let d = repo();
+    let r = d.path();
+    let glossary = r.join("docs/glossary");
+    fs::create_dir_all(&glossary).unwrap();
+    for name in ["edited.md", "removed.md", "renamed.md"] {
+        fs::write(glossary.join(name), "a\n").unwrap();
+    }
+    git(r, &["add", "docs/glossary"]);
+    git(r, &["commit", "-m", "glossary"]);
+    claim_and_pass(r);
+    write_artifact(r);
+    fs::write(glossary.join("edited.md"), "b\n").unwrap();
+    fs::remove_file(glossary.join("removed.md")).unwrap();
+    git(
+        r,
+        &[
+            "mv",
+            "docs/glossary/renamed.md",
+            "docs/glossary/new-name.md",
+        ],
+    );
+    fs::write(glossary.join("INDEX.md"), "- **A**: a.\n").unwrap();
+    complete_task(r, "T001", true, false).unwrap();
+}
+
+#[test]
+fn moving_a_file_out_of_the_glossary_or_a_similar_folder_is_rejected() {
+    let d = repo();
+    let r = d.path();
+    fs::create_dir_all(r.join("docs/glossary")).unwrap();
+    fs::write(r.join("docs/glossary/a.md"), "a\n").unwrap();
+    git(r, &["add", "docs/glossary"]);
+    git(r, &["commit", "-m", "glossary"]);
+    claim_and_pass(r);
+    write_artifact(r);
+    git(r, &["mv", "docs/glossary/a.md", "moved.md"]);
+    fs::write(r.join("docs/glossary.md"), "x").unwrap();
+    let err = complete_task(r, "T001", true, false).unwrap_err();
+    assert!(err.contains("moved.md"), "{err}");
+    assert!(err.contains("docs/glossary.md"), "{err}");
+}
+
+#[test]
+fn glossary_of_a_nested_project_is_left_out_of_an_old_snapshot() {
+    let top = repo();
+    let r = top.path().join("sub");
+    fs::create_dir_all(r.join("docs/glossary")).unwrap();
+    for name in ["PRD.md", "ARCHITECTURE.md", "TASKS.md"] {
+        fs::copy(
+            top.path().join("docs").join(name),
+            r.join("docs").join(name),
+        )
+        .unwrap();
+    }
+    git(top.path(), &["add", "sub"]);
+    git(top.path(), &["commit", "-m", "nested"]);
+    fs::write(r.join("docs/glossary/a.md"), "a\n").unwrap();
+    claim_and_pass(&r);
+    let path = r.join(".hypercoop/tasks/T001.json");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["tree_snapshot"]["sub/docs/glossary/a.md"] =
+        serde_json::json!({"status": "??", "sha256": "0".repeat(64)});
+    fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+    write_artifact(&r);
+    complete_task(&r, "T001", true, false).unwrap();
+}

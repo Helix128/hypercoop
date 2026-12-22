@@ -19,6 +19,12 @@ pub enum Mode<'a> {
 pub fn run(mode: Mode<'_>) -> u8 {
     let root = Path::new(".");
     let inspection = inspect(root);
+    if let Mode::Validate { .. } = mode {
+        for warning in hypercoop::glossary::check(root) {
+            let (file, line) = (warning.file, warning.line);
+            eprintln!("{file}:{line}: warning: {}", warning.message);
+        }
+    }
     let Some(hashes) = inspection.hashes else {
         for error in &inspection.errors {
             eprintln!("{error}");
