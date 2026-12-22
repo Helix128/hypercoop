@@ -42,17 +42,15 @@ Your agent [interviews you](docs/workflows.md#interview-before-building) until t
 
 Release `v1.0.0` includes three named skills. Use [Grill Me](docs/workflows.md#grill-me) to settle one design decision at a time, [Teamwork](docs/workflows.md#teamwork) to take a feature through review, or [Swarm](docs/workflows.md#swarm) to distribute an existing plan.
 
-### Local dashboard and shared sessions
+### Local dashboard
 
-Run `hypercoop dashboard` in the project directory, or ask your agent to open the dashboard. It serves your local project board on loopback without a login or shared session. Use `--no-browser` to print the URL for manual opening. The board leads with ready work, gives local QA passes their own column, and keeps dependencies, acceptance checks and research evidence one click away.
+Run `hypercoop dashboard` in the project directory, or ask your agent to open the dashboard. It serves your local project board on loopback without a login. Use `--no-browser` to print the URL for manual opening. The board leads with ready work, gives local QA passes their own column, and keeps dependencies, acceptance checks and research evidence one click away.
 
 See the [workflow](docs/workflows.md) and the [research behind it](docs/research/local-delivery.md).
 
-Work locally by default. With [shared sessions](docs/sessions.md), teammates in separate clones can reserve tasks and follow progress on a dashboard. [Session hosts](docs/sessions.md#session-host-controls) manage seats and claims. Git integration stays local. Revise the plan when requirements change. Create a new session only for a different repository or team.
+### Team sessions (optional)
 
-Ask your agent to create or join a session after [setting up private credentials](docs/sessions.md#ask-your-agent). Never paste tokens in chat. The dashboard opens with a single-use ticket unless you pass `--no-browser`. Use `hypercoop session open` to explicitly open the signed-in shared dashboard. Check [plan changes](docs/sessions.md#revise-the-plan) before pushing and use [progress reports](docs/sessions.md#progress) to distinguish reported work from integrated changes.
-
-Upgrade the server before using the [admin dashboard](docs/sessions.md#admin-dashboard). Session deletion is permanent. Keep the admin token private, including from agents that can read files under your account.
+Everything above runs locally, with no server. When teammates work in separate clones, [team sessions](docs/sessions.md) let them reserve tasks and follow progress on a shared dashboard, while Git integration stays local. Ask your agent to create or join a session, and never paste tokens in chat. `hypercoop session --help` lists the terminal commands.
 
 ## HyperAI
 

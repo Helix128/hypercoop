@@ -16,7 +16,7 @@ The primary user is the developer or integrator deciding what to build, test or 
 
 ## Product Purpose
 
-Hypercoop turns a project's contracts (`docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`) into a task graph that agents claim, implement, QA, and integrate. Shared sessions let a whole team coordinate that graph through one server. The local dashboard opens on demand for any project. It shows ready work, what needs a decision, what waits for integration and how to verify a task. The shared view adds members and progress. Success is reaching the next runnable check with the evidence and dependencies in view.
+Hypercoop turns a project's contracts (`docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`) into a task graph that agents claim, implement, QA, and integrate. That works locally with no server. Optional team sessions let a whole team coordinate the graph through one. The local dashboard opens on demand for any project. It shows ready work, what needs a decision, what waits for integration and how to verify a task. The shared view adds members and progress. Success is reaching the next runnable check with the evidence and dependencies in view.
 
 ## Positioning
 

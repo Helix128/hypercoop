@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Setup](setup.md) · [Platform support](#platform-support)
 
-Use `hypercoop serve` to follow work or coordinate a team over HTTPS. The dashboard is read-only for ordinary members. Hosts have additional controls. Everyone can see the task graph, current claims, and work ready to start. For local CLI work you can skip the server.
+Team sessions are optional, and the local workflow needs none of this. Use `hypercoop serve` to follow work or coordinate a team over HTTPS. The dashboard is read-only for ordinary members. Hosts have additional controls. Everyone can see the task graph, current claims, and work ready to start. For local CLI work you can skip the server.
 
 Each participant needs a separate clone, matching validated contracts, and an `origin` remote that identifies the same repository. The server manages task reservations and progress. Each clone runs its own agents and Git operations.
 
@@ -12,11 +12,13 @@ Each participant needs a separate clone, matching validated contracts, and an `o
 
 Ask “Join a session on https://coop.example.org for this project” or “Create a session on https://coop.example.org”. The agent calls `session_connect` with the project root, action and server. Keep the agent running on the machine with your browser. In the local form, verify the project and exact server address before entering the session name, your display name and the invitation key (join) or server admin token (create, Linux only). Never enter the key in chat. Cancel if the address is unfamiliar.
 
+In a project that is not linked to a session, `session_connect` is the only session tool the MCP server lists. Once the server has seen a linked project, either its working directory or the `root` of a tool call, it also lists `session_create`, `session_join`, `session_plan` and `session_progress`, and tells the client that the tool list changed. It notices a link made through the local form at the next tool call, normally `action=status`. Hidden tools still work when called by name. If your client does not refresh its tool list or has no browser, run `hypercoop session create`, `join`, `plan` or `progress` in a terminal. `hypercoop session --help` lists every session, server and admin command.
+
 The form waits up to three minutes. The listener closes before remote login, on cancellation or on timeout. Closing an unused tab requests cancellation when the browser can deliver it. After submission the client can finish even if you close the tab. On success, open the signed-in dashboard. After creation the invitation is saved to `<config>/hypercoop/last-invitation`. Share it privately. If you cancel or the form expires, ask the agent to start again. The agent can check `session_connect` with `action=status` and the same root in the same MCP process. The form does not grant permanent trust to the server. See the [local connection service](../src/session_connect.rs) and [MCP tools](../src/mcp.rs).
 
 ### Existing private files
 
-For automation with private files, use `session_create` or `session_join`. Configure these once:
+For automation with private files, use `session_create` or `session_join`, by name if your client does not list them yet, or `hypercoop session create|join --secret-file <path>` from a terminal. Configure these once:
 
 1. **Create:** save the admin token in `<config>/hypercoop/admin-token`, where `<config>` is `$XDG_CONFIG_HOME` or `~/.config`. Make the directory and file private: `mkdir -p -m 700 ~/.config/hypercoop`, then `umask 077` and write the token there (mode 600). Run `hypercoop session trust <your-server>` once so Hypercoop is allowed to send the token to that server.
 2. **Join:** save the invitation key you received in `<config>/hypercoop/invitation` (mode 600) and, if the server is not on your machine, run `hypercoop session trust <your-server>` once.
