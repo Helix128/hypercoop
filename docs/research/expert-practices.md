@@ -21,7 +21,7 @@ About the evidence:
 | Ask for references and which part of each matters | Call 4:23, 5:34; Steinberger | Discovery, "Core first" |
 | State what is left out and what must stay as it is | xQc playbook (ctlst/xqc-vibe-coding) | Restated request |
 | Boundaries in three levels: always, ask first, never | Osmani, on writing a good spec | Discovery, "Core first" |
-| Say how ambitious the result should be | Claude Code best practices | Discovery, the "Excellence" question |
+| Say what an excellent result looks like | Claude Code best practices | Discovery, the "Excellence" question |
 | Explain according to how well the user knows the area, not their job title | Anthropic study of Claude Code expertise (400k sessions) | Global rule, "Explanations by Area" |
 | Explain changes and terms | Osmani; Anthropic skill-formation trial (52 people) | Global rule, "Explanations by Area" |
 | Set up the check before the change | Cherny; Hashimoto; Willison | Worker profile |
