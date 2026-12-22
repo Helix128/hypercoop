@@ -202,7 +202,7 @@ fn global_rule_clarifies_before_acting() {
         "rules/global.md",
         &[
             "Before acting on any user request",
-            "auto mode skips approval, not clarification",
+            "auto mode, the default, skips contract approval, never clarification or confirmation",
             "Never ask what they answer",
             "behavior, looks, scope, cost, data or risk",
             "Decide internal details",
@@ -212,7 +212,12 @@ fn global_rule_clarifies_before_acting() {
             "up to four independent questions per round",
             "recommended option first",
             "room for a free answer",
-            "There is no question limit",
+            "dependent ones later",
+            "Each stands alone in plain words",
+            "Ask again about half answers until clear",
+            "If the user hands over or nobody can answer",
+            "independent work continues",
+            "No question limit",
             "\"you decide the rest\"",
             "Never do anything destructive or irreversible on an assumption",
             "Only the main conversation asks",
@@ -261,7 +266,10 @@ fn first_discovery_asks_how_to_work_and_drafts_areas() {
             "any to prefer or avoid",
             "only if the user wants a fixed model",
             "prototype or hobby",
-            "Isolated QA always runs, and roles stay fixed",
+            "No project type removes isolated QA from a task",
+            "roles stay fixed",
+            "write one option per exact meaning",
+            "movement stops jerking",
             "Turn the answer into concrete acceptance criteria",
             "draft the area tree before the tasks",
             "`milestone: area/sub-area`",
@@ -299,10 +307,9 @@ fn global_rule_confirms_the_restated_request() {
             "never delete, send or publish",
             "a slow reply is not a non-interactive run",
             "Only the main conversation asks for it",
-            "auto mode skips contract approval, not this",
             "quick throwaway run can settle",
-            "the user has confirmed",
-            "awaits its OK",
+            "then `validate_specs` must pass",
+            "Stop for the human only to clarify, for an OK or approval, or when a task escalates or cannot merge",
         ],
     );
     for (name, source) in EMBEDDED {
@@ -311,6 +318,75 @@ fn global_rule_confirms_the_restated_request() {
             "{name} proceeds without the confirmation"
         );
     }
+}
+
+#[test]
+fn global_rule_turns_a_vague_word_into_options() {
+    blueprint_has(
+        "rules/global.md",
+        &[
+            "\"smoother\", \"cleaner\", \"faster\", \"more professional\"",
+            "would look or work differently",
+            "names the exact term",
+            "as to a 14-year-old, what the user would notice",
+            "Recommend one and say why",
+            "throwaway versions when words are not enough",
+            "nearly the same result, pick one and say so",
+            "areas the user knows well",
+            "in work and briefs",
+            "propose it for the glossary",
+        ],
+    );
+}
+
+#[test]
+fn global_rule_keeps_small_changes_small() {
+    blueprint_has(
+        "rules/global.md",
+        &[
+            "small only if all hold",
+            "one clear meaning",
+            "easy to undo",
+            "a few lines in one place",
+            "sign-in, permissions, payments, personal or stored data, security, public interfaces, dependencies, build or release settings, deleting, installing, sending or publishing",
+            "no OK, contracts, worktree, worker or independent review",
+            "Run the existing checks",
+            "look at visual results",
+            "commit it alone",
+            "uncommitted work in those files",
+            "when unsure",
+            "it grows",
+            "a check fails for an unclear reason",
+            "asked to confirm every change",
+            "`strict` mode",
+            "Make it with no OK, contracts, worktree, worker or independent review",
+        ],
+    );
+    blueprint_has(
+        "rules/workflow.md",
+        &["Except for a small change", "Closing Report"],
+    );
+}
+
+#[test]
+fn global_rule_ends_with_something_to_try_and_a_way_back() {
+    blueprint_has(
+        "rules/global.md",
+        &[
+            "Start the report on finished work with what to open or run, what to click or type and what should happen",
+            "name the one check that shows it",
+            "anything missing or unverified",
+            "Technical details come last",
+            "ask to put it back",
+            "After changes",
+            "including later work that depends on it",
+            "after the OK",
+            "`git revert`",
+            "never by rewriting history, resetting or discarding uncommitted work",
+            "rerun the checks",
+            "Before a change, name data, messages or releases",
+        ],
+    );
 }
 
 #[test]
@@ -419,7 +495,7 @@ fn worker_and_auditor_follow_expert_practices() {
 
 #[test]
 fn always_loaded_rules_stay_short() {
-    for (suffix, limit) in [("rules/global.md", 700), ("rules/workflow.md", 1100)] {
+    for (suffix, limit) in [("rules/global.md", 820), ("rules/workflow.md", 1100)] {
         let (_, source) = EMBEDDED
             .iter()
             .find(|(name, _)| name.ends_with(suffix))
