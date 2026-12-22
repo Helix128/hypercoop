@@ -111,20 +111,23 @@ fn wrote(home: &Path, relative: &str, content: &str, record: &installed::Record)
     })
 }
 
+/// Whether `relative`, or a folder on the way to it, is a link.
+fn linked(home: &Path, relative: &str) -> bool {
+    init::checked_relative_parents(home, Path::new(relative)).is_err()
+        || fs::symlink_metadata(home.join(relative)).is_ok_and(|entry| init::is_link(&entry))
+}
+
 /// Fails for a folder or link of that name that is not ours, which is left alone.
 pub fn refuse_foreign(home: &Path) -> Result<(), String> {
     let folder = home.join(DIR);
     let fail = |path: &Path| {
         format!(
-            "{}: this is not Hypercoop's folder, so it is left alone; move it and run setup again, \
-             or use --in-settings",
+            "{}: this is not Hypercoop's folder, so it is left alone; move it and run setup again",
             path.display()
         )
     };
     for relative in [DIR].into_iter().chain(FILES.map(|(path, _)| path)) {
-        if init::checked_relative_parents(home, Path::new(relative)).is_err()
-            || fs::symlink_metadata(home.join(relative)).is_ok_and(|entry| init::is_link(&entry))
-        {
+        if linked(home, relative) {
             return Err(fail(&home.join(relative)));
         }
     }
@@ -148,6 +151,18 @@ pub fn in_place(home: &Path) -> bool {
         home.join(path).is_file()
             && (record.files.contains_key(*path) || wrote(home, path, content, &record))
     })
+}
+
+/// Fails when the folder could not be written, before anything else is changed.
+pub fn check_writable(home: &Path) -> Result<(), String> {
+    let manifest = home.join(FILES[0].0);
+    // Trying in the deepest folder that exists is the only check that holds on every platform.
+    let Some(folder) = manifest.ancestors().skip(1).find(|folder| folder.exists()) else {
+        return Ok(());
+    };
+    tempfile::NamedTempFile::new_in(folder)
+        .map(drop)
+        .map_err(|error| format!("{}: {error}", folder.display()))
 }
 
 /// Writes the files that are missing or that we may replace. Edited ones stay unless `force`, and are
@@ -184,11 +199,17 @@ pub fn write(home: &Path, force: bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>), S
 }
 
 /// Deletes the files we wrote and the folders that leaves empty. Edited ones stay unless `force`, and
-/// are returned.
+/// are returned. Nothing is reached through a link.
 pub fn remove(home: &Path, force: bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     let mut record = installed::load(home);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
+    if linked(home, DIR) {
+        return Ok((removed, kept));
+    }
     for (relative, content) in FILES {
+        if linked(home, relative) {
+            continue;
+        }
         let path = home.join(relative);
         if !path.is_file() {
             record.files.remove(relative);
@@ -208,8 +229,11 @@ pub fn remove(home: &Path, force: bool) -> Result<(Vec<PathBuf>, Vec<PathBuf>), 
         removed.push(path);
     }
     for folder in [".claude-plugin", ""] {
-        // Fails, as intended, when the folder holds anything else.
-        let _ = fs::remove_dir(home.join(DIR).join(folder));
+        let folder = Path::new(DIR).join(folder);
+        if init::checked_relative_parents(home, &folder).is_ok() {
+            // Fails, as intended, when the folder holds anything else.
+            let _ = fs::remove_dir(home.join(folder));
+        }
     }
     installed::save(home, &record)?;
     Ok((removed, kept))

@@ -192,6 +192,11 @@ fn run_with(
     let global = global_home.filter(|_| options.global);
     verify(project_root, global, &plans)?;
     if !options.dry_run {
+        if let (Some(server), Some(home)) = (&server, global)
+            && !server.entry_only
+        {
+            plugin::check_writable(home)?;
+        }
         write(global, &plans)?;
     }
     if let (Some(server), Some(home)) = (server, global) {
@@ -358,7 +363,8 @@ impl Server {
             !force && !(*entry == json!({"command": "hypercoop", "args": ["mcp"]}) && added)
         });
         let entry_only = own || claude.in_settings;
-        if !entry_only {
+        // Also with the entry alone, a folder of that name takes part: it must be ours.
+        if !entry_only || fs::symlink_metadata(home.join(plugin::DIR)).is_ok() {
             plugin::refuse_foreign(home)?;
         }
         Ok(Self { own, entry_only })

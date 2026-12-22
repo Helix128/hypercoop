@@ -618,11 +618,17 @@ fn plan_settings(
                 .is_some_and(|object| object.keys().all(|key| key == "$schema"))
     };
 
-    // Give back the exact bytes of before setup when only line breaks at the end differ.
+    // Give back the exact bytes of before setup when only line breaks at the end differ, or the
+    // braces that an empty OpenCode file got.
     if let Some(before) = record.and_then(|record| record.before.as_deref()) {
         let trimmed = after.trim_end_matches(['\r', '\n']).to_owned();
+        let eol = if after.contains("\r\n") { "\r\n" } else { "\n" };
+        let head = after
+            .strip_suffix(&format!("{{{eol}}}{eol}"))
+            .map(|head| [head, head.strip_suffix(eol).unwrap_or(head)].map(str::to_owned));
         if let Some(exact) = [after.clone(), trimmed]
             .into_iter()
+            .chain(head.into_iter().flatten())
             .find(|candidate| installed::digest(candidate.as_bytes()) == before)
         {
             after = exact;

@@ -652,8 +652,11 @@ fn comments_survive_when_settings_and_their_tables_go() {
             "{comment}\n{left}\n{report}"
         );
     }
-    assert!(
-        toml::from_str::<toml::Table>(&left).unwrap().is_empty(),
+    // The header with a comment of the user's stays; nothing else does.
+    assert!(left.contains("[agents] # on the header"), "{left}");
+    assert_eq!(
+        toml::from_str::<toml::Table>(&left).unwrap(),
+        toml::from_str::<toml::Table>("[agents]").unwrap(),
         "{left}"
     );
 
@@ -941,11 +944,8 @@ fn a_folder_that_is_not_ours_stops_setup_and_survives_uninstall() {
     home.put(PLUGIN, "{\"name\":\"theirs\"}");
     let report = home.expect(&SETUP, 2);
     assert!(report.contains("not Hypercoop's folder"), "{report}");
-    let in_settings = ["setup", "--global", "--target", "claude", "--in-settings"];
-    let report = home.ok(&in_settings);
-    assert!(home.read(".claude.json").contains("hypercoop"), "{report}");
-    home.ok(&["uninstall", "--yes"]);
-    home.install_program();
+    home.expect(&IN_SETTINGS, 2);
+    assert!(!home.at(".claude.json").exists());
     let before = home.files();
     home.ok(&["uninstall", "--yes", "--force"]);
     assert_eq!(home.files(), before);
@@ -1254,4 +1254,99 @@ fn hypercompact_in_the_same_files_is_left_as_it_is() {
             }
         }
     }
+}
+
+const IN_SETTINGS: [&str; 5] = ["setup", "--global", "--target", "claude", "--in-settings"];
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_deleted_through_a_link() {
+    use std::os::unix::fs::symlink;
+    // The whole folder, the manifest's folder, or one file, linked to stock copies of our files.
+    for linked in [
+        ".claude/skills/hypercoop",
+        ".claude/skills/hypercoop/.claude-plugin",
+        ".claude/skills/hypercoop/.mcp.json",
+    ] {
+        for own_entry in [false, true] {
+            let home = Home::new();
+            stub_claude(&home, true);
+            home.ok(&SETUP);
+            let target = home.at("dot");
+            fs::rename(home.at(linked), &target).unwrap();
+            symlink(&target, home.at(linked)).unwrap();
+            if own_entry {
+                home.put(
+                    ".claude.json",
+                    "{\"mcpServers\":{\"hypercoop\":{\"command\":\"x\"}}}",
+                );
+            }
+            let before = home.files();
+            let args: &[&str] = if own_entry { &SETUP } else { &IN_SETTINGS };
+            let report = home.expect(args, 2);
+            assert!(report.contains("skills/hypercoop"), "{report}");
+            assert_eq!(home.files(), before, "{linked} {report}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_opencode_config_comes_back_as_it_was() {
+    for name in ["opencode.json", "opencode.jsonc"] {
+        for content in ["", "\n", "// nothing\n", "// nothing", "// nothing\r\n"] {
+            let home = Home::new();
+            let path = format!(".config/opencode/{name}");
+            home.put(&path, content);
+            home.install(&["opencode"]);
+            let report = home.ok(&UNINSTALL);
+            assert_eq!(home.read(&path), content, "{name} {content:?}\n{report}");
+        }
+    }
+}
+
+#[test]
+fn forcing_over_an_array_of_tables_names_the_file_and_writes_nothing() {
+    for content in [
+        "[[agents]]\nname = 'a'\n",
+        "[[mcp_servers]]\nname = 'a'\n",
+        "[[mcp_servers.hypercoop]]\nname = 'a'\n",
+    ] {
+        let home = Home::new();
+        home.put(".codex/config.toml", content);
+        let before = home.files();
+        let report = home.expect(&["setup", "--global", "--target", "codex", "--force"], 2);
+        assert!(report.contains("config.toml"), "{report}");
+        assert_eq!(home.files(), before, "{report}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skills_folder_that_cannot_be_written_stops_setup_before_any_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    stub_claude(&home, true);
+    let skills = home.at(".claude/skills");
+    fs::create_dir_all(&skills).unwrap();
+    let lock = |mode| fs::set_permissions(&skills, fs::Permissions::from_mode(mode)).unwrap();
+    lock(0o555);
+    // Root ignores folder permissions, so the failure cannot be produced.
+    if fs::write(skills.join("probe"), "").is_ok() {
+        return;
+    }
+    let before = home.files();
+    let report = home.expect(&["setup", "--global", "--target", "all"], 2);
+    lock(0o755);
+    assert_eq!(home.files(), before, "{report}");
+}
+
+#[test]
+fn a_table_header_with_the_users_comment_stays() {
+    let home = Home::new();
+    home.ok(&["setup", "--global", "--target", "codex"]);
+    let path = ".codex/config.toml";
+    let text = home.read(path);
+    home.put(path, &format!("{text}\n[mcp_servers] # mine\n"));
+    home.ok(&UNINSTALL);
+    assert_eq!(home.read(path), "\n[mcp_servers] # mine\n");
 }

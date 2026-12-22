@@ -94,8 +94,20 @@ fn append(text: &str, group: Range<usize>, last: Option<Range<usize>>, member: &
 /// Removes `members[index]` of a group, the exact inverse of `append`.
 fn cut(text: &str, members: &[Range<usize>], index: usize) -> String {
     let member = members[index].clone();
-    let start = text[..member.start].trim_end().len();
+    let mut start = text[..member.start].trim_end().len();
     let next = skip_trivia(text, member.end);
+    // Joining the lines must not put what follows the member behind a comment above it.
+    let end = if text[next..].starts_with(',') {
+        next + 1
+    } else {
+        member.end
+    };
+    if text[start..member.start].contains('\n')
+        && !text[end..line_end(text, end)].trim().is_empty()
+        && text[line_start(text, start)..start].contains("//")
+    {
+        start = member.start;
+    }
     let mut after = text.to_owned();
     if text[next..].starts_with(',') {
         if next == member.end {
@@ -394,7 +406,14 @@ pub fn toml_set(text: &str, path: &[&str], value: &TomlValue) -> Result<String, 
                 let group = span(inline_value)?;
                 return inline_set(text, inline, group, &path[index + 1..], value);
             }
-            Some(_) => return toml_set(&toml_remove(text, &path[..=index])?, path, value),
+            Some(_) => {
+                let without = toml_remove(text, &path[..=index])?;
+                // An array of tables cannot be taken out as one key.
+                if without == text {
+                    return Err(format!("{} is not a table", path[..=index].join(".")));
+                }
+                return toml_set(&without, path, value);
+            }
             None => {
                 reached = false;
                 break;
@@ -527,6 +546,10 @@ pub fn toml_remove_empty(text: &str, path: &[&str]) -> Result<String, String> {
                     .all(|(_, item)| item.as_table().is_some_and(|child| !child.is_dotted())) =>
         {
             let header = table.span().ok_or("a table without a position")?;
+            // A comment on the header line is the user's, so the line stays.
+            if text[header.start..line_end(text, header.start)].contains('#') {
+                return Ok(text.to_owned());
+            }
             Ok(cut_table(text, header.start, header.start))
         }
         Some(Item::Value(TomlValue::InlineTable(table))) if table.is_empty() => {
@@ -647,6 +670,22 @@ mod tests {
             }
             let back = json_remove(&after, &path, false).unwrap();
             assert_eq!(back, before, "{after}");
+        }
+    }
+
+    #[test]
+    fn a_comment_above_a_member_never_swallows_what_shares_its_line() {
+        for (before, after) in [
+            (
+                "{\n  // c\n  \"k\": 1, \"b\": 2\n}",
+                "{\n  // c\n  \"b\": 2\n}",
+            ),
+            (
+                "{\n  \"a\": 0, // c\n  \"k\": 1}",
+                "{\n  \"a\": 0 // c\n  }",
+            ),
+        ] {
+            assert_eq!(json_remove(before, &["k"], false).unwrap(), after);
         }
     }
 
