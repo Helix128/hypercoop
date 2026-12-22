@@ -129,6 +129,7 @@
 - [x] T111: Add the project glossary: agent guidance, checks in `validate`, and the same guards as the lessons file | depends: - | accepts: AC-085, AC-086 | files: blueprints, src/glossary.rs, src/lib.rs, src/approval.rs, src/mcp.rs, src/state.rs, src/worktree.rs, src/main.rs, tests, docs/ARCHITECTURE.md | class: impl
 - [x] T112: Offer precise options for vague words, use a small process for small changes, and finish with something to try and a way back | depends: T111 | accepts: AC-087, AC-088, AC-089, AC-075 | files: blueprints, src/emitters, tests, docs/ARCHITECTURE.md, ACCEPTANCE.md | class: impl
 - [x] T113: Add `uninstall`, and refresh unedited global files after an update | depends: - | accepts: AC-090, AC-091 | files: src/uninstall.rs, src/installed.rs, src/init.rs, src/setup.rs, src/main.rs, src/shipped-global.txt, tests/uninstall.rs, tests/cli.rs, README.md | class: impl
+- [ ] T114: Register in a folder of Hypercoop's own where Claude Code allows it, and edit shared settings without touching anything else | depends: - | accepts: AC-092, AC-090, AC-091 | files: src/setup.rs, src/uninstall.rs, src/installed.rs, src/init.rs, src/doctor.rs, src/main.rs, src/emitters, tests, README.md | class: impl
 
 ## Deployment notes
 
