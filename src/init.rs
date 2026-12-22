@@ -14,6 +14,14 @@ use crate::emitters::{self, BEGIN_MARKER, END_MARKER, Output, Target};
 const HOOK: &str = ".git/hooks/pre-commit";
 const HOOK_CONTENT: &str = "#!/bin/sh\nexec hypercoop validate\n";
 
+/// SHA-256 (with CRLF read as LF) of every `discovery/SKILL.md` that was ever shipped,
+/// under the name the skill had before `hypercoop-discovery`.
+const SHIPPED_DISCOVERY: [&str; 3] = [
+    "29c3bf87237df126bbcfd2ec4d0ff4c7454b0d688781d0772f292ac2cb49a5e7",
+    "b64cea88d7b6a44f7354405949b3a4ce00e409f66bcde51b52d4f38d23bcb876",
+    "dfe1cf82066787f3a6c57dac90b58455fad163c3a21c7a80b2182113089cac06",
+];
+
 enum Action {
     Create,
     Unchanged,
@@ -27,6 +35,9 @@ pub(crate) struct Summary {
     pub unchanged: usize,
     pub updated: usize,
     pub preserved: usize,
+    pub removed: usize,
+    /// Leftover files from an earlier version that are still on disk.
+    pub leftover: Vec<String>,
 }
 
 pub fn run(
@@ -36,10 +47,7 @@ pub fn run(
     with_git_hook: bool,
 ) -> Result<(), String> {
     let summary = run_in(Path::new("."), target, mode, force, with_git_hook)?;
-    println!(
-        "created: {} | unchanged: {} | updated: {} | preserved: {}",
-        summary.created, summary.unchanged, summary.updated, summary.preserved
-    );
+    print_summary(&summary);
     Ok(())
 }
 
@@ -80,11 +88,49 @@ pub(crate) fn run_global_in(home: &Path, target: Target, force: bool) -> Result<
 
 pub fn run_global(target: Target, force: bool) -> Result<(), String> {
     let summary = run_global_in(&crate::setup::home()?, target, force)?;
+    print_summary(&summary);
+    Ok(())
+}
+
+fn print_summary(summary: &Summary) {
+    let removed = match summary.removed {
+        0 => String::new(),
+        count => format!(" | removed: {count}"),
+    };
     println!(
-        "created: {} | unchanged: {} | updated: {} | preserved: {}",
+        "created: {} | unchanged: {} | updated: {} | preserved: {}{removed}",
         summary.created, summary.unchanged, summary.updated, summary.preserved
     );
-    Ok(())
+    if !summary.leftover.is_empty() {
+        println!("{}", leftover_notice(&summary.leftover));
+    }
+}
+
+fn leftover_notice(paths: &[String]) -> String {
+    format!(
+        "leftover skill from an earlier version: {}. Run init again with --force to remove it",
+        paths.join(", ")
+    )
+}
+
+/// True only for a regular file, reached without links, whose content we shipped.
+fn is_shipped_discovery(root: &Path, relative: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let relative = Path::new(relative);
+    let path = root.join(relative);
+    if checked_relative_parents(root, relative).is_err()
+        || !matches!(metadata_at(&path, relative), Ok(Some(entry)) if entry.is_file() && !is_link(&entry))
+    {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let digest: String = Sha256::digest(text.replace("\r\n", "\n"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    SHIPPED_DISCOVERY.contains(&digest.as_str())
 }
 
 fn apply(
@@ -125,7 +171,16 @@ fn apply(
             Err(error) => conflicts.push(error),
         }
     }
+    let mut legacy: Vec<String> = outputs
+        .keys()
+        .filter_map(|path| path.strip_suffix("/hypercoop-discovery/SKILL.md"))
+        .map(|skills| format!("{skills}/discovery/SKILL.md"))
+        .collect();
+    legacy.retain(|path| is_shipped_discovery(root, path));
     if !conflicts.is_empty() {
+        if !force && !legacy.is_empty() {
+            conflicts.push(leftover_notice(&legacy));
+        }
         return Err(conflicts.join("\n"));
     }
 
@@ -184,6 +239,23 @@ fn apply(
                 summary.updated += 1;
             }
             _ => unreachable!(),
+        }
+    }
+
+    // Only now that the replacement is in place. A failed removal is not an error.
+    for path in legacy {
+        if !is_shipped_discovery(root, &path) {
+            continue;
+        }
+        let disk_path = root.join(&path);
+        if force && fs::remove_file(&disk_path).is_ok() {
+            summary.removed += 1;
+            if let Some(folder) = disk_path.parent() {
+                // Fails, as intended, when the folder holds anything else.
+                let _ = fs::remove_dir(folder);
+            }
+        } else {
+            summary.leftover.push(path);
         }
     }
 
@@ -602,5 +674,134 @@ mod tests {
         assert!(!home.join("CLAUDE.md").exists());
         let second = run_global_in(home, Target::All, false).unwrap();
         assert_eq!((second.created, second.updated), (0, 0));
+    }
+
+    const SHIPPED: [&str; 3] = [
+        include_str!("../tests/fixtures/discovery-shipped/v0.3.0.md"),
+        include_str!("../tests/fixtures/discovery-shipped/v1.0.0.md"),
+        include_str!("../tests/fixtures/discovery-shipped/v1.2.0.md"),
+    ];
+    const OLD: &str = ".claude/skills/discovery/SKILL.md";
+    const NEW: &str = ".claude/skills/hypercoop-discovery/SKILL.md";
+
+    fn put(root: &Path, relative: &str, content: &str) {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    /// Runs init in project mode (`global` false) or global mode.
+    fn install(root: &Path, global: bool, force: bool) -> Result<Summary, String> {
+        if global {
+            run_global_in(root, Target::Claude, force)
+        } else {
+            run_in(root, Target::Claude, None, force, false)
+        }
+    }
+
+    #[test]
+    fn clean_install_has_nothing_to_remove() {
+        for global in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let summary = install(dir.path(), global, false).unwrap();
+            assert!(dir.path().join(NEW).is_file());
+            assert!(!dir.path().join(OLD).exists());
+            assert_eq!((summary.removed, summary.leftover.len()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn force_removes_every_shipped_version_and_its_empty_folder() {
+        for global in [false, true] {
+            for shipped in SHIPPED {
+                for content in [shipped.to_owned(), shipped.replace('\n', "\r\n")] {
+                    let dir = tempfile::tempdir().unwrap();
+                    put(dir.path(), OLD, &content);
+                    let summary = install(dir.path(), global, true).unwrap();
+                    assert_eq!((summary.removed, summary.leftover.len()), (1, 0));
+                    assert!(!dir.path().join(OLD).parent().unwrap().exists());
+                    assert!(dir.path().join(NEW).is_file());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn other_files_keep_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), OLD, SHIPPED[2]);
+        put(dir.path(), ".claude/skills/discovery/notes.md", "mine");
+        assert_eq!(install(dir.path(), false, true).unwrap().removed, 1);
+        assert!(!dir.path().join(OLD).exists());
+        assert!(
+            dir.path()
+                .join(".claude/skills/discovery/notes.md")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn leftover_is_reported_without_force_on_success_and_on_conflicts() {
+        for global in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            put(dir.path(), OLD, SHIPPED[2]);
+            let summary = install(dir.path(), global, false).unwrap();
+            assert_eq!(summary.leftover, [OLD]);
+            assert_eq!(summary.removed, 0);
+
+            // A real upgrade: the managed rules differ from the new ones.
+            put(dir.path(), ".claude/rules/workflow.md", "old rules\n");
+            let err = install(dir.path(), global, false).unwrap_err();
+            assert!(err.contains("--force") && err.contains(OLD), "{err}");
+            assert_eq!(err.matches(OLD).count(), 1, "{err}");
+            assert!(dir.path().join(OLD).is_file());
+        }
+    }
+
+    #[test]
+    fn edited_copies_and_user_skills_are_left_alone() {
+        for global in [false, true] {
+            for content in [
+                format!("{}\nmine\n", SHIPPED[2]),
+                "---\nname: discovery\n---\nMy own skill.\n".to_owned(),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                put(dir.path(), OLD, &content);
+                for force in [false, true] {
+                    let summary = install(dir.path(), global, force).unwrap();
+                    assert_eq!((summary.removed, summary.leftover.len()), (0, 0));
+                }
+                assert_eq!(fs::read_to_string(dir.path().join(OLD)).unwrap(), content);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_linked_folders_are_left_alone() {
+        use std::os::unix::fs::symlink;
+        for global in [false, true] {
+            for linked_folder in [false, true] {
+                let outside = tempfile::tempdir().unwrap();
+                let target = outside.path().join("SKILL.md");
+                fs::write(&target, SHIPPED[2]).unwrap();
+                let dir = tempfile::tempdir().unwrap();
+                let old = dir.path().join(OLD);
+                let folder = old.parent().unwrap();
+                fs::create_dir_all(folder.parent().unwrap()).unwrap();
+                if linked_folder {
+                    symlink(outside.path(), folder).unwrap();
+                } else {
+                    fs::create_dir(folder).unwrap();
+                    symlink(&target, &old).unwrap();
+                }
+                for force in [false, true] {
+                    let summary = install(dir.path(), global, force).unwrap();
+                    assert_eq!((summary.removed, summary.leftover.len()), (0, 0));
+                }
+                assert!(fs::symlink_metadata(&old).is_ok());
+                assert_eq!(fs::read_to_string(&target).unwrap(), SHIPPED[2]);
+            }
+        }
     }
 }
