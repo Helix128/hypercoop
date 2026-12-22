@@ -24,9 +24,9 @@ Add `$HOME/.local/bin` to your `PATH` if needed. In your project, run `hypercoop
 
 Ask your agent to plan a feature before editing code.
 
-> Use Hypercoop discovery to plan a rate limit for our API. Allow 60 requests per minute per account. Return HTTP 429 on the next request. Include tests and API documentation. Show me the plan before implementation.
+> Use hypercoop-discovery to plan a rate limit for our API. Allow 60 requests per minute per account. Return HTTP 429 on the next request. Include tests and API documentation. Show me the plan before implementation.
 
-Discovery records acceptance criteria in `docs/PRD.md`, interfaces in `docs/ARCHITECTURE.md`, and dependencies in `docs/TASKS.md`. Inspect the plan from the project root.
+The skill records acceptance criteria in `docs/PRD.md`, interfaces in `docs/ARCHITECTURE.md`, and dependencies in `docs/TASKS.md`. Inspect the plan from the project root.
 
 ```sh
 hypercoop validate
@@ -38,7 +38,7 @@ The limiter and API guide can start together if they touch separate files. Middl
 
 ### Workflows
 
-Your agent [interviews you](docs/workflows.md#interview-before-building) until the request is clear. Use `hypercoop graph` to visualize dependencies, `hypercoop graph --format tree` to see progress by project area, and [boost](docs/workflows.md#challenge-a-change) to challenge an implementation.
+Your agent [interviews you](docs/workflows.md#interview-before-building) until the request is clear, then confirms it before changing anything. Use `hypercoop graph` to visualize dependencies, `hypercoop graph --format tree` to see progress by project area, and [boost](docs/workflows.md#challenge-a-change) to challenge an implementation.
 
 Release `v1.0.0` includes three named skills. Use [Grill Me](docs/workflows.md#grill-me) to settle one design decision at a time, [Teamwork](docs/workflows.md#teamwork) to take a feature through review, or [Swarm](docs/workflows.md#swarm) to distribute an existing plan.
 
