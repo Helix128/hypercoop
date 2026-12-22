@@ -429,6 +429,25 @@ pub fn remove(
         return Ok(());
     }
 
+    // Check the branch before removing anything, so a refusal leaves the task as it was.
+    let branch = match branch {
+        Some(name) => {
+            let ref_name = format!("refs/heads/{name}");
+            let exists = run_git_raw(root, &["show-ref", "--verify", "--quiet", &ref_name])?;
+            if exists.status.success() {
+                if !force && !is_ancestor(root, &ref_name, "HEAD")? {
+                    return Err(format!(
+                        "branch {name} has commits that are not merged; nothing was removed (--force discards them)"
+                    ));
+                }
+                Some(name)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
     if let Some(rel) = worktree_rel {
         let abs_worktree = resolve_worktree_path(root, rel);
         if fs::symlink_metadata(&abs_worktree).is_ok() {
@@ -445,15 +464,40 @@ pub fn remove(
     }
 
     if let Some(branch_name) = branch {
-        let ref_name = format!("refs/heads/{branch_name}");
-        let exists = run_git_raw(root, &["show-ref", "--verify", "--quiet", &ref_name])?;
-        if exists.status.success() {
-            let flag = if force { "-D" } else { "-d" };
-            run_git_checked(root, &["branch", flag, branch_name])?;
-        }
+        // `-d` would also compare against an upstream and could still refuse here.
+        run_git_checked(root, &["branch", "-D", branch_name])?;
     }
 
     Ok(())
+}
+
+fn is_ancestor(cwd: &Path, commit: &str, of: &str) -> Result<bool, String> {
+    let output = run_git_raw(cwd, &["merge-base", "--is-ancestor", commit, of])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "git merge-base --is-ancestor failed: {}",
+            combine_output(&output)
+        )),
+    }
+}
+
+/// Commit to review a task from. After the worktree merges main, the claim-time base would put
+/// main's own changes in the diff, so use the newest main commit the worktree contains.
+pub fn review_base(root: &Path, worktree_path: &Path, base_commit: &str) -> Result<String, String> {
+    let main_head = run_git_checked(root, &["rev-parse", "HEAD"])?;
+    let task_head = run_git_checked(worktree_path, &["rev-parse", "HEAD"])?;
+    let output = run_git_raw(worktree_path, &["merge-base", &main_head, &task_head])?;
+    let merge_base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    // An already merged task has its own head as merge base, which would hide its whole diff.
+    if output.status.success()
+        && merge_base != task_head
+        && is_ancestor(worktree_path, base_commit, &merge_base)?
+    {
+        return Ok(merge_base);
+    }
+    Ok(base_commit.to_owned())
 }
 
 fn normalize_relative_dir(dir: &str) -> String {
@@ -923,6 +967,11 @@ mod tests {
         assert!(!merge_in_progress(repo.path()).unwrap());
         assert!(is_clean(repo.path()).unwrap());
         assert!(wt_dir.exists());
+
+        let err = remove(repo.path(), Some(&info.branch), Some(&info.path), false).unwrap_err();
+        assert!(err.contains("--force"), "{err}");
+        assert!(wt_dir.exists());
+        git(repo.path(), &["show-ref", "--verify", "refs/heads/hc/t002"]);
 
         remove(repo.path(), Some(&info.branch), Some(&info.path), true).unwrap();
         assert!(!wt_dir.exists());
