@@ -537,7 +537,7 @@ mod tests {
         assert!(updated.starts_with(header), "{updated}");
         assert!(updated.ends_with(footer), "{updated}");
         assert!(!updated.contains("stale block"), "{updated}");
-        assert!(updated.contains(".agents/skills/discovery/SKILL.md"));
+        assert!(updated.contains(".agents/skills/hypercoop-discovery/SKILL.md"));
         assert!(!updated.replace("\r\n", "").contains('\n'));
     }
 
@@ -578,11 +578,11 @@ mod tests {
         for path in [
             ".claude/CLAUDE.md",
             ".claude/rules/workflow.md",
-            ".claude/skills/discovery/SKILL.md",
+            ".claude/skills/hypercoop-discovery/SKILL.md",
             ".claude/agents/worker.md",
             ".codex/AGENTS.md",
             ".codex/agents/worker.toml",
-            ".agents/skills/discovery/SKILL.md",
+            ".agents/skills/hypercoop-discovery/SKILL.md",
         ] {
             assert!(home.join(path).is_file(), "{path}");
         }

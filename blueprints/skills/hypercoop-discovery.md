@@ -1,8 +1,8 @@
 ---
 schema_version: 1
 kind: skill
-id: discovery
-description: Interviews the user and drafts project contracts.
+id: hypercoop-discovery
+description: Use when a Hypercoop project needs requirements interviewed, or its PRD, architecture and task contracts drafted or changed.
 context: main
 writes: [specs]
 ---

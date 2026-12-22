@@ -74,7 +74,7 @@ fn qa_auditor_requires_literal_evidence() {
 #[test]
 fn discovery_has_grill_mode() {
     blueprint_has(
-        "skills/discovery.md",
+        "skills/hypercoop-discovery.md",
         &[
             "Grill mode",
             "Explore the code first and never ask what the code answers",
@@ -231,7 +231,7 @@ fn worker_returns_ambiguities_to_the_lead() {
 #[test]
 fn discovery_maps_requirements_until_clear() {
     blueprint_has(
-        "skills/discovery.md",
+        "skills/hypercoop-discovery.md",
         &[
             "outcome, users, scope and exclusions, behavior, edge cases and errors, looks, data, integrations, constraints, quality bar, and how it will be checked",
             "`clear`, `partial`, `open` or `not relevant`",
@@ -251,7 +251,7 @@ fn discovery_maps_requirements_until_clear() {
 #[test]
 fn first_discovery_asks_how_to_work_and_drafts_areas() {
     blueprint_has(
-        "skills/discovery.md",
+        "skills/hypercoop-discovery.md",
         &[
             ".hypercoop/interview/project.md",
             "Detect installed clients instead of asking",

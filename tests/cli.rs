@@ -8,7 +8,7 @@ const DOCS: &[&str] = &["docs/PRD.md", "docs/ARCHITECTURE.md", "docs/TASKS.md"];
 const CONFIG: &str = ".hypercoop/config.toml";
 const CODEX: &[&str] = &[
     "AGENTS.md",
-    ".agents/skills/discovery/SKILL.md",
+    ".agents/skills/hypercoop-discovery/SKILL.md",
     ".agents/rules/workflow.md",
     ".codex/agents/architect.toml",
     ".codex/agents/worker.toml",
@@ -21,7 +21,7 @@ const CODEX: &[&str] = &[
 ];
 const CLAUDE: &[&str] = &[
     "CLAUDE.md",
-    ".claude/skills/discovery/SKILL.md",
+    ".claude/skills/hypercoop-discovery/SKILL.md",
     ".claude/rules/workflow.md",
     ".claude/agents/architect.md",
     ".claude/agents/worker.md",
@@ -34,7 +34,7 @@ const CLAUDE: &[&str] = &[
 ];
 const AGY: &[&str] = &[
     "AGENTS.md",
-    ".agents/skills/discovery/SKILL.md",
+    ".agents/skills/hypercoop-discovery/SKILL.md",
     ".agents/rules/workflow.md",
     ".agents/agents/architect/agent.md",
     ".agents/agents/worker/agent.md",
@@ -427,7 +427,7 @@ fn opencode_target_emits_agent_profiles_without_other_clients_and_is_idempotent(
     let paths = [
         "AGENTS.md",
         ".agents/rules/workflow.md",
-        ".agents/skills/discovery/SKILL.md",
+        ".agents/skills/hypercoop-discovery/SKILL.md",
         ".opencode/agents/architect.md",
         ".opencode/agents/worker.md",
         ".opencode/agents/qa-auditor.md",
