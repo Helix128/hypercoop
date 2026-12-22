@@ -10,7 +10,7 @@ mod update;
 
 use std::{
     collections::BTreeSet,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -43,21 +43,25 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop usage [--task <TASK_ID>] [--json]
      hypercoop complete <TASK_ID> [--no-merge] [--skip-qa] [--test-cmd <CMD>] [--json]
      hypercoop release <TASK_ID> [--force] [--json]
-     hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <path>
+     hypercoop dashboard [--no-browser]
+     hypercoop mcp
+     hypercoop setup [--target <codex|claude|agy|opencode|all>] [--local|--global] [--optimize] [--dry-run] [--force]
+     hypercoop doctor [--target <codex|claude|agy|opencode|all>]
+     hypercoop update [--version <TAG>]
+
+Team sessions are optional; `hypercoop session --help` lists their commands.";
+
+const SESSION_USAGE: &str = "\
+Usage: hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <path>
      hypercoop session create|join --server <origin> --name <name> --owner <owner> [--secret-file <path>] [--no-browser]
      hypercoop session trust <origin>
      hypercoop admin list [--json] | delete <name> | dashboard  [--server <origin>] [--secret-file <path>]
      hypercoop session leave|rotate|dashboard
-     hypercoop dashboard [--no-browser]
      hypercoop session open
      hypercoop session revoke <MEMBER_ID>
      hypercoop session plan check|push [--release-claims] [--json]
      hypercoop session progress <TASK_ID> [--subtasks 1,2] [--percent N] [--note TEXT] [--json]
      hypercoop session complete <TASK_ID> --commit <SHA> --integration-ref <ref> --qa-passed
-     hypercoop mcp
-     hypercoop setup [--target <codex|claude|agy|opencode|all>] [--local|--global] [--optimize] [--dry-run] [--force]
-     hypercoop doctor [--target <codex|claude|agy|opencode|all>]
-     hypercoop update [--version <TAG>]
 
 --qa-passed attests that QA passed for the integrated task commit.";
 
@@ -96,7 +100,7 @@ fn main() -> ExitCode {
                 .to_str()
                 .is_some_and(|cmd| SUBCOMMANDS.contains(&cmd)))
     {
-        println!("{USAGE}");
+        println!("{}", usage_for(&args[0]));
         return ExitCode::SUCCESS;
     }
     if args == ["--version"] {
@@ -1266,8 +1270,18 @@ fn domain_or_config_error(error: &str) -> ExitCode {
     }
 }
 
+/// Team session commands have their own list, apart from the local workflow.
+fn usage_for(command: &OsStr) -> &'static str {
+    if ["serve", "session", "admin"].iter().any(|c| command == *c) {
+        SESSION_USAGE
+    } else {
+        USAGE
+    }
+}
+
 fn usage_error() -> ExitCode {
-    eprintln!("{USAGE}");
+    let command = std::env::args_os().nth(1).unwrap_or_default();
+    eprintln!("{}", usage_for(&command));
     ExitCode::from(2)
 }
 

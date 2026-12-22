@@ -2803,3 +2803,55 @@ fn removed_ab_eval_command_fails_like_any_unknown_command() {
     cli_out(root.path(), &["ab-eval"], 2);
     cli_out(root.path(), &["ab-eval", "--help"], 2);
 }
+
+#[test]
+fn help_splits_the_local_workflow_from_team_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let session_commands = [
+        "hypercoop serve",
+        "hypercoop session create|join",
+        "hypercoop session trust",
+        "hypercoop admin list",
+        "delete <name>",
+        "hypercoop session leave|rotate|dashboard",
+        "hypercoop session open",
+        "hypercoop session revoke",
+        "hypercoop session plan check|push",
+        "hypercoop session progress",
+        "hypercoop session complete",
+        "--qa-passed attests",
+    ];
+
+    let help = cli_out(root.path(), &["--help"], 0);
+    let pointers: Vec<_> = help
+        .lines()
+        .filter(|line| line.contains("session") || line.contains("serve"))
+        .collect();
+    assert_eq!(pointers.len(), 1, "{help}");
+    assert!(pointers[0].contains("`hypercoop session --help`"), "{help}");
+    assert!(!help.contains("hypercoop admin"), "{help}");
+    for command in ["init", "dispatch", "dashboard", "mcp", "setup", "update"] {
+        assert!(help.contains(&format!("hypercoop {command}")), "{help}");
+    }
+
+    for command in ["session", "serve", "admin"] {
+        let text = cli_out(root.path(), &[command, "--help"], 0);
+        for expected in session_commands {
+            assert!(text.contains(expected), "{command}: {text}");
+        }
+        assert!(!text.contains("hypercoop dispatch"), "{command}: {text}");
+    }
+
+    for args in [&["session"][..], &["serve", "--nope"], &["admin", "nope"]] {
+        // Exit 2 with the list on stderr.
+        let error = spec_command(root.path(), args, 2);
+        assert!(
+            error.contains("hypercoop session open"),
+            "{args:?}: {error}"
+        );
+        assert!(!error.contains("hypercoop dispatch"), "{args:?}: {error}");
+    }
+    let error = spec_command(root.path(), &["nope"], 2);
+    assert!(error.contains("hypercoop dispatch"), "{error}");
+    assert!(!error.contains("hypercoop session open"), "{error}");
+}
