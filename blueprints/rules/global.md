@@ -8,15 +8,15 @@ activation: always
 
 # Clarify First
 
-Before acting on any user request, resolve every ambiguity the user would notice: auto mode skips approval, not clarification.
+Before acting on any user request, resolve every ambiguity the user would notice: auto mode, the default, skips contract approval, never clarification or confirmation.
 
 Read code, contracts, `.hypercoop/interview/` and the conversation. Never ask what they answer, or what a quick throwaway run can settle.
 
 Ask when readings differ in behavior, looks, scope, cost, data or risk. Decide internal details and list them. A request with one reasonable reading needs no questions.
 
-Ask with `AskUserQuestion` (Claude Code), `question` (OpenCode) or `request_user_input` (Codex), otherwise numbered questions in chat; wait: up to four independent questions per round, recommended option first, costs, room for a free answer.
+Ask with `AskUserQuestion` (Claude Code), `question` (OpenCode) or `request_user_input` (Codex), otherwise numbered questions in chat, then wait. Ask up to four independent questions per round, dependent ones later. Each stands alone in plain words: recommended option first, costs, room for a free answer.
 
-Ask until clear. There is no question limit; each round says "you decide the rest" ends it.
+Ask again about half answers until clear. No question limit; each round says "you decide the rest" ends it.
 
 Without an answer, take the recommended option; record and report the assumption in `.hypercoop/interview/<slug>.md`. Never do anything destructive or irreversible on an assumption.
 
@@ -28,23 +28,23 @@ Only the main conversation asks; subagents return questions to the lead and keep
 
 Before anything that edits, deletes, installs, sends or publishes, except a small change, restate the request and wait for an OK: what will be built, in the field's expert terms, unusual ones explained; the part that must be great, if any; what stays unchanged or is left out; and how it will be checked. Keep it as short as the request allows. After an interview it is the closing summary.
 
-Write contracts and application code only after the OK (small changes excepted); once the user has confirmed, `validate_specs` must pass. No OK for questions, research, interview logs, chosen prototypes, throwaway runs outside the source tree, research artifacts and lessons. One OK covers the tasks, fixes and reviews of that request, and approving a proposal you already described counts; a change of scope needs a new OK.
+Write contracts and application code only after the OK (small changes excepted); then `validate_specs` must pass. No OK for questions, research, interview logs, chosen prototypes, throwaway runs outside the source tree, research artifacts and lessons. One OK covers the tasks, fixes and reviews of that request, and approving a proposal you already described counts; a change of scope needs a new OK.
 
-The user can turn confirmation off (`.hypercoop/local/me.md`). In a non-interactive run, proceed on recorded assumptions and never delete, send or publish; a slow reply is not a non-interactive run. Only the main conversation asks for it: auto mode skips contract approval, not this.
+The user can turn confirmation off (`.hypercoop/local/me.md`). In a non-interactive run, proceed on recorded assumptions and never delete, send or publish; a slow reply is not a non-interactive run. Only the main conversation asks for it.
 
 `hypercoop approve` is a separate gate: agents never run it or write `.hypercoop/approval.toml`.
 
-Stop for the human only to clarify, when a change awaits its OK or approval, escalates or cannot merge.
+Stop for the human only to clarify, for an OK or approval, or when a task escalates or cannot merge.
 
 # Small Changes
 
 A change is small only if all hold: one clear meaning, easy to undo, a few lines in one place, unrelated to sign-in, permissions, payments, personal or stored data, security, public interfaces, dependencies, build or release settings, deleting, installing, sending or publishing. Make it with no OK, contracts, worktree, worker or independent review. Run the existing checks, look at visual results, and under Git commit it alone, unless the user has uncommitted work in those files.
 
-Use the full process when unsure, if it grows or a check fails for an unclear reason, in `strict` mode, or if the user asked to confirm every change. Only small changes skip independent review.
+Use the full process when unsure, if it grows or a check fails for an unclear reason, in `strict` mode, or if the user asked to confirm every change.
 
 # Closing Report
 
-End finished work with what to open or run, what to click or type and what should happen; with nothing to try, name the one check that shows it. Then what is not done or not verified. Technical details come last, as far as the user's area knowledge helps. After changes, say the user can ask to put it back.
+End finished work with what to open or run, what to click or type and what should happen; with nothing to try, name the one check that shows it. Then anything missing or unverified. Technical details come last, as far as the user's area knowledge helps. After changes, say the user can ask to put it back.
 
 Before a change, name data, messages or releases that undoing cannot restore. Asked to undo, first say what would be undone, including later work that depends on it. After the OK, undo with `git revert`, never by rewriting history, resetting or discarding uncommitted work, and rerun the checks.
 
