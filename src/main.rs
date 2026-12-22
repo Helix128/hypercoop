@@ -2,10 +2,12 @@ mod approval;
 mod doctor;
 mod emitters;
 mod init;
+mod installed;
 mod mcp;
 mod optimize;
 mod setup;
 mod status;
+mod uninstall;
 mod update;
 
 use std::{
@@ -48,6 +50,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop setup [--target <codex|claude|agy|opencode|all>] [--local|--global] [--optimize] [--dry-run] [--force]
      hypercoop doctor [--target <codex|claude|agy|opencode|all>]
      hypercoop update [--version <TAG>]
+     hypercoop uninstall [--target <codex|claude|agy|opencode|all>] [--dry-run] [--yes] [--force] [--purge]
 
 Team sessions are optional; `hypercoop session --help` lists their commands.";
 
@@ -65,7 +68,7 @@ Usage: hypercoop serve [--listen <address>] [--db <path>] --admin-token-file <pa
 
 --qa-passed attests that QA passed for the integrated task commit.";
 
-const SUBCOMMANDS: [&str; 23] = [
+const SUBCOMMANDS: [&str; 24] = [
     "serve",
     "session",
     "admin",
@@ -89,6 +92,7 @@ const SUBCOMMANDS: [&str; 23] = [
     "setup",
     "doctor",
     "update",
+    "uninstall",
 ];
 
 fn main() -> ExitCode {
@@ -166,6 +170,19 @@ fn main() -> ExitCode {
             };
             match update::run(version) {
                 Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "uninstall" => {
+            let Some(options) = uninstall::parse(rest) else {
+                return usage_error();
+            };
+            match uninstall::run(&options) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(2),
                 Err(error) => {
                     eprintln!("{error}");
                     ExitCode::FAILURE
