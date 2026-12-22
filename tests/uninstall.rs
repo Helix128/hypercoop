@@ -312,8 +312,8 @@ fn an_opencode_entry_goes_only_when_it_would_point_at_nothing_or_opencode_goes()
     let home = Home::new();
     home.put(".agents/rules/workflow.md", "mine\n");
     let own = format!(
-        "{{\n  \"instructions\": [\"{}\"]\n}}\n",
-        home.at(".agents/rules/workflow.md").display()
+        "{{\n  \"instructions\": [{}]\n}}\n",
+        serde_json::json!(home.at(".agents/rules/workflow.md").display().to_string())
     );
     home.put(config, &own);
     let report = home.ok(&["uninstall", "--yes"]);
@@ -447,10 +447,8 @@ fn purge_deletes_saved_data_but_never_a_database() {
 
     let report = home.ok(&["uninstall", "--yes"]);
     assert!(home.at(&format!("{dir}/sessions/abc.json")).is_file());
-    assert!(
-        report.contains(&home.at(dir).display().to_string()),
-        "{report}"
-    );
+    let named = home.at(".config").join("hypercoop");
+    assert!(report.contains(&named.display().to_string()), "{report}");
 
     home.install_program();
     let report = home.ok(&["uninstall", "--yes", "--purge"]);
@@ -716,7 +714,8 @@ fn purge_keeps_the_files_beside_a_database() {
 fn purge_stays_inside_an_overridden_home() {
     let home = Home::new();
     let other = tempfile::tempdir().unwrap();
-    let saved = other.path().join(".config/hypercoop/trusted-servers");
+    let folder = other.path().join(".config").join("hypercoop");
+    let saved = folder.join("trusted-servers");
     fs::create_dir_all(saved.parent().unwrap()).unwrap();
     fs::write(&saved, "mine").unwrap();
     home.put(".config/hypercoop/trusted-servers", "theirs");
@@ -733,10 +732,7 @@ fn purge_stays_inside_an_overridden_home() {
         !home.at(".config/hypercoop/trusted-servers").exists(),
         "{report}"
     );
-    assert!(
-        report.contains(&saved.parent().unwrap().display().to_string()),
-        "{report}"
-    );
+    assert!(report.contains(&folder.display().to_string()), "{report}");
 }
 
 #[cfg(unix)]
