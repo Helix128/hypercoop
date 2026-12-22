@@ -1,6 +1,6 @@
 # Architecture
 
-Hypercoop is a single Rust binary and library (`hypercoop`, Rust 2024 edition). It owns the durable workflow state and does the contract validation, adaptive DAG dispatch, isolated QA packets, `git merge-tree` integration gating, and per-task usage accounting. It also serves MCP over stdio with JSON-RPC 2.0 (`hypercoop mcp`, `serverInfo.name = "hypercoop"`). [Team sessions](docs/sessions.md) are an optional part of the same binary.
+Hypercoop is a single Rust binary and library (`hypercoop`, Rust 2024 edition). It owns the durable workflow state and does the contract validation, adaptive DAG dispatch, isolated QA packets, `git merge-tree` integration gating, and per-task usage accounting. It also serves MCP over stdio with JSON-RPC 2.0 (`hypercoop mcp`, `serverInfo.name = "hypercoop"`). [Team sessions](https://helix128.github.io/hyperai/docs/coop/sessions/) are an optional part of the same binary.
 
 The AI clients (Codex, Claude Code, Antigravity (`agy`), and OpenCode) own the interactive conversation, their native subagents, and sandbox and permission enforcement. Hypercoop does not replace any of that. Underneath, Hypercompact (`hypercomp`, written in Go) runs as Layer 0. It folds noisy command and test output and exposes the original as recoverable evidence (`hypercomp show <REF_ID> --dir <ROOT>`), including across Git worktrees.
 
@@ -43,6 +43,17 @@ The AI clients (Codex, Claude Code, Antigravity (`agy`), and OpenCode) own the i
 ```
 
 `worktree::ensure_git_exclude` adds `.hypercoop/worktrees/`, `.hypercoop/tasks/`, `.hypercoop/artifacts/`, `.hypercoop/decisions/`, and `.hypercoop/usage/` to `<git-common-dir>/info/exclude`. It does not touch `.gitignore`.
+
+---
+
+## Team session internals
+
+- Loopback autostart: every loopback `serve` writes its listen address, database path and admin token file path (never the token) to `<config>/hypercoop/local-server.json` (mode 600). When a linked loopback server does not answer `/api/health`, Hypercoop starts it from that record only if the ports match, and waits at most 5 seconds. There is no autostart on Windows.
+- `session open` never prints the ticket, URL fragment or credential. It exits non-zero when no dashboard opened and reports `dashboard_opened`, with `reason` `not_linked` or `server_unreachable` when known. The browser launchers tried are `wslview`, `explorer.exe` (WSL only), `xdg-open` and `open`, or only `HYPERCOOP_BROWSER`, 3 seconds each.
+- Each credential keeps at most 4 live event streams; a new one closes the oldest. The server keeps the last 50 plan revisions.
+- Admin access: the admin secret is read only from a private file and traded for a 60-second single-use ticket carried in the URL fragment. The cookie is `HttpOnly`, `Secure`, `SameSite=Strict`, limited to the admin path and lasts at most 1 hour. Delete also needs a per-login CSRF token held in page memory, a matching `Origin`, a JSON request and the typed session name. Admin responses carry no member secrets and use `Cache-Control: no-store`.
+- Windows ACL checks run by path right after the file is opened, so a small swap window remains if another account can write to the parent directory.
+- `dispatch --json` lists boosted tasks in `boost_tasks`, and `configured_role_selection` in `dispatch_plan` reflects configuration only.
 
 ---
 

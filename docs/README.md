@@ -1,20 +1,13 @@
 # Hypercoop documentation
 
-[Quick start](../README.md#install-and-launch) · [Rate limit example](../README.md#example) · [HyperAI](../README.md#hyperai)
+The user manual is on the [HyperAI site](https://helix128.github.io/hyperai/docs/coop/): [install](https://helix128.github.io/hyperai/docs/coop/install/), [first feature](https://helix128.github.io/hyperai/docs/coop/usage/), [workflows](https://helix128.github.io/hyperai/docs/coop/workflows/), [dashboard](https://helix128.github.io/hyperai/docs/coop/dashboard/), [team sessions](https://helix128.github.io/hyperai/docs/coop/sessions/), [hosting](https://helix128.github.io/hyperai/docs/coop/hosting/), [CLI and MCP reference](https://helix128.github.io/hyperai/docs/coop/reference/cli-mcp/) and [troubleshooting](https://helix128.github.io/hyperai/docs/coop/troubleshooting/).
 
-## Guides
+## Contributor documents
 
-- [Setup](setup.md) covers project and user configuration, source builds, and role profiles.
-- [Workflows](workflows.md) walks through `hypercoop-discovery`, the confirmation before changes, dispatch, independent review, and integration. It includes the three named skills.
-- [Shared sessions](sessions.md) covers the optional team sessions: the server, dashboards, plan revisions, and recovery.
-- [Alternatives](alternatives.md) compares Hypercoop with GitHub Spec Kit and Agent Orchestrator.
-
-## Reference
-
-- [Architecture](../ARCHITECTURE.md) maps CLI commands to MCP tools and explains state, permissions, and Git integration.
-- [Platform support](sessions.md#platform-support) lists Linux and Windows capabilities.
-- [Deployment checklist](sessions.md#deployment-checklist) covers upgrades and server checks.
-- [Acceptance checks](../ACCEPTANCE.md) distinguish automated tests from manual client verification.
+- [Contributing](../CONTRIBUTING.md) covers the build, the checks and the pull request checklist.
+- [Architecture](../ARCHITECTURE.md) explains modules, state, permissions, sessions and Git integration.
+- [Acceptance checks](../ACCEPTANCE.md) separates automated tests from manual client verification.
 - [Agent instructions](../AGENTS.md) describe the development workflow in this repository.
+- [Delivery research](research/local-delivery.md) records where the workflow defaults come from.
 
-[Contributing](../CONTRIBUTING.md) · [GPL-3.0](../LICENSE)
+[Quick start](../README.md#install-and-launch) · [GPL-3.0](../LICENSE)
