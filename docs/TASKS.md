@@ -130,6 +130,7 @@
 - [x] T112: Offer precise options for vague words, use a small process for small changes, and finish with something to try and a way back | depends: T111 | accepts: AC-087, AC-088, AC-089, AC-075 | files: blueprints, src/emitters, tests, docs/ARCHITECTURE.md, ACCEPTANCE.md | class: impl
 - [x] T113: Add `uninstall`, and refresh unedited global files after an update | depends: - | accepts: AC-090, AC-091 | files: src/uninstall.rs, src/installed.rs, src/init.rs, src/setup.rs, src/main.rs, src/shipped-global.txt, tests/uninstall.rs, tests/cli.rs, README.md | class: impl
 - [ ] T114: Register in a folder of Hypercoop's own where Claude Code allows it, and edit shared settings without touching anything else | depends: - | accepts: AC-092, AC-090, AC-091, AC-070, AC-075, AC-080, AC-088 | files: src/setup.rs, src/uninstall.rs, src/installed.rs, src/init.rs, src/doctor.rs, src/main.rs, src/emitters, tests, README.md | class: impl
+- [ ] T115: Limit parallel work to what the machine takes, reuse the task's build in the integration test, and group small changes in one worktree | depends: T114 | accepts: AC-093 | files: src/machine.rs, src/dispatch.rs, src/config.rs, src/state.rs, src/worktree.rs, src/main.rs, src/mcp.rs, src/lib.rs, Cargo.toml, Cargo.lock, blueprints, tests, docs/ARCHITECTURE.md, ARCHITECTURE.md, ACCEPTANCE.md | class: impl
 
 ## Deployment notes
 
