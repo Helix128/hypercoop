@@ -292,6 +292,12 @@ pub fn merge_task_branch_gated_locked(
     }
     let main_head = run_git_checked(root, &["rev-parse", "HEAD"])?;
     let branch_head = run_git_checked(root, &["rev-parse", branch])?;
+    // The review saw the worktree's HEAD; merging only the branch would drop the difference.
+    if run_git_checked(&abs_worktree, &["rev-parse", "HEAD"])? != branch_head {
+        return Err(format!(
+            "the task worktree is not on the tip of {branch}; put its commits on that branch and check it out before completing"
+        ));
+    }
     ensure_main_safe_to_merge(root, &main_head, &branch_head)?;
 
     let merge_tree_out = run_git_raw(
@@ -986,6 +992,10 @@ mod tests {
         let err = release(false).unwrap_err();
         assert!(err.contains("the task worktree"), "{err}");
         assert!(wt.join("new.txt").exists());
+        let err = merge_and_cleanup(repo.path(), &info.branch, &info.path, "T001", "Detached")
+            .unwrap_err();
+        assert!(err.contains("not on the tip"), "{err}");
+        assert!(wt.join("new.txt").exists());
 
         // Merged into main, but not into the branch's upstream: nothing is lost, so it goes.
         git(&wt, &["checkout", "-B", &info.branch]);
@@ -1000,6 +1010,8 @@ mod tests {
     fn review_base_never_hides_task_commits() {
         let repo = init_repo();
         let config = Config::default();
+        git(repo.path(), &["branch", "rewound"]);
+        git(repo.path(), &["commit", "--allow-empty", "-m", "second"]);
         let info = create(repo.path(), &config, "T001").unwrap();
         let wt = repo.path().join(&info.path);
         let commit = |cwd: &Path, name: &str| {
@@ -1026,8 +1038,7 @@ mod tests {
         assert_eq!(base(), info.base_commit);
 
         // Main was rewritten to before the claim.
-        git(repo.path(), &["checkout", "--orphan", "rewritten"]);
-        git(repo.path(), &["commit", "-m", "new root"]);
+        git(repo.path(), &["checkout", "rewound"]);
         assert_eq!(base(), info.base_commit);
     }
 
