@@ -106,8 +106,8 @@ After a pass, use `hypercoop complete T001 --test-cmd 'cargo test'` for a Rust p
 
 At each wave boundary, write completed work, decisions, risks, and next steps to `.hypercoop/handoff/wave-N.md`. Start the next wave from that file.
 
-## Decisions and usage
+## Usage and costs
 
-Use `hypercoop ab-eval --save` to record a comparison of two positions judged in both presentation orders. A verdict that flips becomes a tie. Record measured costs and tokens with `hypercoop record-usage` and inspect the totals with `hypercoop usage` or `hypercoop status`.
+Record measured costs and tokens with `hypercoop record-usage` and inspect the totals with `hypercoop usage` or `hypercoop status`.
 
 See the [architecture](../ARCHITECTURE.md) for the CLI and MCP interfaces.

@@ -951,21 +951,21 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
     client.initialize();
     let list = client.request(2, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
-    for (tool, name, required_field, read_only) in [
-        (&tools[0], "validate_specs", "valid_structure", true),
-        (&tools[1], "get_next_task", "next_task", true),
-        (&tools[2], "get_ready_tasks", "ready_tasks", true),
-        (&tools[3], "claim_task", "task_id", false),
-        (&tools[4], "record_qa", "task_id", false),
-        (&tools[5], "complete_task", "task_id", false),
-        (&tools[6], "release_task", "task_id", false),
-        (&tools[7], "dispatch_plan", "impl_plan", true),
-        (&tools[8], "evaluate_ab", "final_verdict", false),
-        (&tools[9], "get_qa_packet", "accepts", true),
-        (&tools[10], "record_usage", "entries_count", false),
+    assert_eq!(tools.len(), 16);
+    assert!(tools.iter().all(|tool| tool["name"] != "evaluate_ab"));
+    for (name, required_field, read_only) in [
+        ("validate_specs", "valid_structure", true),
+        ("get_next_task", "next_task", true),
+        ("get_ready_tasks", "ready_tasks", true),
+        ("claim_task", "task_id", false),
+        ("record_qa", "task_id", false),
+        ("complete_task", "task_id", false),
+        ("release_task", "task_id", false),
+        ("dispatch_plan", "impl_plan", true),
+        ("get_qa_packet", "accepts", true),
+        ("record_usage", "entries_count", false),
     ] {
-        assert_eq!(tool["name"], name);
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["properties"]["root"]["type"], "string");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -1855,7 +1855,7 @@ fn mcp_full_seven_tool_lifecycle() {
     client.initialize();
 
     let list = client.request(2, "tools/list", json!({}));
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
 
     // Auto mode validate_specs -> can_proceed = true.
     assert_eq!(
@@ -2349,10 +2349,7 @@ args = [\"skills\", \"mcp\"]
 }
 
 #[test]
-fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
-    use std::io::Write;
-    use std::process::Stdio;
-
+fn cli_dispatch_qa_packet_usage_hc_ref_and_test_gate() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
 
@@ -2360,7 +2357,6 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
     let help = cli_out(root, &["--help"], 0);
     let version = cli_out(root, &["--version"], 0);
     assert!(help.contains("hypercoop dispatch"));
-    assert!(help.contains("hypercoop ab-eval"));
     assert!(help.contains("hypercoop qa-packet"));
     assert!(help.contains("hypercoop record-usage"));
     assert!(help.contains("hypercoop usage"));
@@ -2431,49 +2427,6 @@ fn cli_dispatch_ab_eval_qa_packet_usage_hc_ref_and_test_gate() {
     assert!(dispatch_text.contains("effort=medium, context=fresh_clean"));
     assert!(dispatch_text.contains("research_qa: mode=sampled, sample=8, model_tier=cheapest_viable, effort=medium, retry=delta, escalate=standard"));
     assert!(dispatch_text.contains("delegation: selection=lead_chooses, max_step=1, step_up_reasons=qa_step_up,disputed_verdict,named_risk"));
-
-    // 2. ab-eval CLI (stdin -> --save -> ab-eval show)
-    let ab_req = serde_json::json!({
-        "id": "DEC-CLI-1",
-        "topic": "Pick storage",
-        "criteria": ["Simplicity"],
-        "evidence_packet": "Neutral comparison",
-        "position_a": {"label": "JSON", "summary": "Atomic JSON files", "isolated": true},
-        "position_b": {"label": "SQLite", "summary": "Single SQLite DB", "isolated": true},
-        "judging": {
-            "order_ab": {"winner": "A", "rationale": "Cleaner", "scores": {"a": 9.0, "b": 7.0}},
-            "order_ba": {"winner": "B", "rationale": "Disagreement", "scores": {"a": 7.0, "b": 8.0}}
-        }
-    });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
-        .current_dir(root)
-        .args(["ab-eval", "--save", "--json"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(ab_req.to_string().as_bytes())
-        .unwrap();
-    let ab_out = child.wait_with_output().unwrap();
-    assert!(ab_out.status.success());
-    let ab_json: serde_json::Value = serde_json::from_slice(&ab_out.stdout).unwrap();
-    assert_eq!(ab_json["final_verdict"], "tie");
-    assert_eq!(ab_json["order_consistent"], false);
-    assert_eq!(ab_json["saved_path"], ".hypercoop/decisions/DEC-CLI-1.json");
-
-    let shown: serde_json::Value = serde_json::from_str(&cli_out(
-        root,
-        &["ab-eval", "show", "DEC-CLI-1", "--json"],
-        0,
-    ))
-    .unwrap();
-    assert_eq!(shown["id"], "DEC-CLI-1");
-    assert_eq!(shown["final_verdict"], "tie");
 
     // 3. Research task T001 claim -> qa-packet -> record-qa --hc-ref -> complete
     let c1: serde_json::Value = serde_json::from_str(&cli_out(
@@ -2670,27 +2623,6 @@ fn mcp_new_tools_and_gated_lifecycle_end_to_end() {
     let ready = client.tool(3, "get_ready_tasks", json!({}));
     assert_eq!(ready["dispatch_summary"]["impl_effective_cap"], 1);
 
-    let ab = client.tool(
-        4,
-        "evaluate_ab",
-        json!({
-            "save": true,
-            "request": {
-                "id": "DEC-MCP-E2E",
-                "topic": "Protocol choice",
-                "criteria": ["Simplicity"],
-                "evidence_packet": "Neutral packet",
-                "position_a": {"label": "Stdio JSON-RPC", "summary": "Line-delimited JSON-RPC", "isolated": true},
-                "position_b": {"label": "HTTP SSE", "summary": "Local HTTP server", "isolated": true},
-                "judging": {
-                    "order_ab": {"winner": "A", "rationale": "Zero ports"},
-                    "order_ba": {"winner": "A", "rationale": "Still zero ports"}
-                }
-            }
-        }),
-    );
-    assert_eq!(ab["final_verdict"], "A");
-
     client.tool(5, "claim_task", json!({"task_id": "T001", "owner": "w1"}));
     let wt1 = root.join(".hypercoop/worktrees/T001");
     write(&wt1, "src/one.rs", "pub fn one() {}\n");
@@ -2844,4 +2776,11 @@ fn init_names_a_leftover_discovery_skill_and_force_removes_it() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("removed: 1"), "{stdout}");
     assert!(!root.path().join(old).exists());
+}
+
+#[test]
+fn removed_ab_eval_command_fails_like_any_unknown_command() {
+    let root = tempfile::tempdir().unwrap();
+    cli_out(root.path(), &["ab-eval"], 2);
+    cli_out(root.path(), &["ab-eval", "--help"], 2);
 }

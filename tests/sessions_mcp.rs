@@ -870,7 +870,7 @@ mod secret_files {
     fn plan_tools_are_listed_with_strict_schemas() {
         let tools = tools_list(&setup().config);
         let tools = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 16);
         for name in [
             "session_plan",
             "session_progress",

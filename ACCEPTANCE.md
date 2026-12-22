@@ -12,16 +12,16 @@ All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and l
 | --- | --- | --- |
 | Formatting | `cargo fmt --check` | Rust formatting across `src/` and `tests/` |
 | Linting | `cargo clippy --all-targets -- -D warnings` | No compiler or clippy warnings across the library, binary, and integration tests |
-| Unit and integration suites | `cargo test --locked` | `lib` unit tests, `bin` unit tests (emitters, non-destructive `init`, `setup`, `doctor`, 11-tool `mcp`), `ab_eval_and_dispatch`, `worktree_gate`, and `cli` E2E tests |
+| Unit and integration suites | `cargo test --locked` | `lib` unit tests, `bin` unit tests (emitters, non-destructive `init`, `setup`, `doctor`, `mcp`), `dispatch`, `worktree_gate`, and `cli` E2E tests |
 | Build | `cargo build --locked` | Locked binary build (`target/debug/hypercoop`) |
 | Smoke Script | `./scripts/verify.sh` | Full build, then in a temporary repo: `init`, `status`, `setup --dry-run`, `doctor`, `validate`, `ready`, `claim`, `record-qa`, `complete`, and idempotent rerun |
 
 ### What the automated checks cover
 
 - Naming: `hypercoop` crate/binary, `serverInfo.name = "hypercoop"`, `.hypercoop/` state directory, `hc/tXXX` branches, GPL-3.0 `LICENSE`, preserved `Helix128/hypercoop` history, zero `hyperfactory` user-facing identifiers.
-- Phase 1 (discovery and blind A/B): `PRD.md` (`AC-XXX`), `ARCHITECTURE.md`, `TASKS.md` (`depends:`, `files:`, `class:`), and `ab-eval` / `evaluate_ab` two-order consistency, tie resolution, disqualification on material errors, and `.hypercoop/decisions/<ID>.json` persistence.
+- Phase 1 (discovery): `PRD.md` (`AC-XXX`), `ARCHITECTURE.md`, and `TASKS.md` (`depends:`, `files:`, `class:`).
 - Phase 2 (adaptive `dispatch`): `S+V` fast path (`effective_cap = 1`) for small/coupled/sequential/empty-`files:`/`quota` `impl` DAGs; `ParallelWaves` (`2..=4`, `producer_to_consumer`) for disjoint explicit-`files:` `impl` waves; `research` / `read-only` capped up to `12..=16` (bounded by `client_limit`), `cheapest_viable` model, `fresh_clean` context, `no_heavy_fork: true`, `.hypercoop/artifacts/<TASK_ID>.md`, and strong model reservation for synthesis. Plan advice (AC-035): `impl` QA `standard`, escalation `strong`, effort `medium`; `research` effort `medium` with sampled, delta QA at `cheapest_viable`. The lead chooses per spawn (AC-067), `record-qa` returns `step_up` (AC-068), and usage keeps the `reason` (AC-069).
-- AC-036 to AC-042: `tests/role_briefs.rs` pins the `qa-auditor` literal-evidence, discovery grill mode (`.hypercoop/interview/<slug>.md`) and wave handoff (`.hypercoop/handoff/wave-N.md`) phrases; parser tests cover `milestone:` and `boost: N` (1..=3, impl only); `tests/ab_eval_and_dispatch.rs` asserts `boost_tasks`; `tests/graph.rs` snapshots `hypercoop graph`; `tests/dashboard_graph.rs` covers dashboard lanes, edges and null QA and usage values shown as `n/d`.
+- AC-036 to AC-042: `tests/role_briefs.rs` pins the `qa-auditor` literal-evidence, discovery grill mode (`.hypercoop/interview/<slug>.md`) and wave handoff (`.hypercoop/handoff/wave-N.md`) phrases; parser tests cover `milestone:` and `boost: N` (1..=3, impl only); `tests/dispatch.rs` asserts `boost_tasks`; `tests/graph.rs` snapshots `hypercoop graph`; `tests/dashboard_graph.rs` covers dashboard lanes, edges and null QA and usage values shown as `n/d`.
 - AC-070 to AC-074: `tests/role_briefs.rs` pins the clarify-first rule, the coverage map without a question limit, the first-project questions and the area tree; an emitter test pins the one-line rule in the managed blocks; `tests/graph.rs` covers `graph --format tree`; `tests/dashboard_graph.rs` covers the Tree view.
 - AC-075 to AC-080: `tests/role_briefs.rs` pins the confirmation, explanations, lessons, prototype and expert-practice phrases and the rule word limits; an emitter test pins the confirmation line in the managed blocks; `tests/worktree_gate.rs` and `tests/research_guard.rs` cover `docs/LESSONS.md`; `init` tests cover the renamed `hypercoop-discovery` skill and the cleanup of the old one.
 - Phase 3 (QA isolation, integration gate, usage, and config coexistence):
@@ -48,7 +48,7 @@ Real AI clients (`claude`, `codex`, `agy`, `opencode`) are never run headlessly 
    - Run `hypercomp install codex` (from `hypercompact/`) and `hypercoop init --target codex && hypercoop setup --target codex --local`.
    - Confirm `hypercoop doctor --target codex` reports `complete`, `MCP: registered`, and `hypercompact (hypercomp): available`.
 2. Interactive workflow in `codex`:
-   - Invoke `$hypercoop-discovery` with a vague request, confirm it keeps asking until the coverage map is clear (dialog in Plan mode, numbered chat questions otherwise), and (for an architectural trade-off) confirm blind two-order A/B evaluation via `evaluate_ab` saves `.hypercoop/decisions/<ID>.json`.
+   - Invoke `$hypercoop-discovery` with a vague request, confirm it keeps asking until the coverage map is clear (dialog in Plan mode, numbered chat questions otherwise).
    - Confirm `architect` runs read-only without terminal commands.
    - Run an `impl` wave via `dispatch_plan` / `claim_task`, verify `hypercomp` folds noisy test output and `hypercomp show <REF_ID>` recovers it from both the worktree and main repo root after merge, and verify `qa-auditor` completes via `get_qa_packet` -> `record_qa` -> `complete_task`.
 

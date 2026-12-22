@@ -18,7 +18,6 @@ use std::{
 
 use emitters::Target;
 use hypercoop::{
-    ab_eval::{self, AbEvalRequest},
     config::{self, DispatchPriority, WorkflowMode},
     dispatch::{self, ClientKind, DispatchOptions},
     graph,
@@ -36,8 +35,6 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop mode [<auto|strict>]
      hypercoop dispatch [--client <codex|claude|opencode|agy>] [--client-limit <N>] [--priority <balanced|time|quota>] [--impl-max <N>] [--research-max <N>] [--json]
      hypercoop graph [--format <mermaid|tree>] [--edges depends,files,ac,state (mermaid only)]
-     hypercoop ab-eval [--save] [--json]
-     hypercoop ab-eval show <DECISION_ID> [--json]
      hypercoop ready [--max <N>] [--json]
      hypercoop claim <TASK_ID> [--owner <name>] [--no-worktree] [--allow-overlap] [--json]
      hypercoop qa-packet <TASK_ID> [--json]
@@ -64,7 +61,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
 
 --qa-passed attests that QA passed for the integrated task commit.";
 
-const SUBCOMMANDS: [&str; 24] = [
+const SUBCOMMANDS: [&str; 23] = [
     "serve",
     "session",
     "admin",
@@ -75,7 +72,6 @@ const SUBCOMMANDS: [&str; 24] = [
     "mode",
     "dispatch",
     "graph",
-    "ab-eval",
     "ready",
     "claim",
     "qa-packet",
@@ -208,7 +204,6 @@ fn main() -> ExitCode {
         "mode" => run_mode(rest),
         "dispatch" => run_dispatch(rest),
         "graph" => run_graph(rest),
-        "ab-eval" => run_ab_eval(rest),
         "ready" => run_ready(rest),
         "claim" => run_claim(rest),
         "qa-packet" => run_qa_packet(rest),
@@ -433,89 +428,6 @@ fn run_dispatch(mut args: &[OsString]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => domain_or_config_error(&error),
-    }
-}
-
-fn run_ab_eval(mut args: &[OsString]) -> ExitCode {
-    if args.first().and_then(|s| s.to_str()) == Some("show") {
-        args = &args[1..];
-        let mut decision_id: Option<String> = None;
-        let mut json = false;
-        while let Some((arg, rest)) = args.split_first() {
-            args = rest;
-            match arg.to_str() {
-                Some("--json") if !json => json = true,
-                Some(positional) if !positional.starts_with('-') && decision_id.is_none() => {
-                    decision_id = Some(positional.to_owned());
-                }
-                _ => return usage_error(),
-            }
-        }
-        let Some(decision_id) = decision_id else {
-            return usage_error();
-        };
-        return match ab_eval::load_decision(Path::new("."), &decision_id) {
-            Ok(Some(outcome)) => {
-                print_ab_outcome(&outcome, json);
-                ExitCode::SUCCESS
-            }
-            Ok(None) => {
-                eprintln!("decision '{decision_id}' not found");
-                ExitCode::FAILURE
-            }
-            Err(error) => domain_or_config_error(&error),
-        };
-    }
-
-    let mut save = false;
-    let mut json = false;
-    while let Some((arg, rest)) = args.split_first() {
-        args = rest;
-        match arg.to_str() {
-            Some("--save") if !save => save = true,
-            Some("--json") if !json => json = true,
-            _ => return usage_error(),
-        }
-    }
-
-    let mut raw = String::new();
-    if let Err(err) = io::stdin().lock().read_to_string(&mut raw) {
-        eprintln!("ab-eval: failed to read stdin: {err}");
-        return ExitCode::from(2);
-    }
-    let request: AbEvalRequest = match serde_json::from_str(&raw) {
-        Ok(req) => req,
-        Err(err) => {
-            eprintln!("ab-eval: invalid request JSON: {err}");
-            return ExitCode::from(2);
-        }
-    };
-
-    match ab_eval::evaluate(Path::new("."), &request, save) {
-        Ok(outcome) => {
-            print_ab_outcome(&outcome, json);
-            ExitCode::SUCCESS
-        }
-        Err(error) => domain_or_config_error(&error),
-    }
-}
-
-fn print_ab_outcome(outcome: &ab_eval::AbEvalOutcome, json: bool) {
-    if json {
-        println!("{}", serde_json::to_string_pretty(outcome).unwrap());
-    } else {
-        println!(
-            "decision {}: verdict={}, order_consistent={}",
-            outcome.id, outcome.final_verdict, outcome.order_consistent
-        );
-        println!("topic: {}", outcome.topic);
-        println!("reason: {}", outcome.reason);
-        if let Some(scores) = outcome.averaged_scores {
-            println!("averaged_scores: A={:.2}, B={:.2}", scores.a, scores.b);
-        }
-        if let Some(path) = &outcome.saved_path {
-            println!("saved: {path}");
-        }
     }
 }
 

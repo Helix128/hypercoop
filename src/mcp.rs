@@ -12,7 +12,6 @@ use std::{
 };
 
 use hypercoop::{
-    ab_eval::{self, AbEvalRequest},
     config::{self, DispatchPriority, WorkflowMode},
     contracts::{ApprovalState, Inspection, approval_state, inspect_project},
     dispatch::{self, ClientKind, DispatchOptions},
@@ -65,7 +64,6 @@ const VALIDATE_SPECS: &str = "validate_specs";
 const GET_NEXT_TASK: &str = "get_next_task";
 const GET_READY_TASKS: &str = "get_ready_tasks";
 const DISPATCH_PLAN: &str = "dispatch_plan";
-const EVALUATE_AB: &str = "evaluate_ab";
 const CLAIM_TASK: &str = "claim_task";
 const GET_QA_PACKET: &str = "get_qa_packet";
 const RECORD_QA: &str = "record_qa";
@@ -761,57 +759,6 @@ fn list_tools() -> Value {
             "annotations": {"readOnlyHint": true}
         },
         {
-            "name": EVALUATE_AB,
-            "description": "Evaluate an isolated two-order blind A/B decision and optionally persist it.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["request"],
-                "properties": {
-                    "root": root_property_schema(),
-                    "save": {"type": "boolean", "default": false},
-                    "request": {
-                        "type": "object",
-                        "required": ["id", "topic", "criteria", "evidence_packet", "position_a", "position_b", "judging"],
-                        "properties": {
-                            "id": {"type": "string", "minLength": 1},
-                            "topic": {"type": "string", "minLength": 1},
-                            "criteria": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
-                            "evidence_packet": {"type": "string", "minLength": 1},
-                            "position_a": {"type": "object"},
-                            "position_b": {"type": "object"},
-                            "judging": {"type": "object"}
-                        }
-                    }
-                },
-                "additionalProperties": false
-            },
-            "outputSchema": {
-                "type": "object",
-                "required": [
-                    "schema_version", "id", "topic", "criteria", "position_a_label",
-                    "position_b_label", "order_ab", "order_ba", "final_verdict",
-                    "order_consistent", "reason", "evaluated_at"
-                ],
-                "properties": {
-                    "schema_version": {"type": "integer", "minimum": 1},
-                    "id": {"type": "string"},
-                    "topic": {"type": "string"},
-                    "criteria": {"type": "array", "items": {"type": "string"}},
-                    "position_a_label": {"type": "string"},
-                    "position_b_label": {"type": "string"},
-                    "order_ab": {"type": "object"},
-                    "order_ba": {"type": "object"},
-                    "final_verdict": {"enum": ["A", "B", "tie"]},
-                    "order_consistent": {"type": "boolean"},
-                    "averaged_scores": {"type": ["object", "null"]},
-                    "reason": {"type": "string"},
-                    "saved_path": {"type": ["string", "null"]},
-                    "evaluated_at": {"type": "integer", "minimum": 0}
-                }
-            },
-            "annotations": {"readOnlyHint": false}
-        },
-        {
             "name": GET_QA_PACKET,
             "description": "Build an isolated QA audit packet (AC-XXX criteria, diff/artifact, and test hints; no worker traces).",
             "inputSchema": {
@@ -1369,17 +1316,6 @@ fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> Rp
                 },
             ))
         }
-        EVALUATE_AB => {
-            reject_unknown_keys(args, &["root", "save", "request"])?;
-            let root = checked_root(args)?;
-            let save = optional_bool(args, "save", false, "save must be a boolean")?;
-            let req_val = args
-                .get("request")
-                .ok_or_else(|| rpc_invalid("request is required"))?;
-            let req: AbEvalRequest = serde_json::from_value(req_val.clone())
-                .map_err(|err| rpc_invalid(format!("invalid ab_eval request: {err}")))?;
-            to_tool_result(ab_eval::evaluate(root, &req, save))
-        }
         GET_QA_PACKET => {
             reject_unknown_keys(args, &["root", "task_id"])?;
             let root = checked_root(args)?;
@@ -1848,7 +1784,7 @@ mod tests {
         }))
         .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 16);
 
         let expected = [
             (VALIDATE_SPECS, true),
@@ -1859,7 +1795,6 @@ mod tests {
             (COMPLETE_TASK, false),
             (RELEASE_TASK, false),
             (DISPATCH_PLAN, true),
-            (EVALUATE_AB, false),
             (GET_QA_PACKET, true),
             (RECORD_USAGE, false),
             ("open_dashboard", false),
@@ -2052,32 +1987,6 @@ mod tests {
 
         let bad_dispatch = call(DISPATCH_PLAN, json!({"root": root, "impl_max": 9}));
         assert_eq!(bad_dispatch["error"]["code"], -32602);
-
-        // evaluate_ab
-        let ab = call(
-            EVALUATE_AB,
-            json!({
-                "root": root,
-                "save": true,
-                "request": {
-                    "id": "DEC-MCP-1",
-                    "topic": "Pick parser",
-                    "criteria": ["Speed", "Safety"],
-                    "evidence_packet": "Neutral comparison",
-                    "position_a": {"label": "A", "summary": "Parser A", "isolated": true},
-                    "position_b": {"label": "B", "summary": "Parser B", "isolated": true},
-                    "judging": {
-                        "order_ab": {"winner": "A", "rationale": "A wins"},
-                        "order_ba": {"winner": "A", "rationale": "A still wins"}
-                    }
-                }
-            }),
-        );
-        assert_eq!(ab["result"]["structuredContent"]["final_verdict"], "A");
-        assert_eq!(
-            ab["result"]["structuredContent"]["saved_path"],
-            ".hypercoop/decisions/DEC-MCP-1.json"
-        );
 
         // claim + get_qa_packet + record_qa with evidence_refs & usage + record_usage
         call(

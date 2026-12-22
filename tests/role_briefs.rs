@@ -428,3 +428,38 @@ fn always_loaded_rules_stay_short() {
         assert!(words <= limit, "{suffix} has {words} words");
     }
 }
+
+#[test]
+fn shipped_guidance_and_current_docs_have_no_ab_evaluation() {
+    fn walk(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                walk(&entry.unwrap().path(), files);
+            }
+        } else {
+            files.push(path.to_owned());
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for path in [
+        "blueprints",
+        "README.md",
+        "ARCHITECTURE.md",
+        "ACCEPTANCE.md",
+        "CONTRIBUTING.md",
+        "docs/workflows.md",
+    ] {
+        walk(&root.join(path), &mut files);
+    }
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for mention in ["ab-eval", "ab_eval", "evaluate_ab", "A/B"] {
+            assert!(
+                !text.contains(mention),
+                "{} mentions {mention}",
+                file.display()
+            );
+        }
+    }
+}

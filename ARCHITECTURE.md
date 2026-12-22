@@ -1,6 +1,6 @@
 # Architecture
 
-Hypercoop is a single Rust binary and library (`hypercoop`, Rust 2024 edition). It owns the durable workflow state and does the contract validation, adaptive DAG dispatch, blind A/B evaluation, isolated QA packets, `git merge-tree` integration gating, and per-task usage accounting. It also serves MCP over stdio with JSON-RPC 2.0 (`hypercoop mcp`, `serverInfo.name = "hypercoop"`).
+Hypercoop is a single Rust binary and library (`hypercoop`, Rust 2024 edition). It owns the durable workflow state and does the contract validation, adaptive DAG dispatch, isolated QA packets, `git merge-tree` integration gating, and per-task usage accounting. It also serves MCP over stdio with JSON-RPC 2.0 (`hypercoop mcp`, `serverInfo.name = "hypercoop"`).
 
 The AI clients (Codex, Claude Code, Antigravity (`agy`), and OpenCode) own the interactive conversation, their native subagents, and sandbox and permission enforcement. Hypercoop does not replace any of that. Underneath, Hypercompact (`hypercomp`, written in Go) runs as Layer 0. It folds noisy command and test output and exposes the original as recoverable evidence (`hypercomp show <REF_ID> --dir <ROOT>`), including across Git worktrees.
 
@@ -13,7 +13,6 @@ The AI clients (Codex, Claude Code, Antigravity (`agy`), and OpenCode) own the i
 - `contracts.rs` validates `docs/PRD.md`, `docs/ARCHITECTURE.md`, and `docs/TASKS.md`. It checks H2 ordering, ignores code fences and comments, requires every `AC-XXX` to be covered, requires `depends:` to be acyclic, and provides `resolve_criteria`. The contract SHA-256 hash ignores eligible `- [ ]` / `- [x]` checkboxes in `docs/TASKS.md`, so ticking a task does not invalidate an approval.
 - `specs.rs` parses the tasks in `docs/TASKS.md`: `TXXX`, `depends:`, `accepts:`, and optional `files:` and `class: impl|research|read-only` in either order. It also holds the pure path-prefix check `files_overlap`, class-aware conflict detection (`tasks_conflict_for_class`), topological wave decomposition (`compute_waves`), and `critical_path_len`.
 - `config.rs` loads and validates `.hypercoop/config.toml`. The fields are `schema_version = 1`, `mode`, `max_parallel`, `max_qa_retries`, `worktree_dir`, `impl_max_parallel` (`1..=4`), `research_max_parallel` (`1..=16`), `dispatch_priority` (`balanced|time|quota`), an optional `client_concurrency_limit`, and an optional `integration_test_cmd`. Unknown fields are rejected (`#[serde(deny_unknown_fields)]`), and so are symlinks.
-- `ab_eval.rs` is the Phase 1 blind A/B decision engine (`AbEvalRequest` to `AbEvalOutcome`). Both candidate positions must have `isolated: true` and distinct summaries, and there must be judgments in both the `(A, B)` and `(B, A)` orders. If the two orders disagree, the result is a tie, or the winning candidate has a material error, the outcome becomes `tie`. The record is written atomically to `.hypercoop/decisions/<ID>.json`.
 - `dispatch.rs` is the Phase 2 adaptive DAG gate (`dispatch_plan`, `analyze_dag`). For `Impl` tasks it chooses between the `S+V` sequential fast path and `ParallelWaves`, capped at `2..=4` workers in `producer_to_consumer` order. It treats `Impl` tasks with empty `files:` and dependency hubs above 40% conservatively. For `Research` tasks the cap is `1..=16`, bounded by `client_concurrency_limit` and by `quota` priority. They use the `cheapest_viable` model and a `fresh_clean` context with `no_heavy_fork: true`, and their output contract is `.hypercoop/artifacts/<TASK_ID>.md`. The strong tier is reserved for synthesis. The plan's `delegation` block lists the reasons for going one step above a starting point, and `record_qa` in `state.rs` computes `step_up` from the failure count.
 - `state.rs` implements the task lifecycle: `ready_overview`, `claim_task`, `qa_packet`, `record_qa_with_evidence`, `complete_task_with_gate`, and `release_task`. It enforces per-task lock files (`.hypercoop/tasks/<TASK_ID>.lock`) and validates `HypercompactEvidenceRef` (`parse_hc_ref_spec`, `validate_hc_ref`, and an optional `verify_hc_ref`). It strips worker traces and owners from `QaAuditPacket`. For `Research` tasks it skips worktrees and merges and requires a non-empty regular `.hypercoop/artifacts/<TASK_ID>.md`. It enforces `QaPassed` before a task can complete.
 - `worktree.rs` manages the isolated task worktrees (`.hypercoop/worktrees/<TASK_ID>` on branch `hc/<task_id>`) and the entries in `<git-common-dir>/info/exclude`. It takes the repo-level `.hypercoop/integration.lock` and detects conflicts with `git -c merge.renames=false merge-tree --write-tree --name-only -z --no-messages`. It runs the integration tests in a detached `_gate_<TASK_ID>` worktree before updating `main`, then does a `merge --no-ff` and cleans up.
@@ -24,7 +23,7 @@ The AI clients (Codex, Claude Code, Antigravity (`agy`), and OpenCode) own the i
 
 - `init.rs` and `emitters/{mod,codex,claude,agy,opencode}.rs` write the managed block in `AGENTS.md` and `CLAUDE.md` between `<!-- BEGIN hypercoop --> ... <!-- END hypercoop -->` and leave the rest of those files alone. The full workflow rules go to `.agents/rules/workflow.md` and `.claude/rules/workflow.md`, together with native agent profiles and skills. With `--global`, `init` writes the same rules, skills and profiles under the home directory (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.agents/skills`) and skips the contracts and project config; `setup --global` registers the MCP server per client, and `~/.claude.json` is the user-scope file for Claude Code.
 - `setup.rs` and `doctor.rs` configure each client's MCP server and subagent limits (`codex`, `claude`, `agy`, `opencode`) while preserving Hypercompact blocks, hooks, and plugins. `hypercoop doctor` is read-only and reports on the environment, with advisory detection of `hypercomp`.
-- `mcp.rs` is the stdio JSON-RPC 2.0 MCP server (protocol version `2025-11-25`). It exposes 11 tools: `validate_specs`, `get_next_task`, `get_ready_tasks`, `claim_task`, `record_qa`, `complete_task`, `release_task`, `dispatch_plan`, `evaluate_ab`, `get_qa_packet`, `record_usage`.
+- `mcp.rs` is the stdio JSON-RPC 2.0 MCP server (protocol version `2025-11-25`). Its contract tools are `validate_specs`, `get_next_task`, `get_ready_tasks`, `claim_task`, `record_qa`, `complete_task`, `release_task`, `dispatch_plan`, `get_qa_packet`, `record_usage`.
 - `approval.rs`, `status.rs`, and `optimize.rs` handle contract validation and approval, workspace and usage status reporting, and advisory optimization (CoW filesystem, shared cache, prunable worktrees).
 
 ---
@@ -38,7 +37,7 @@ The AI clients (Codex, Claude Code, Antigravity (`agy`), and OpenCode) own the i
 ├── tasks/<TASK_ID>.json # Git-excluded per-task state & QA reports
 ├── worktrees/<TASK_ID>/ # Git-excluded isolated impl worktrees (hc/<task_id>)
 ├── artifacts/<TASK_ID>.md # Git-excluded research worker findings
-├── decisions/<ID>.json  # Git-excluded frozen blind A/B decision records
+├── decisions/          # Git-excluded records saved by earlier versions
 ├── usage/<TASK_ID>.json # Git-excluded per-task token/USD/quota ledgers
 └── integration.lock     # Git-excluded RAII lock serializing merge-tree gate
 ```
@@ -53,7 +52,7 @@ Planning is read-only and QA is isolated. The `architect` agent has read-only ac
 
 Hypercoop never starts an AI client. It does not spawn `claude`, `codex`, `agy`, `opencode`, or any other external LLM binary.
 
-Writes are atomic and symlinks are rejected. Every write of state, config, approval, usage, decisions, and client config checks the parent directories for symlinks and goes through `tempfile::NamedTempFile`.
+Writes are atomic and symlinks are rejected. Every write of state, config, approval, usage, and client config checks the parent directories for symlinks and goes through `tempfile::NamedTempFile`.
 
 Integration is guarded. Before touching `main`, `merge_task_branch_gated` checks that the worktree is clean, that `main` is clean (excluding `docs/TASKS.md` when the merged branch does not modify it), that `MERGE_HEAD` is absent, and that `git merge-tree` reports no conflict. It then runs the optional detached `_gate_<TASK_ID>` tests.
 
@@ -65,7 +64,6 @@ The CLI command and the MCP tool behind each workflow step, for reference when r
 
 | Step | CLI | MCP tool |
 | --- | --- | --- |
-| Blind A/B evaluation | `hypercoop ab-eval --save` | `evaluate_ab` |
 | Contract validation | `hypercoop validate` | `validate_specs` |
 | Human approval (`strict` mode) | `hypercoop approve` | none |
 | Dispatch plan | `hypercoop dispatch` | `dispatch_plan` |
