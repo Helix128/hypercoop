@@ -111,7 +111,7 @@ pub fn check(root: &Path) -> Vec<Warning> {
     // Any mention counts, so a form of link that is not read here never looks missing.
     if let Some(index) = index {
         for name in names.iter().filter(|name| *name != INDEX) {
-            if !index.contains(name.as_str()) {
+            if !mentions(&index, name) {
                 let file = format!("{DIR}/{name}");
                 out.push(warning(&file, 1, "INDEX.md does not link this page"));
             }
@@ -386,10 +386,19 @@ fn exists(
     true
 }
 
+/// Whether the text names the file, and not one whose name only ends the same way.
+fn mentions(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        !before.is_some_and(|c| c.is_alphanumeric() || "-_.".contains(c))
+    })
+}
+
 /// Index lines such as `- **Term**: meaning`.
 fn duplicate_terms(file: &str, lines: &[(usize, &str, String)], out: &mut Vec<Warning>) {
     let mut seen = HashMap::new();
-    let entry = |line| list_item(str::trim_start(line))?.strip_prefix("**");
+    // Indented items describe the term above them.
+    let entry = |line| list_item(line)?.strip_prefix("**");
     for (number, raw, visible) in lines {
         let Some((term, _)) = entry(visible)
             .and(entry(raw))

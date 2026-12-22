@@ -123,6 +123,23 @@ fn each_problem_is_reported_with_file_and_line() {
 }
 
 #[test]
+fn similar_page_names_and_sub_items_are_told_apart() {
+    let dir = project(&[
+        (
+            "docs/glossary/INDEX.md",
+            "- **Merge gate**: a. [More](merge-gate.md)\n  - **Example**: one\n- **Lane**: b. [More](./lane.md)\n  - **Example**: two\n",
+        ),
+        ("docs/glossary/merge-gate.md", "text\n"),
+        ("docs/glossary/gate.md", "text\n"),
+        ("docs/glossary/lane.md", "text\n"),
+    ]);
+    assert_eq!(
+        warnings(dir.path()),
+        ["docs/glossary/gate.md:1: INDEX.md does not link this page"]
+    );
+}
+
+#[test]
 fn pages_without_an_index_and_unreadable_pages_are_reported() {
     let dir = project(&[("docs/glossary/wave.md", "text\n")]);
     assert_eq!(
