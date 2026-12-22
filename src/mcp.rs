@@ -71,6 +71,14 @@ const RECORD_USAGE: &str = "record_usage";
 const COMPLETE_TASK: &str = "complete_task";
 const RELEASE_TASK: &str = "release_task";
 
+/// Listed only once a linked project has been seen; calling them by name always works.
+const LINKED_TOOLS: [&str; 4] = [
+    "session_create",
+    "session_join",
+    "session_plan",
+    "session_progress",
+];
+
 /// How long a trust prompt may stay open before the tool call fails.
 const ELICIT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -83,6 +91,10 @@ struct Context {
     elicitation: bool,
     deadline: Duration,
     next_elicit: u64,
+    /// A linked project has been seen on this connection.
+    linked: bool,
+    /// A `tools/list` answered with the short list and no change has been announced since.
+    listed_short: bool,
 }
 
 impl Context {
@@ -109,6 +121,8 @@ pub fn run() -> io::Result<()> {
         elicitation: false,
         deadline: ELICIT_TIMEOUT,
         next_elicit: 0,
+        linked: false,
+        listed_short: false,
     };
     while let Ok(line) = context.input.recv() {
         let response = match serde_json::from_slice(&line?) {
@@ -117,6 +131,11 @@ pub fn run() -> io::Result<()> {
         };
         if let Some(response) = response {
             context.send(&response)?;
+            if context.linked && std::mem::take(&mut context.listed_short) {
+                context.send(
+                    &json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}),
+                )?;
+            }
         }
     }
     Ok(())
@@ -143,6 +162,8 @@ fn respond(message: &Value) -> Option<Value> {
             elicitation: false,
             deadline: ELICIT_TIMEOUT,
             next_elicit: 0,
+            linked: false,
+            listed_short: false,
         },
         message,
     )
@@ -171,8 +192,20 @@ fn respond_in(context: &mut Context, message: &Value) -> Option<Value> {
                 context.elicitation = supports_elicitation(result, params);
             }),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(list_tools()),
-            "tools/call" => call_tool(context, params),
+            "tools/list" => {
+                context.linked = context.linked || SharedSession::is_linked(Path::new("."));
+                context.listed_short = !context.linked;
+                Ok(list_tools(context.linked))
+            }
+            "tools/call" => {
+                let result = call_tool(context, params);
+                if !context.linked {
+                    let empty_args = Map::new();
+                    let args = params["arguments"].as_object().unwrap_or(&empty_args);
+                    context.linked = checked_root(args).is_ok_and(SharedSession::is_linked);
+                }
+                result
+            }
             _ => Err((-32601, Cow::Borrowed("Method not found"))),
         }
     };
@@ -379,7 +412,7 @@ fn initialize(params: &Value) -> RpcResult {
     }
     Ok(json!({
         "protocolVersion": version,
-        "capabilities": {"tools": {}},
+        "capabilities": {"tools": {"listChanged": true}},
         "serverInfo": {"name": "hypercoop", "version": env!("CARGO_PKG_VERSION")}
     }))
 }
@@ -486,7 +519,7 @@ fn task_record_schema() -> Value {
     })
 }
 
-fn list_tools() -> Value {
+fn list_tools(linked: bool) -> Value {
     let root_only_input = json!({
         "type": "object",
         "properties": {
@@ -925,13 +958,19 @@ fn list_tools() -> Value {
     }));
     result["tools"].as_array_mut().unwrap().push(json!({
         "name": "session_connect",
-        "description": "Preferred interactive way to create (Linux) or join a shared session. Pass action, project root and HTTPS server origin. The human verifies the destination and enters the session name, owner and secret in a temporary local browser form. Never ask for secrets in chat. Returns promptly. Keep this MCP process running and check action=status using the same root after the user submits. Avoid rapid polling. The form expires in three minutes.",
+        "description": "Preferred interactive way to create (Linux) or join a shared session. Pass action, project root and HTTPS server origin. The human verifies the destination and enters the session name, owner and secret in a temporary local browser form. Never ask for secrets in chat. Returns promptly. Keep this MCP process running and check action=status using the same root after the user submits. Avoid rapid polling. The form expires in three minutes. If your client does not refresh its tool list or has no browser, the terminal commands are `hypercoop session create`, `hypercoop session join`, `hypercoop session plan` and `hypercoop session progress`.",
         "inputSchema": {"type":"object", "required":["action"], "additionalProperties":false,
             "properties":{"action":{"type":"string","enum":["create","join","status"]},
                 "root":root_property_schema(), "server":{"type":"string","minLength":1,"description":"Required for create and join. HTTPS origin, or HTTP on loopback only."}}},
         "outputSchema":{"type":"object","required":["status"],"properties":{"status":{"type":"string","enum":["pending","connected","cancelled","expired","failed","idle"]}}},
         "annotations":{"readOnlyHint":false}
     }));
+    if !linked {
+        result["tools"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|tool| !LINKED_TOOLS.iter().any(|name| tool["name"] == *name));
+    }
     result
 }
 
@@ -1681,6 +1720,8 @@ mod tests {
             elicitation: false,
             deadline: Duration::from_millis(10),
             next_elicit: 0,
+            linked: false,
+            listed_short: false,
         };
         let params = json!({"name": "session_create", "arguments": {
             "server": "https://example.test", "name": "t", "owner": "o",
@@ -1777,13 +1818,16 @@ mod tests {
 
     #[test]
     fn tools_list_exposes_tools_with_schemas_and_hints() {
-        let resp = respond(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list"
-        }))
-        .unwrap();
-        let tools = resp["result"]["tools"].as_array().unwrap();
+        // Called directly: what `tools/list` answers depends on the developer's machine.
+        let short = list_tools(false);
+        let short = short["tools"].as_array().unwrap();
+        assert_eq!(short.len(), 12);
+        for name in LINKED_TOOLS {
+            assert!(short.iter().all(|tool| tool["name"] != name), "{name}");
+        }
+        assert!(short.iter().any(|tool| tool["name"] == "session_connect"));
+        let full = list_tools(true);
+        let tools = full["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 16);
 
         let expected = [
@@ -2111,6 +2155,8 @@ mod tests {
             elicitation: true,
             deadline: Duration::from_millis(100),
             next_elicit: 0,
+            linked: false,
+            listed_short: false,
         };
         let keep = open.then_some(sender);
         let approved = elicit_trust(&mut context, "https://sessions.example");
@@ -2156,6 +2202,8 @@ mod tests {
             elicitation: false,
             deadline: Duration::from_millis(100),
             next_elicit: 0,
+            linked: false,
+            listed_short: false,
         };
         assert!(!elicit_trust(&mut context, "https://sessions.example"));
         assert!(sink.lines().is_empty());
@@ -2196,6 +2244,8 @@ mod tests {
             elicitation: true,
             deadline: Duration::from_secs(5),
             next_elicit: 0,
+            linked: false,
+            listed_short: false,
         };
         assert!(!elicit_trust(&mut context, "https://sessions.example"));
         let out = sink.lines();

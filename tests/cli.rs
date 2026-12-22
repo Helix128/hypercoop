@@ -856,6 +856,22 @@ impl McpClient {
         }
     }
 
+    fn link(&self, root: &Path) {
+        use sha2::{Digest, Sha256};
+        let output = git(
+            root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        let common = std::str::from_utf8(&output.stdout).unwrap().trim_end();
+        let name: String = Sha256::digest(common.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let sessions = self._config.path().join("hypercoop/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(sessions.join(format!("{name}.json")), "{}").unwrap();
+    }
+
     fn send(&mut self, line: &str) {
         use std::io::Write;
         let input = self.input.as_mut().unwrap();
@@ -947,7 +963,10 @@ fn mcp_handshake_lists_schemas_and_recovers_from_protocol_errors() {
     use serde_json::json;
 
     let root = tempfile::tempdir().unwrap();
+    assert_git_success(git(root.path(), &["init"]));
     let mut client = McpClient::start(root.path());
+    // A linked project lists every tool; the link only has to exist.
+    client.link(root.path());
     client.initialize();
     let list = client.request(2, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
@@ -1855,7 +1874,7 @@ fn mcp_full_seven_tool_lifecycle() {
     client.initialize();
 
     let list = client.request(2, "tools/list", json!({}));
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 12);
 
     // Auto mode validate_specs -> can_proceed = true.
     assert_eq!(
