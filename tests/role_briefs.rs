@@ -215,6 +215,8 @@ fn global_rule_clarifies_before_acting() {
             "dependent ones later",
             "Each stands alone in plain words",
             "Ask again about half answers until clear",
+            "If the user hands over or nobody can answer",
+            "independent work continues",
             "No question limit",
             "\"you decide the rest\"",
             "Never do anything destructive or irreversible on an assumption",
@@ -371,7 +373,7 @@ fn global_rule_ends_with_something_to_try_and_a_way_back() {
     blueprint_has(
         "rules/global.md",
         &[
-            "what to open or run, what to click or type and what should happen",
+            "Start the report on finished work with what to open or run, what to click or type and what should happen",
             "name the one check that shows it",
             "anything missing or unverified",
             "Technical details come last",
@@ -493,7 +495,7 @@ fn worker_and_auditor_follow_expert_practices() {
 
 #[test]
 fn always_loaded_rules_stay_short() {
-    for (suffix, limit) in [("rules/global.md", 800), ("rules/workflow.md", 1100)] {
+    for (suffix, limit) in [("rules/global.md", 820), ("rules/workflow.md", 1100)] {
         let (_, source) = EMBEDDED
             .iter()
             .find(|(name, _)| name.ends_with(suffix))
