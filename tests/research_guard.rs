@@ -329,3 +329,46 @@ fn symlinked_tasks_md_hashes_link_target() {
         .collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn lessons_may_change_in_any_way_during_research() {
+    // Untracked.
+    let d = repo();
+    let r = d.path();
+    claim_and_pass(r);
+    write_artifact(r);
+    fs::write(r.join("docs/LESSONS.md"), "- a\n").unwrap();
+    complete_task(r, "T001", true, false).unwrap();
+
+    // Tracked: modified, then staged.
+    for staged in [false, true] {
+        let d = repo();
+        let r = d.path();
+        fs::write(r.join("docs/LESSONS.md"), "- a\n").unwrap();
+        git(r, &["add", "docs/LESSONS.md"]);
+        git(r, &["commit", "-m", "lessons"]);
+        claim_and_pass(r);
+        write_artifact(r);
+        fs::write(r.join("docs/LESSONS.md"), "- b\n").unwrap();
+        if staged {
+            git(r, &["add", "docs/LESSONS.md"]);
+        }
+        complete_task(r, "T001", true, false).unwrap();
+    }
+}
+
+#[test]
+fn old_snapshot_with_lessons_does_not_fail_the_task() {
+    let d = repo();
+    let r = d.path();
+    fs::write(r.join("docs/LESSONS.md"), "- a\n").unwrap();
+    claim_and_pass(r);
+    let path = r.join(".hypercoop/tasks/T001.json");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["tree_snapshot"]["docs/LESSONS.md"] =
+        serde_json::json!({"status": "??", "sha256": "0".repeat(64)});
+    fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+    write_artifact(r);
+    complete_task(r, "T001", true, false).unwrap();
+}

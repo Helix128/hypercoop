@@ -561,7 +561,10 @@ fn ensure_main_safe_to_merge(root: &Path, main_head: &str, branch: &str) -> Resu
         let allowed_workflow_state = xy == " M"
             && matches!(
                 path,
-                "docs/TASKS.md" | ".hypercoop/config.toml" | ".hypercoop/approval.toml"
+                "docs/TASKS.md"
+                    | "docs/LESSONS.md"
+                    | ".hypercoop/config.toml"
+                    | ".hypercoop/approval.toml"
             )
             && !branch_changed.contains(path);
         if !allowed_workflow_state {
