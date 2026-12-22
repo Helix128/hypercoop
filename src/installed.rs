@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -104,19 +104,7 @@ pub fn save(home: &Path, record: &Record) -> Result<(), String> {
             Err(error) => return Err(fail(error)),
         }
     }
-    // Session credentials share this folder and require it to be private.
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = fs::DirBuilder::new();
-    fs::create_dir_all(folder.parent().unwrap()).map_err(fail)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(folder) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(fail(error)),
-        _ => {}
-    }
+    private_folder(folder).map_err(fail)?;
     let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(fail)?;
     serde_json::to_writer_pretty(&mut temporary, record)
         .map_err(io::Error::from)
@@ -124,6 +112,54 @@ pub fn save(home: &Path, record: &Record) -> Result<(), String> {
         .map_err(fail)?;
     temporary
         .persist(&path)
+        .map_err(|error| fail(error.error))?;
+    Ok(())
+}
+
+/// Session credentials share these folders and require them to be private.
+fn private_folder(folder: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    fs::create_dir_all(folder.parent().unwrap())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(folder) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
+    }
+}
+
+pub const BACKUPS: &str = ".config/hypercoop/backups";
+
+/// Where the copy of a shared file from before Hypercoop's first change to it is kept.
+pub fn copy_path(home: &Path, relative: &str) -> PathBuf {
+    home.join(BACKUPS).join(relative.replace('/', "_"))
+}
+
+/// Keeps that copy, private to the user, unless there is one already or the file does not exist.
+pub fn keep_copy(home: &Path, relative: &str) -> Result<(), String> {
+    let path = copy_path(home, relative);
+    let folder = path.parent().unwrap();
+    let fail = |error: io::Error| format!("{}: {error}", path.display());
+    if fs::symlink_metadata(&path).is_ok() {
+        return Ok(());
+    }
+    let content = match fs::read(home.join(relative)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(fail(error)),
+    };
+    private_folder(folder.parent().unwrap())
+        .and_then(|()| private_folder(folder))
+        .map_err(fail)?;
+    // A temporary file is readable by its owner alone.
+    let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(fail)?;
+    temporary.write_all(&content).map_err(fail)?;
+    temporary
+        .persist_noclobber(&path)
         .map_err(|error| fail(error.error))?;
     Ok(())
 }
@@ -192,7 +228,10 @@ impl Record {
                 entry.added.insert(key.clone(), value.clone());
             }
             for (dot, _) in key.match_indices('.') {
-                if lookup(&old, &key[..dot]).is_none() {
+                if lookup(&old, &key[..dot]).is_none()
+                    || (relative.ends_with(".toml")
+                        && before.is_some_and(|text| crate::edit::toml_implicit(text, &key[..dot])))
+                {
                     entry.containers.insert(key[..dot].into());
                 }
             }

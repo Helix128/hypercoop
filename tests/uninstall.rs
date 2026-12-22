@@ -50,6 +50,8 @@ impl Home {
             .args(args)
             .stdin(Stdio::null())
             .env("HOME", home)
+            // Never the real `claude`: only a stub that a test puts beside the program.
+            .env("PATH", home.join("bin"))
             .env("USERPROFILE", home)
             .env("HYPERCOOP_HOME", home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -601,11 +603,10 @@ fn a_registration_of_another_program_stays_without_a_record() {
                 "{{\"mcp\": {{\"servers\": {{\"hypercoop\": {{\"type\": \"local\", \"command\": [\"{fork}\", \"mcp\"]}}}}}}}}\n"
             ),
         ),
-        (
-            ".config/opencode/opencode.json",
-            "{\"mcp\": {\"hypercoop\": {\"type\": \"local\", \"command\": [\"hypercoop\", \"mcp\"], \"enabled\": true}}}\n".to_owned(),
-        ),
     ];
+    // Command and arguments are ours, so the other keys do not matter.
+    let extra = ".config/opencode/opencode.json";
+    home.put(extra, "{\"mcp\": {\"hypercoop\": {\"type\": \"local\", \"command\": [\"hypercoop\", \"mcp\"], \"enabled\": true}}}\n");
     for (path, content) in &configs {
         home.put(path, content);
     }
@@ -614,6 +615,7 @@ fn a_registration_of_another_program_stays_without_a_record() {
         assert_eq!(&home.read(path), content, "{report}");
         assert!(report.contains(path), "{path}\n{report}");
     }
+    assert_eq!(home.read(extra), "{\"mcp\": {}}\n", "{report}");
 }
 
 #[test]
@@ -791,4 +793,465 @@ fn moved_comments_keep_the_line_endings_of_the_file() {
     let left = home.read(config);
     assert!(left.contains("// after mcp"), "{left:?}");
     assert!(!left.replace("\r\n", "").contains('\n'), "{left:?}");
+}
+
+/// Puts a `claude` that lists the plugin while its folder is there beside the program.
+fn stub_claude(home: &Home, enabled: bool) {
+    let entry = format!("[{{\"id\":\"hypercoop@skills-dir\",\"enabled\":{enabled}}}]");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            "#!/bin/sh\nif [ -f \"$HOME/{PLUGIN}\" ]; then echo '{entry}'; else echo '[]'; fi\n"
+        );
+        home.put("bin/claude", &script);
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(home.at("bin/claude"), mode).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let plugin = PLUGIN.replace('/', "\\");
+        let script =
+            format!("@echo off\r\nif exist \"%HOME%\\{plugin}\" (echo {entry}) else (echo [])\r\n");
+        home.put("bin/claude.cmd", &script);
+    }
+}
+
+/// A `claude` that knows no skills-directory plugins: an old version, or a company policy.
+fn stub_old_claude(home: &Home) {
+    stub_claude(home, true);
+    #[cfg(unix)]
+    home.put("bin/claude", "#!/bin/sh\necho '[]'\n");
+    #[cfg(windows)]
+    home.put("bin/claude.cmd", "@echo off\r\necho []\r\n");
+}
+
+const PLUGIN: &str = ".claude/skills/hypercoop/.claude-plugin/plugin.json";
+const PLUGIN_MCP: &str = ".claude/skills/hypercoop/.mcp.json";
+const SETUP: [&str; 4] = ["setup", "--global", "--target", "claude"];
+const INIT: [&str; 4] = ["init", "--global", "--target", "claude"];
+const UNINSTALL: [&str; 2] = ["uninstall", "--yes"];
+
+#[test]
+fn claude_gets_a_folder_of_our_own_and_no_block() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    let mine = [
+        (".claude.json", "{\"zeta\":1}"),
+        (".claude/CLAUDE.md", "my notes"),
+    ];
+    for (path, content) in mine {
+        home.put(path, content);
+    }
+    let before = home.files();
+    home.ok(&SETUP);
+    home.ok(&INIT);
+    assert!(home.at(PLUGIN).is_file() && home.at(PLUGIN_MCP).is_file());
+    for (path, content) in mine {
+        assert_eq!(home.read(path), content);
+    }
+    let settled = home.files();
+    home.ok(&SETUP);
+    home.ok(&INIT);
+    assert_eq!(home.files(), settled);
+    let report = home.expect(&["doctor", "--target", "claude"], 1);
+    assert!(report.contains("MCP: registered"), "{report}");
+    let report = home.expect(&UNINSTALL, 0);
+    assert_eq!(home.files(), before, "{report}");
+}
+
+#[test]
+fn a_claude_that_does_not_list_the_folder_gets_the_entry() {
+    let home = Home::new();
+    stub_old_claude(&home);
+    home.ok(&SETUP);
+    assert!(!home.at(".claude/skills/hypercoop").exists());
+    assert!(home.read(".claude.json").contains("hypercoop"));
+    home.ok(&INIT);
+    assert!(home.read(".claude/CLAUDE.md").contains("BEGIN hypercoop"));
+    home.ok(&UNINSTALL);
+    assert_eq!(home.files(), BTreeMap::new());
+}
+
+#[test]
+fn without_claude_the_form_that_is_there_stays() {
+    let home = Home::new();
+    // Nothing to ask: a new setup inserts.
+    home.ok(&SETUP);
+    assert!(home.read(".claude.json").contains("hypercoop"));
+    assert!(!home.at(".claude/skills/hypercoop").exists());
+    // Then the client can be asked, and the entry moves; a file we made goes.
+    stub_claude(&home, true);
+    home.ok(&SETUP);
+    assert!(home.at(PLUGIN).is_file());
+    assert!(!home.at(".claude.json").exists());
+    fs::remove_file(home.at(if cfg!(windows) {
+        "bin/claude.cmd"
+    } else {
+        "bin/claude"
+    }))
+    .unwrap();
+    home.ok(&SETUP);
+    assert!(home.at(PLUGIN).is_file());
+    assert!(!home.at(".claude.json").exists());
+    // And back on request, never both.
+    home.ok(&["setup", "--global", "--target", "claude", "--in-settings"]);
+    assert!(!home.at(".claude/skills/hypercoop").exists());
+    assert!(home.read(".claude.json").contains("hypercoop"));
+    home.expect(&["setup", "--target", "claude", "--in-settings"], 2);
+}
+
+#[test]
+fn a_dry_run_says_that_the_real_run_decides() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    let report = home.ok(&["setup", "--global", "--target", "claude", "--dry-run"]);
+    assert!(report.contains("decided on the real run"), "{report}");
+    assert_eq!(
+        home.files()
+            .keys()
+            .filter(|path| !path.starts_with("bin"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_registration_that_is_the_users_stays_and_no_folder_is_made() {
+    for own in [
+        "{\"mcpServers\":{\"hypercoop\":{\"command\":\"hypercoop\",\"args\":[\"mcp\"],\"env\":{}}}}",
+        "{\"mcpServers\":{\"hypercoop\":{\"command\":\"/x/hypercoop\",\"args\":[\"mcp\"]}}}",
+    ] {
+        let home = Home::new();
+        stub_claude(&home, true);
+        home.put(".claude.json", own);
+        let report = home.ok(&SETUP);
+        assert!(report.contains("mcpServers.hypercoop"), "{report}");
+        assert_eq!(home.read(".claude.json"), own);
+        assert!(!home.at(".claude/skills/hypercoop").exists());
+    }
+}
+
+#[test]
+fn a_folder_that_is_not_ours_stops_setup_and_survives_uninstall() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    let skill = ".claude/skills/hypercoop/SKILL.md";
+    home.put(skill, "mine");
+    home.put(PLUGIN, "{\"name\":\"theirs\"}");
+    let report = home.expect(&SETUP, 2);
+    assert!(report.contains("not Hypercoop's folder"), "{report}");
+    let in_settings = ["setup", "--global", "--target", "claude", "--in-settings"];
+    let report = home.ok(&in_settings);
+    assert!(home.read(".claude.json").contains("hypercoop"), "{report}");
+    home.ok(&["uninstall", "--yes"]);
+    home.install_program();
+    let before = home.files();
+    home.ok(&["uninstall", "--yes", "--force"]);
+    assert_eq!(home.files(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_stops_setup() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    home.put("elsewhere/keep", "x");
+    fs::create_dir_all(home.at(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink(home.at("elsewhere"), home.at(".claude/skills/hypercoop")).unwrap();
+    home.expect(&SETUP, 2);
+    assert!(!home.at("elsewhere/.mcp.json").exists());
+}
+
+#[test]
+fn edited_plugin_files_are_kept_and_named() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    home.ok(&SETUP);
+    let edited = home
+        .read(PLUGIN_MCP)
+        .replace("\"mcp\"]", "\"mcp\"], \"env\": {}");
+    home.put(PLUGIN_MCP, &edited);
+    let report = home.ok(&SETUP);
+    assert!(report.contains("you edited it"), "{report}");
+    assert_eq!(home.read(PLUGIN_MCP), edited);
+    home.ok(&["setup", "--global", "--target", "claude", "--force"]);
+    assert_ne!(home.read(PLUGIN_MCP), edited);
+    home.put(PLUGIN_MCP, &edited);
+    let report = home.ok(&UNINSTALL);
+    assert!(report.contains(".mcp.json"), "{report}");
+    assert_eq!(home.read(PLUGIN_MCP), edited);
+    assert!(!home.at(PLUGIN).exists());
+}
+
+#[test]
+fn a_disabled_plugin_is_reported_and_stays_disabled() {
+    let home = Home::new();
+    stub_claude(&home, false);
+    let settings = "{\"enabledPlugins\": {\"hypercoop@skills-dir\": false}}";
+    home.put(".claude/settings.json", settings);
+    let report = home.ok(&SETUP);
+    assert!(report.contains("disabled and stays disabled"), "{report}");
+    assert!(
+        home.read(".claude/settings.json")
+            .contains("\"hypercoop@skills-dir\": false")
+    );
+    let report = home.expect(&["doctor", "--target", "claude"], 1);
+    assert!(report.contains("disabled by enabledPlugins"), "{report}");
+    let report = home.ok(&UNINSTALL);
+    assert!(report.contains("you disabled the plugin"), "{report}");
+    assert_eq!(home.read(".claude/settings.json"), settings);
+}
+
+#[test]
+fn permission_rules_with_the_old_tool_name_are_named_not_edited() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    let settings = "{\"permissions\": {\"allow\": [\"mcp__hypercoop__ready\"]}}";
+    home.put(".claude/settings.json", settings);
+    let report = home.ok(&SETUP);
+    assert!(
+        report.contains("mcp__plugin_hypercoop_hypercoop__ready"),
+        "{report}"
+    );
+    assert!(
+        home.read(".claude/settings.json")
+            .contains("mcp__hypercoop__ready")
+    );
+}
+
+#[test]
+fn an_edited_block_stays_and_init_still_succeeds() {
+    let home = Home::new();
+    home.ok(&INIT);
+    let edited = home
+        .read(".claude/CLAUDE.md")
+        .replace("isolated QA", "my QA");
+    home.put(".claude/CLAUDE.md", &edited);
+    stub_claude(&home, true);
+    home.ok(&SETUP);
+    let report = home.ok(&INIT);
+    assert!(report.contains("block stays"), "{report}");
+    assert_eq!(home.read(".claude/CLAUDE.md"), edited);
+}
+
+#[test]
+fn the_rules_file_says_what_the_block_said() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    home.ok(&SETUP);
+    home.ok(&INIT);
+    assert!(!home.at(".claude/CLAUDE.md").exists());
+    let rules = home.read(".claude/rules/workflow.md");
+    for phrase in [
+        // AC-070
+        "resolve every ambiguity the user would notice",
+        "Never ask what they answer",
+        "Only the main conversation asks; subagents return questions to the lead",
+        // AC-075
+        "restate the request and wait for an OK",
+        "One OK covers the tasks",
+        "No OK for questions, research",
+        "turn confirmation off (`.hypercoop/local/me.md`)",
+        // AC-080
+        "~/.claude/skills/hypercoop-discovery/SKILL.md",
+        "Among skills, follow one the user names",
+        // AC-088
+        "except a small change",
+        "# Small Changes",
+        // The paths of the contracts.
+        "`docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`",
+    ] {
+        assert!(rules.contains(phrase), "{phrase}");
+    }
+}
+
+/// The files of v2.0.1: the block after the user's text, and the entry without a record.
+#[test]
+fn an_older_setup_moves_to_the_new_form() {
+    for (notes, client) in [
+        (
+            "my notes",
+            "{\"zeta\":1,\"mcpServers\":{\"hypercoop\":{\"command\":\"hypercoop\",\"args\":[\"mcp\"]}}}",
+        ),
+        (
+            "# Mine\r\n",
+            "{\r\n  \"mcpServers\": {\r\n    \"hypercoop\": {\"command\": \"hypercoop\", \"args\": [\"mcp\"]}\r\n  },\r\n  \"zeta\": 1\r\n}",
+        ),
+    ] {
+        let home = Home::new();
+        home.ok(&INIT);
+        let block = home.read(".claude/CLAUDE.md");
+        fs::remove_dir_all(home.at(".config")).unwrap();
+        let eol = if notes.contains('\r') { "\r\n" } else { "\n" };
+        home.put(
+            ".claude/CLAUDE.md",
+            &format!("{notes}{eol}{}", block.replace('\n', eol)),
+        );
+        home.put(".claude.json", client);
+        stub_claude(&home, true);
+        home.ok(&SETUP);
+        home.ok(&INIT);
+        assert_eq!(home.read(".claude/CLAUDE.md"), notes);
+        let after = home.read(".claude.json");
+        assert!(
+            !after.contains("hypercoop") && after.contains("zeta"),
+            "{after}"
+        );
+        assert_eq!(after.contains('\r'), client.contains('\r'));
+        assert!(home.at(PLUGIN).is_file());
+    }
+}
+
+/// Every client's shared file, written the awkward ways.
+const AWKWARD: [(&str, &str); 7] = [
+    (
+        ".codex/config.toml",
+        "zeta = 1\r\nagents = { custom = true }\r\n\r\n[mcp_servers.my]\r\ncommand = 'x' # keep",
+    ),
+    (".codex/AGENTS.md", "notes"),
+    (
+        ".claude.json",
+        "{\"zeta\":1,\"mcpServers\": {\"my\": {\"command\": \"x\"}}}",
+    ),
+    (
+        ".claude/settings.json",
+        "{\n\t\"z\": [1,2],\n\t\"env\": {\"ZED\": \"1\", \"ALPHA\": \"2\"}\n}",
+    ),
+    (".claude/CLAUDE.md", "# Mine\r\nkeep"),
+    (
+        ".gemini/config/mcp_config.json",
+        "{\r\n  \"mcpServers\": {\"my\": {}},\r\n  \"a\": 1\r\n}\r\n",
+    ),
+    (
+        ".config/opencode/opencode.json",
+        "{\"mcp\": {\"my\": {\"type\": \"local\", \"command\": [\"x\"]}}, /* c */ \"instructions\": [\"a.md\"]}",
+    ),
+];
+
+#[test]
+fn awkward_files_come_back_byte_for_byte() {
+    for claude in [false, true] {
+        let home = Home::new();
+        if claude {
+            stub_claude(&home, true);
+        }
+        for (path, content) in AWKWARD {
+            home.put(path, content);
+        }
+        let before = home.files();
+        home.install(&CLIENTS);
+        let installed = home.files();
+        // A one-line group stays on one line.
+        for line in [
+            "\"env\": {\"ZED\": \"1\", \"ALPHA\": \"2\", \"CLAUDE_CODE",
+            "agents = { custom = true, max_threads = 6, max_depth = 1 }",
+        ] {
+            assert!(
+                home.read(".claude/settings.json").contains(line)
+                    || home.read(".codex/config.toml").contains(line),
+                "{line}"
+            );
+        }
+        let copy = ".config/hypercoop/backups/.claude_settings.json";
+        assert_eq!(home.read(copy), AWKWARD[3].1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(home.at(copy)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        home.install(&CLIENTS);
+        assert_eq!(home.files(), installed);
+        let report = home.ok(&UNINSTALL);
+        assert_eq!(home.files(), before, "{report}");
+    }
+}
+
+#[test]
+fn changes_made_in_between_stay_and_a_kept_setting_keeps_its_copy() {
+    let home = Home::new();
+    let settings = ".claude/settings.json";
+    home.put(settings, "{\"a\": 1}");
+    home.ok(&SETUP);
+    let changed = home
+        .read(settings)
+        .replace("\"a\": 1", "\"a\": 2, \"new\": true")
+        .replace("\"3\"", "\"9\"");
+    home.put(settings, &changed);
+    let report = home.ok(&UNINSTALL);
+    assert_eq!(home.read(settings), changed, "{report}");
+    let copy = home.at(".config/hypercoop/backups/.claude_settings.json");
+    assert!(report.contains(&copy.display().to_string()), "{report}");
+    assert!(copy.is_file());
+    home.install_program();
+    home.ok(&["uninstall", "--yes", "--purge"]);
+    assert!(!copy.exists());
+}
+
+/// Hypercompact's entries in the same files, written and removed by hand, in all four orders.
+#[test]
+fn hypercompact_in_the_same_files_is_left_as_it_is() {
+    const BLOCK: &str = "# BEGIN hypercompact-skills MCP\n[mcp_servers.hypercompact-skills]\ncommand = \"hypercomp\"\n# END hypercompact-skills MCP\n";
+    const ENTRY: &str = "\"hypercompact-skills\": {\"command\": \"hypercomp\"}";
+    let toml = ".codex/config.toml";
+    let json = ".claude.json";
+    let mine = [
+        (toml, "model = 'x'\n"),
+        (json, "{\"mcpServers\": {\"my\": {}}}\n"),
+    ];
+    let theirs = |home: &Home, install: bool| {
+        let text = home.read(toml);
+        let block = format!("\n{BLOCK}");
+        let text = if install {
+            format!("{text}{block}")
+        } else {
+            text.replace(&block, "")
+        };
+        home.put(toml, &text);
+        let text = home.read(json);
+        let (old, new) = ("\"my\": {}".to_owned(), format!("\"my\": {{}}, {ENTRY}"));
+        let text = if install {
+            text.replace(&old, &new)
+        } else {
+            text.replace(&format!(", {ENTRY}"), "")
+        };
+        home.put(json, &text);
+    };
+    let coop = |home: &Home, install: bool| {
+        for target in ["codex", "claude"] {
+            if install {
+                home.ok(&["setup", "--global", "--target", target]);
+            } else {
+                home.ok(&["uninstall", "--target", target, "--yes"]);
+            }
+        }
+    };
+    for hc_first in [false, true] {
+        for hc_leaves_first in [false, true] {
+            let home = Home::new();
+            for (path, content) in mine {
+                home.put(path, content);
+            }
+            if hc_first {
+                theirs(&home, true);
+                coop(&home, true);
+            } else {
+                coop(&home, true);
+                theirs(&home, true);
+            }
+            if hc_leaves_first {
+                theirs(&home, false);
+                coop(&home, false);
+            } else {
+                coop(&home, false);
+                assert!(home.read(toml).contains(BLOCK));
+                assert!(home.read(json).contains(ENTRY));
+                theirs(&home, false);
+            }
+            for (path, content) in mine {
+                assert_eq!(home.read(path), content, "{hc_first} {hc_leaves_first}");
+            }
+        }
+    }
 }

@@ -10,18 +10,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use jsonc_parser::{
-    ParseOptions,
-    cst::{CstObject, CstRootNode},
-};
 use serde_json::{Value, json};
-use toml_edit::DocumentMut;
 
 use crate::{
+    edit,
     emitters::{self, Target},
     init,
     installed::{self, Record, Setting, config_value, lookup},
-    setup,
+    plugin, setup,
 };
 
 const CLIENTS: [&str; 4] = ["codex", "claude", "agy", "opencode"];
@@ -179,14 +175,14 @@ fn runs_hypercoop(command: Option<&Value>) -> bool {
     })
 }
 
-/// Whether the registration is exactly what `setup` writes. Nothing looser proves that it is ours.
-fn untouched_registration(relative: &str, entry: &Value) -> bool {
-    let written = if relative.starts_with(".config/opencode/") {
-        json!({"type": "local", "command": ["hypercoop", "mcp"]})
+/// Whether the registration runs exactly what `setup` writes. Other keys in it do not matter.
+fn runs_as_written(relative: &str, entry: &Value) -> bool {
+    if relative.starts_with(".config/opencode/") {
+        entry.get("command") == Some(&json!(["hypercoop", "mcp"]))
     } else {
-        json!({"command": "hypercoop", "args": ["mcp"]})
-    };
-    *entry == written
+        entry.get("command") == Some(&json!("hypercoop"))
+            && entry.get("args") == Some(&json!(["mcp"]))
+    }
 }
 
 fn registered(home: &Path, client: &str) -> Result<bool, String> {
@@ -215,11 +211,16 @@ fn hypercoop_writes(relative: &str) -> bool {
     init::is_managed_block_path(Path::new(relative))
         || (under(&[".claude/rules/", ".agents/rules/"]) && relative.ends_with(".md"))
         || (under(&[".claude/skills/", ".agents/skills/"]) && relative.ends_with("/SKILL.md"))
+        || is_plugin_file(relative)
         || (under(&[
             ".claude/agents/",
             ".codex/agents/",
             ".config/opencode/agents/",
         ]) && (relative.ends_with(".md") || relative.ends_with(".toml")))
+}
+
+fn is_plugin_file(relative: &str) -> bool {
+    plugin::FILES.iter().any(|(path, _)| *path == relative)
 }
 
 /// Every global path this or an earlier release wrote, and what the record names.
@@ -234,6 +235,12 @@ fn known_paths(record: &Record) -> Result<BTreeMap<String, BTreeSet<String>>, St
             };
             paths.entry(path).or_default().insert(digest);
         }
+    }
+    for (path, content) in plugin::FILES {
+        paths
+            .entry(path.into())
+            .or_default()
+            .insert(installed::digest(content.as_bytes()));
     }
     for (path, _) in installed::shipped() {
         paths.entry(path.into()).or_default();
@@ -342,27 +349,21 @@ fn plan(home: &Path, selected: &[&str], force: bool, record: &Record) -> Result<
                 );
                 continue;
             }
-            let mut head = &text[..start];
-            let tail = &text[end..];
-            let preexisting = record.preexisting.contains(relative);
-            // Take back the blank line that was added in front of the block.
-            if tail.is_empty()
-                && (preexisting || head.ends_with("\n\n") || head.ends_with("\r\n\r\n"))
-            {
-                head = head
-                    .strip_suffix("\r\n")
-                    .or_else(|| head.strip_suffix('\n'))
-                    .unwrap_or(head);
+            let after = without_block(text, start, end, relative, record);
+            if let Some(after) = &after {
+                only_the_block(text, after)
+                    .map_err(|error| format!("{}: {error}", home.join(relative).display()))?;
             }
-            let after = format!("{head}{tail}");
-            let after = (preexisting || !after.trim().is_empty()).then_some(after);
             plan.change(relative, bytes, after, Vec::new());
             continue;
         }
         let digest = installed::digest(&bytes);
         if current.contains(&digest) || record.owns(relative, &digest) {
             plan.change(relative, bytes, None, Vec::new());
-        } else if recorded || readers.iter().any(|client| traces.contains(client)) {
+        // In the plugin folder only the files that we wrote are ours to name or remove.
+        } else if recorded
+            || (!is_plugin_file(relative) && readers.iter().any(|client| traces.contains(client)))
+        {
             if force {
                 plan.change(relative, bytes, None, Vec::new());
             } else {
@@ -419,6 +420,48 @@ impl Plan {
     }
 }
 
+/// The instruction file without the block, `None` when nothing of the user's is left in it.
+pub(crate) fn without_block(
+    text: &str,
+    start: usize,
+    end: usize,
+    relative: &str,
+    record: &Record,
+) -> Option<String> {
+    let mut head = &text[..start];
+    let tail = &text[end..];
+    let preexisting = record.preexisting.contains(relative);
+    // Take back the line break that was added in front of the block. A release without a record
+    // always added one.
+    if tail.is_empty()
+        && (preexisting
+            || !record.files.contains_key(relative)
+            || head.ends_with("\n\n")
+            || head.ends_with("\r\n\r\n"))
+    {
+        head = head
+            .strip_suffix("\r\n")
+            .or_else(|| head.strip_suffix('\n'))
+            .unwrap_or(head);
+    }
+    let after = format!("{head}{tail}");
+    (preexisting || !after.trim().is_empty()).then_some(after)
+}
+
+/// Fails unless everything outside the block is still there.
+fn only_the_block(before: &str, after: &str) -> Result<(), &'static str> {
+    let Ok(Some((start, end))) = init::parse_managed_block(before) else {
+        return Err("damaged Hypercoop markers");
+    };
+    let rest = format!("{}{}", &before[..start], &before[end..]);
+    let trim = |text: &str| text.trim_end_matches(['\r', '\n']).to_owned();
+    if trim(&rest) == trim(after) {
+        Ok(())
+    } else {
+        Err("the change would touch more than Hypercoop's block, so nothing was written")
+    }
+}
+
 fn plan_settings(
     home: &Path,
     relative: &str,
@@ -443,12 +486,10 @@ fn plan_settings(
     let path = home.join(relative);
     let fail = |error: &str| format!("{}: {error}", path.display());
     let text = std::str::from_utf8(&bytes).map_err(|_| fail("the file is not valid UTF-8"))?;
-    let (source, hypercompact) = if relative == setup::CODEX {
-        let (source, block) = setup::extract_codex_hc_block(&path, text)?;
-        (source, block)
-    } else {
-        (text.to_owned(), None)
-    };
+    if relative == setup::CODEX {
+        setup::check_codex_hc_markers(&path, text)?;
+    }
+    let source = text.to_owned();
     let value = match config_value(relative, &source) {
         Some(value) => value,
         None if chosen => {
@@ -474,7 +515,7 @@ fn plan_settings(
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
             })
         });
-        if !untouched_registration(relative, entry) {
+        if !runs_as_written(relative, entry) {
             plan.keep(
                 relative,
                 format!("{key} stays: it is not as setup wrote it"),
@@ -541,47 +582,40 @@ fn plan_settings(
         containers.sort_by_key(|key| std::cmp::Reverse(key.matches('.').count()));
         containers
     };
-    let (mut after, empty) = if relative.ends_with(".toml") {
-        let mut doc: DocumentMut = source.parse().map_err(|_| fail("invalid TOML"))?;
-        for key in &keys {
-            remove_toml(&mut doc, key, false);
+    let toml = relative.ends_with(".toml");
+    let mut after = source.clone();
+    for key in &keys {
+        let parts: Vec<_> = key.split('.').collect();
+        after = if toml {
+            edit::toml_remove(&after, &parts)
+        } else if key == "instructions" {
+            edit::json_remove_item(&after, &parts, item.as_deref().unwrap_or_default())
+        } else {
+            edit::json_remove(&after, &parts, false)
         }
-        for key in &containers {
-            remove_toml(&mut doc, key, true);
+        .map_err(|error| fail(&error))?;
+    }
+    for key in &containers {
+        let parts: Vec<_> = key.split('.').collect();
+        after = if toml {
+            edit::toml_remove_empty(&after, &parts)
+        } else {
+            edit::json_remove(&after, &parts, true)
         }
-        let mut after = doc.to_string();
-        keep_comments(&source, &mut after, true);
-        if let Some(block) = &hypercompact {
-            after = setup::append_block(&after, block);
-        }
-        if text.contains("\r\n") {
-            after = after.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
-        let empty = after.trim().is_empty();
-        (after, empty)
+        .map_err(|error| fail(&error))?;
+    }
+    keep_comments(&source, &mut after, toml);
+    edit::check(relative, &source, &after, &keys, item.as_deref()).map_err(|error| fail(&error))?;
+    let empty = if toml {
+        after.trim().is_empty()
     } else {
-        let cst = CstRootNode::parse(&source, &ParseOptions::default())
-            .map_err(|_| fail("invalid JSON"))?;
-        let object = cst.object_value().ok_or_else(|| fail("invalid JSON"))?;
-        for key in &keys {
-            remove_json(&object, key, item.as_deref(), false);
-        }
-        for key in &containers {
-            remove_json(&object, key, None, true);
-        }
-        let mut after = setup::keep_single_line(Some(text), cst.to_string());
-        keep_comments(&source, &mut after, false);
-        if text.contains("\r\n") {
-            after = after.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
         // The schema address is the only "//" in a file that setup created.
         let rest = after.replace(setup::OPENCODE_SCHEMA, "");
-        let empty = !rest.contains("//")
+        !rest.contains("//")
             && !rest.contains("/*")
             && config_value(relative, &after)
                 .and_then(|value| value.as_object().cloned())
-                .is_some_and(|object| object.keys().all(|key| key == "$schema"));
-        (after, empty)
+                .is_some_and(|object| object.keys().all(|key| key == "$schema"))
     };
 
     // Give back the exact bytes of before setup when only line breaks at the end differ.
@@ -652,71 +686,15 @@ fn keep_comments(before: &str, after: &mut String, toml: bool) {
     if lost.is_empty() {
         return;
     }
-    if !after.is_empty() && !after.ends_with('\n') {
-        after.push('\n');
-    }
-    after.push_str(&lost);
-}
-
-fn remove_toml(doc: &mut DocumentMut, key: &str, only_if_empty: bool) {
-    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
-    let (parents, last) = match key.rsplit_once('.') {
-        Some((parents, last)) => (Some(parents), last),
-        None => (None, key),
-    };
-    for part in parents.iter().flat_map(|parents| parents.split('.')) {
-        let Some(child) = table
-            .get_mut(part)
-            .and_then(|item| item.as_table_like_mut())
-        else {
-            return;
-        };
-        table = child;
-    }
-    let empty = table
-        .get(last)
-        .and_then(|item| item.as_table_like())
-        .is_some_and(|child| child.is_empty());
-    if !only_if_empty || empty {
-        table.remove(last);
-    }
-}
-
-/// Removes `key`, or only `item` from the list at `key`.
-fn remove_json(object: &CstObject, key: &str, item: Option<&str>, only_if_empty: bool) {
-    if let Some((section, rest)) = key.split_once('.') {
-        if let Some(child) = object.object_value(section) {
-            remove_json(&child, rest, item, only_if_empty);
-        }
-        return;
-    }
-    let Some(prop) = object.get(key) else {
-        return;
-    };
-    if only_if_empty {
-        let text = prop
-            .value()
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        let inner: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        if inner == "{}" || inner == "[]" {
-            prop.remove();
-        }
-    } else if key == "instructions" {
-        let Some(list) = prop.array_value() else {
-            return;
-        };
-        for element in list.elements() {
-            let ours = element
-                .to_serde_value()
-                .is_some_and(|value| value.as_str() == item);
-            if ours {
-                element.remove();
-            }
-        }
+    let eol = if before.contains("\r\n") {
+        "\r\n"
     } else {
-        prop.remove();
+        "\n"
+    };
+    if !after.is_empty() && !after.ends_with('\n') {
+        after.push_str(eol);
     }
+    after.push_str(&lost.replace('\n', eol));
 }
 
 /// Saved session links and credentials, and the databases that must stay.
@@ -783,13 +761,14 @@ fn saved_data(home: &Path) -> Result<Saved, String> {
         return Ok(saved);
     }
     let record = home.join(installed::RECORD);
+    let backups = home.join(installed::BACKUPS);
     let mut folders = vec![folder.clone()];
     while let Some(current) = folders.pop() {
         let fail = |error: io::Error| format!("{}: {error}", current.display());
         for entry in fs::read_dir(&current).map_err(fail)? {
             let path = entry.map_err(fail)?.path();
             let entry = fs::symlink_metadata(&path).map_err(fail)?;
-            if init::is_link(&entry) || path == record {
+            if init::is_link(&entry) || path == record || path == backups {
                 continue;
             }
             if entry.is_dir() {
@@ -879,15 +858,59 @@ fn execute(
         }
     }
 
-    if plan.changes.is_empty() && purged.is_empty() && plan.kept.is_empty() {
+    let mut shared: Vec<&str> = selected
+        .iter()
+        .flat_map(|client| settings_files(client).iter().copied())
+        .collect();
+    shared.extend(
+        [
+            (".codex/AGENTS.md", "codex"),
+            (".claude/CLAUDE.md", "claude"),
+        ]
+        .iter()
+        .filter(|(_, client)| selected.contains(client))
+        .map(|(path, _)| *path),
+    );
+    // A copy goes once its file is clean; where something stays, the copy stays and is named.
+    let stays = |relative: &&str| plan.kept.iter().any(|(kept, _)| kept == *relative);
+    let cleaned: Vec<PathBuf> = shared
+        .iter()
+        .filter(|relative| !stays(relative))
+        .map(|relative| installed::copy_path(home, relative))
+        .collect();
+    let mut copies: Vec<PathBuf> = cleaned
+        .iter()
+        .filter(|path| path.is_file())
+        .cloned()
+        .collect();
+    let mut left: Vec<PathBuf> = shared
+        .iter()
+        .filter(|relative| stays(relative))
+        .map(|relative| installed::copy_path(home, relative))
+        .filter(|path| path.is_file())
+        .collect();
+    if options.purge {
+        left.clear();
+        copies = fs::read_dir(home.join(installed::BACKUPS))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+    }
+    if selected.contains(&"claude") {
+        report_disabled_plugin(home);
+    }
+
+    if plan.changes.is_empty() && purged.is_empty() && copies.is_empty() && plan.kept.is_empty() {
         println!("Nothing of Hypercoop's setup was left to remove.");
     }
-    if !plan.changes.is_empty() || !purged.is_empty() || program.is_some() {
+    if !plan.changes.is_empty() || !purged.is_empty() || !copies.is_empty() || program.is_some() {
         println!("Hypercoop will remove:");
         for change in &plan.changes {
             println!("  {}", describe(home, change));
         }
-        for path in purged {
+        for path in purged.iter().chain(&copies) {
             println!("  {}", path.display());
         }
         if let Some(program) = &program {
@@ -895,10 +918,12 @@ fn execute(
         }
     } else {
         report_kept(home, &plan, saved, options.purge);
+        report_copies(&left);
         return Ok(true);
     }
     if options.dry_run {
         report_kept(home, &plan, saved, options.purge);
+        report_copies(&left);
         println!("This was a dry run: nothing was changed.");
         return Ok(true);
     }
@@ -933,12 +958,26 @@ fn execute(
     let mut done = Vec::new();
     let result = (|| {
         let mut applied = 0;
-        let outcome = apply(home, &plan, &mut applied);
+        let outcome = apply(home, &plan, &shared, &mut applied);
         let (changed, pending) = plan.changes.split_at(applied);
         done.extend(changed.iter().map(|change| describe(home, change)));
         forget(changed, pending.is_empty(), &plan.gone, &mut record);
         let saving = installed::save(home, &record);
         outcome.and(saving)?;
+        // Also the copies this run made.
+        for path in copies.iter().chain(&cleaned) {
+            match fs::remove_file(path) {
+                Ok(()) if copies.contains(path) => done.push(path.display().to_string()),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", path.display()));
+                }
+                _ => {}
+            }
+        }
+        // Both fail, as intended, when they hold anything else.
+        let backups = home.join(installed::BACKUPS);
+        let _ = fs::remove_dir(&backups);
+        let _ = fs::remove_dir(backups.parent().unwrap());
         for path in purged {
             fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
             done.push(path.display().to_string());
@@ -974,7 +1013,33 @@ fn execute(
         println!("  {line}");
     }
     report_kept(home, &plan, saved, options.purge);
+    report_copies(&left);
     Ok(true)
+}
+
+fn report_copies(copies: &[PathBuf]) {
+    for path in copies {
+        println!(
+            "A private copy from before the first change stays: {}",
+            path.display()
+        );
+    }
+}
+
+/// The user's choice to disable the plugin is theirs and stays.
+fn report_disabled_plugin(home: &Path) {
+    let relative = setup::CLAUDE_SETTINGS;
+    let disabled = fs::read_to_string(home.join(relative))
+        .ok()
+        .and_then(|text| config_value(relative, &text))
+        .is_some_and(|value| value["enabledPlugins"][plugin::ID] == false);
+    if disabled {
+        println!(
+            "{}: enabledPlugins {} stays: you disabled the plugin.",
+            home.join(relative).display(),
+            plugin::ID
+        );
+    }
 }
 
 fn describe(home: &Path, change: &Change) -> String {
@@ -1032,7 +1097,7 @@ fn confirmed(input: Option<&mut dyn BufRead>) -> Result<bool, String> {
 }
 
 /// `applied` counts the changes made, also when a later one fails.
-fn apply(home: &Path, plan: &Plan, applied: &mut usize) -> Result<(), String> {
+fn apply(home: &Path, plan: &Plan, shared: &[&str], applied: &mut usize) -> Result<(), String> {
     let mut staged = Vec::new();
     for change in &plan.changes {
         let path = home.join(&change.relative);
@@ -1058,6 +1123,9 @@ fn apply(home: &Path, plan: &Plan, applied: &mut usize) -> Result<(), String> {
         if !matches!(inspect(home, &change.relative)?, Found::File(bytes) if bytes == change.before)
         {
             return Err(format!("{}: changed since preflight", path.display()));
+        }
+        if shared.contains(&change.relative.as_str()) {
+            installed::keep_copy(home, &change.relative)?;
         }
         match temporary {
             Some(temporary) => {

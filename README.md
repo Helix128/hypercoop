@@ -14,6 +14,8 @@ curl -fsSL https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/ins
 
 This installs the latest [release](https://github.com/Helix128/hypercoop/releases) on Linux (amd64 or arm64, glibc 2.35 or newer) and sets up your clients. Windows 11 (amd64) supports the local workflow and joining team sessions. macOS is not supported. See [Install and set up](https://helix128.github.io/hyperai/docs/coop/install/) for Windows, one-project setup and OpenCode.
 
+A user-wide setup changes little of your own files. Claude Code gets the MCP server from a folder of its own, `~/.claude/skills/hypercoop/`, when `claude plugin list` shows it, and from an entry in `~/.claude.json` otherwise or with `setup --global --in-settings`. With the folder, the rules load from `~/.claude/rules/` and `~/.claude/CLAUDE.md` is left alone. The other entries are added in place, and a private copy of each shared file is kept in `~/.config/hypercoop/backups/` until it has been cleaned.
+
 `hypercoop uninstall` removes what it set up for you and keeps your projects and edited files; `--dry-run` lists it first.
 
 ## Example

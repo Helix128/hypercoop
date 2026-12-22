@@ -6,12 +6,17 @@ use std::{
 
 use jsonc_parser::{
     ParseOptions,
-    cst::{CstInputValue, CstObject, CstRootNode},
+    cst::{CstInputValue, CstRootNode},
 };
 use serde_json::{Value, json};
-use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value as TomlValue};
+use toml_edit::{Array, DocumentMut, Item, Value as TomlValue};
 
-use crate::{emitters::Target, init, installed};
+use crate::{
+    edit,
+    emitters::Target,
+    init, installed,
+    plugin::{self, Listed},
+};
 
 pub const CODEX: &str = ".codex/config.toml";
 pub const CLAUDE_MCP: &str = ".mcp.json";
@@ -42,8 +47,29 @@ struct Changes {
 struct Plan {
     path: PathBuf,
     before: Option<String>,
-    after: String,
+    /// `None` deletes the file.
+    after: Option<String>,
     changes: Changes,
+    /// The list entry that is ours.
+    item: Option<String>,
+}
+
+impl Plan {
+    fn new(path: PathBuf, before: Option<String>, after: String, changes: Changes) -> Self {
+        // A file with nothing to change keeps what it has.
+        let after = if changes.keys.is_empty() {
+            before.clone()
+        } else {
+            Some(after)
+        };
+        Plan {
+            path,
+            before,
+            after,
+            changes,
+            item: None,
+        }
+    }
 }
 
 pub fn home() -> Result<PathBuf, String> {
@@ -84,18 +110,44 @@ pub fn parse_json(path: &Path, source: Option<&str>) -> Result<Value, String> {
     Ok(value)
 }
 
-pub fn run(options: Options) -> Result<(), String> {
+pub fn run(options: Options, in_settings: bool) -> Result<(), String> {
     let global_home = if options.global { Some(home()?) } else { None };
-    run_in(Path::new("."), global_home.as_deref(), options)
+    let claude = Claude {
+        in_settings,
+        probe: &plugin::probe,
+    };
+    run_with(Path::new("."), global_home.as_deref(), options, &claude)
 }
 
+/// How Claude Code is asked for its plugins, and whether the user wants the entry in any case.
+struct Claude<'a> {
+    in_settings: bool,
+    probe: &'a dyn Fn() -> Listed,
+}
+
+#[cfg(test)]
 pub(crate) fn run_in(
     project_root: &Path,
     global_home: Option<&Path>,
     options: Options,
 ) -> Result<(), String> {
+    let claude = Claude {
+        in_settings: true,
+        probe: &|| Listed::Unknown,
+    };
+    run_with(project_root, global_home, options, &claude)
+}
+
+fn run_with(
+    project_root: &Path,
+    global_home: Option<&Path>,
+    options: Options,
+    claude: &Claude,
+) -> Result<(), String> {
     let mut plans = Vec::new();
     let mut notices = Vec::new();
+    // Claude Code's user-wide registration, settled after the other files.
+    let mut server = None;
     if let Some(target) = options.target {
         let root = if options.global {
             global_home.ok_or_else(|| {
@@ -111,7 +163,7 @@ pub(crate) fn run_in(
         }
         if all || matches!(target, Target::Claude) {
             if options.global {
-                plans.push(plan_mcp(root.join(CLAUDE_USER_MCP), options.force)?);
+                server = Some(Server::read(root, claude, options.force)?);
             } else {
                 plans.push(plan_mcp(root.join(CLAUDE_MCP), options.force)?);
             }
@@ -126,7 +178,8 @@ pub(crate) fn run_in(
                 plans.push(plan_mcp(root.join(AGY_MCP), options.force)?);
             } else {
                 notices.push(
-                    "AGY: use --global to register hypercoop in ~/.gemini/config/mcp_config.json.",
+                    "AGY: use --global to register hypercoop in ~/.gemini/config/mcp_config.json."
+                        .to_owned(),
                 );
             }
         }
@@ -135,74 +188,40 @@ pub(crate) fn run_in(
         }
     }
 
-    // Complete parsing and path checks for all selected files before touching disk.
+    // Complete parsing, comparison and path checks for all selected files before touching disk.
+    let global = global_home.filter(|_| options.global);
+    verify(project_root, global, &plans)?;
     if !options.dry_run {
-        let mut staged = Vec::new();
-        for plan in plans.iter().filter(|plan| !plan.changes.keys.is_empty()) {
-            let parent = plan.path.parent().unwrap();
-            init::checked_parents(&plan.path)?;
-            fs::create_dir_all(parent).map_err(|err| at(parent, err))?;
-            let mut temp =
-                tempfile::NamedTempFile::new_in(parent).map_err(|err| at(&plan.path, err))?;
-            temp.write_all(plan.after.as_bytes())
-                .map_err(|err| at(&plan.path, err))?;
-            if let Some(entry) = fs::symlink_metadata(&plan.path)
-                .ok()
-                .filter(|entry| entry.is_file() && !init::is_link(entry))
-            {
-                temp.as_file()
-                    .set_permissions(entry.permissions())
-                    .map_err(|err| at(&plan.path, err))?;
-            }
-            staged.push((plan, temp));
-        }
-        for (plan, temp) in staged {
-            init::checked_parents(&plan.path)?;
-            if read_for_plan(&plan.path)? != plan.before {
-                return Err(at(&plan.path, "changed since preflight"));
-            }
-            if plan.before.is_some() {
-                temp.persist(&plan.path)
-                    .map_err(|err| at(&plan.path, err))?;
-            } else {
-                temp.persist_noclobber(&plan.path)
-                    .map_err(|err| at(&plan.path, err))?;
-            }
-        }
-        if options.global
-            && let Some(home) = global_home
-        {
-            let mut record = installed::load(home);
-            let mut changed = false;
-            for plan in plans.iter().filter(|plan| !plan.changes.keys.is_empty()) {
-                record.note_setup(
-                    &installed::relative(home, &plan.path),
-                    plan.before.as_deref(),
-                    &plan.after,
-                    &plan.changes.keys,
-                );
-                changed = true;
-            }
-            if changed {
-                installed::save(home, &record)?;
-            }
+        write(global, &plans)?;
+    }
+    if let (Some(server), Some(home)) = (server, global) {
+        if options.dry_run && !server.entry_only {
+            notices.push(format!(
+                "Claude Code: whether {} or {} registers Hypercoop is decided on the real run.",
+                home.join(plugin::DIR).display(),
+                home.join(CLAUDE_USER_MCP).display()
+            ));
+        } else if options.dry_run {
+            plans.push(plan_mcp(home.join(CLAUDE_USER_MCP), options.force)?);
+        } else {
+            plans.extend(server.settle(home, claude, options.force, &mut notices)?);
         }
     }
 
-    for notice in notices {
-        println!("{notice}");
-    }
     for plan in plans {
         let action = match (
             plan.changes.keys.is_empty(),
             options.dry_run,
             plan.before.is_some(),
+            plan.after.is_some(),
         ) {
-            (true, _, _) => "unchanged",
-            (false, true, true) => "would update",
-            (false, true, false) => "would create",
-            (false, false, true) => "updated",
-            (false, false, false) => "created",
+            (true, ..) => "unchanged",
+            (false, true, _, false) => "would delete",
+            (false, false, _, false) => "deleted",
+            (false, true, true, _) => "would update",
+            (false, true, false, _) => "would create",
+            (false, false, true, _) => "updated",
+            (false, false, false, _) => "created",
         };
         println!("{}: {action}", plan.path.display());
         for key in plan.changes.keys {
@@ -212,10 +231,271 @@ pub(crate) fn run_in(
             println!("  {note} (existing value preserved)");
         }
     }
+    for notice in notices {
+        println!("{notice}");
+    }
     if options.optimize {
         crate::optimize::run_optimize(project_root, options.dry_run, options.force);
     }
     Ok(())
+}
+
+/// Fails for a change that would touch more than our own entries of a file that exists.
+fn verify(project_root: &Path, global: Option<&Path>, plans: &[Plan]) -> Result<(), String> {
+    for plan in plans.iter().filter(|plan| !plan.changes.keys.is_empty()) {
+        let (Some(before), Some(after)) = (&plan.before, &plan.after) else {
+            continue;
+        };
+        let relative = installed::relative(global.unwrap_or(project_root), &plan.path);
+        edit::check(
+            &relative,
+            before,
+            after,
+            &plan.changes.keys,
+            plan.item.as_deref(),
+        )
+        .map_err(|error| at(&plan.path, error))?;
+    }
+    Ok(())
+}
+
+/// Stages every file, then replaces each one that is still as it was read, and records it.
+fn write(global: Option<&Path>, plans: &[Plan]) -> Result<(), String> {
+    let mut staged = Vec::new();
+    for plan in plans.iter().filter(|plan| !plan.changes.keys.is_empty()) {
+        init::checked_parents(&plan.path)?;
+        let Some(after) = &plan.after else {
+            staged.push((plan, None));
+            continue;
+        };
+        let parent = plan.path.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|err| at(parent, err))?;
+        let mut temp =
+            tempfile::NamedTempFile::new_in(parent).map_err(|err| at(&plan.path, err))?;
+        temp.write_all(after.as_bytes())
+            .map_err(|err| at(&plan.path, err))?;
+        if let Some(entry) = fs::symlink_metadata(&plan.path)
+            .ok()
+            .filter(|entry| entry.is_file() && !init::is_link(entry))
+        {
+            temp.as_file()
+                .set_permissions(entry.permissions())
+                .map_err(|err| at(&plan.path, err))?;
+        }
+        staged.push((plan, Some(temp)));
+    }
+    for (plan, temp) in staged {
+        init::checked_parents(&plan.path)?;
+        if read_for_plan(&plan.path)? != plan.before {
+            return Err(at(&plan.path, "changed since preflight"));
+        }
+        if let Some(home) = global {
+            installed::keep_copy(home, &installed::relative(home, &plan.path))?;
+        }
+        match temp {
+            Some(temp) if plan.before.is_some() => {
+                temp.persist(&plan.path)
+                    .map_err(|err| at(&plan.path, err))?;
+            }
+            Some(temp) => {
+                temp.persist_noclobber(&plan.path)
+                    .map_err(|err| at(&plan.path, err))?;
+            }
+            None => fs::remove_file(&plan.path).map_err(|err| at(&plan.path, err))?,
+        }
+    }
+    let Some(home) = global else {
+        return Ok(());
+    };
+    let mut record = installed::load(home);
+    let mut changed = false;
+    for plan in plans.iter().filter(|plan| !plan.changes.keys.is_empty()) {
+        let relative = installed::relative(home, &plan.path);
+        changed = true;
+        match &plan.after {
+            // Only the move to the plugin folder takes a registration out.
+            Some(after)
+                if relative != CLAUDE_USER_MCP
+                    || installed::config_value(&relative, after)
+                        .is_some_and(|value| installed::lookup(&value, REGISTRATION).is_some()) =>
+            {
+                record.note_setup(&relative, plan.before.as_deref(), after, &plan.changes.keys);
+            }
+            _ => {
+                record.settings.remove(&relative);
+            }
+        }
+    }
+    if changed {
+        installed::save(home, &record)?;
+    }
+    Ok(())
+}
+
+const REGISTRATION: &str = "mcpServers.hypercoop";
+
+/// What `.claude.json` holds before Claude Code's registration is settled.
+struct Server {
+    /// An entry that is not provably ours stays, and then it is the registration.
+    own: bool,
+    /// No folder is made: `--in-settings`, or the user's own entry.
+    entry_only: bool,
+}
+
+impl Server {
+    fn read(home: &Path, claude: &Claude, force: bool) -> Result<Self, String> {
+        let path = home.join(CLAUDE_USER_MCP);
+        let value = parse_json(&path, read_for_plan(&path)?.as_deref())?;
+        let record = installed::load(home);
+        let own = installed::lookup(&value, REGISTRATION).is_some_and(|entry| {
+            let added = record.settings.get(CLAUDE_USER_MCP).is_none_or(|setting| {
+                setting
+                    .added
+                    .keys()
+                    .any(|key| key.starts_with(REGISTRATION))
+            });
+            // Exactly what a release wrote, and not there before `setup`.
+            !force && !(*entry == json!({"command": "hypercoop", "args": ["mcp"]}) && added)
+        });
+        let entry_only = own || claude.in_settings;
+        if !entry_only {
+            plugin::refuse_foreign(home)?;
+        }
+        Ok(Self { own, entry_only })
+    }
+
+    /// The plugin folder where Claude Code lists it, otherwise the entry in `.claude.json`, and never
+    /// both. The file is read only now, since `claude` may write to it.
+    fn settle(
+        self,
+        home: &Path,
+        claude: &Claude,
+        force: bool,
+        notices: &mut Vec<String>,
+    ) -> Result<Vec<Plan>, String> {
+        let user = home.join(CLAUDE_USER_MCP);
+        let mut keep = false;
+        let was = plugin::in_place(home);
+        if !self.entry_only {
+            let (written, edited) = plugin::write(home, force)?;
+            let listed = (claude.probe)();
+            keep = match listed {
+                Listed::Yes { .. } => true,
+                Listed::No => false,
+                Listed::Unknown => was,
+            };
+            if keep {
+                for path in written {
+                    notices.push(format!("{}: written", path.display()));
+                }
+                for path in edited {
+                    notices.push(format!("{}: unchanged, you edited it", path.display()));
+                }
+                if listed == (Listed::Yes { enabled: false }) {
+                    notices.push(format!(
+                        "Claude Code: the plugin {} is disabled and stays disabled.",
+                        plugin::ID
+                    ));
+                }
+            }
+        }
+        if !keep {
+            let (removed, edited) = plugin::remove(home, force)?;
+            if was {
+                for path in removed {
+                    notices.push(format!("{}: deleted", path.display()));
+                }
+            }
+            for path in &edited {
+                notices.push(format!("{}: kept, you edited it", path.display()));
+            }
+            // An edited plugin.json still makes the folder a plugin.
+            if edited.iter().any(|path| path.ends_with("plugin.json")) {
+                notices.push(format!(
+                    "Claude Code: no entry in {}, it would register Hypercoop twice.",
+                    user.display()
+                ));
+                return Ok(Vec::new());
+            }
+            let mut plan = plan_mcp(user, force)?;
+            if self.own && plan.changes.keys.is_empty() && plan.changes.notes.is_empty() {
+                plan.changes.notes.push(REGISTRATION.into());
+            }
+            let plans = vec![plan];
+            verify(home, Some(home), &plans)?;
+            write(Some(home), &plans)?;
+            return Ok(plans);
+        }
+        old_tool_names(home, notices);
+        let Some(plan) = take_out(home)? else {
+            return Ok(Vec::new());
+        };
+        let plans = vec![plan];
+        verify(home, Some(home), &plans)?;
+        write(Some(home), &plans)?;
+        Ok(plans)
+    }
+}
+
+/// The removal of the registration an earlier setup made in `.claude.json`.
+fn take_out(home: &Path) -> Result<Option<Plan>, String> {
+    let path = home.join(CLAUDE_USER_MCP);
+    let Some(before) = read_for_plan(&path)? else {
+        return Ok(None);
+    };
+    if installed::lookup(&parse_json(&path, Some(&before))?, REGISTRATION).is_none() {
+        return Ok(None);
+    }
+    let record = installed::load(home);
+    let setting = record.settings.get(CLAUDE_USER_MCP);
+    let fail = |err: String| at(&path, err);
+    let parts = ["mcpServers", "hypercoop"];
+    let mut after = edit::json_remove(&before, &parts, false).map_err(fail)?;
+    if setting.is_some_and(|setting| setting.containers.contains("mcpServers")) {
+        after = edit::json_remove(&after, &parts[..1], true).map_err(fail)?;
+    }
+    let delete = setting.is_some_and(|setting| setting.created)
+        && parse_json(&path, Some(&after))? == json!({});
+    let mut changes = Changes::default();
+    changes.keys.push(REGISTRATION.into());
+    let mut plan = Plan::new(path, Some(before), after, changes);
+    if delete {
+        plan.after = None;
+    }
+    Ok(Some(plan))
+}
+
+/// Permission rules and hook matchers that still name the tools as the entry did.
+fn old_tool_names(home: &Path, notices: &mut Vec<String>) {
+    fn find<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+        match value {
+            Value::String(text) if text.contains("mcp__hypercoop") => found.push(text),
+            Value::Array(items) => items.iter().for_each(|item| find(item, found)),
+            Value::Object(entries) => entries.values().for_each(|item| find(item, found)),
+            _ => {}
+        }
+    }
+    for relative in [CLAUDE_SETTINGS, ".claude/settings.local.json"] {
+        let path = home.join(relative);
+        let Some(value) = read(&path)
+            .ok()
+            .flatten()
+            .and_then(|text| parse_json(&path, Some(&text)).ok())
+        else {
+            continue;
+        };
+        let mut found = Vec::new();
+        for key in ["permissions", "hooks"] {
+            find(&value[key], &mut found);
+        }
+        for old in found {
+            let new = old.replace("mcp__hypercoop", "mcp__plugin_hypercoop_hypercoop");
+            notices.push(format!(
+                "{}: change {old} to {new}; the tools have a new name.",
+                path.display()
+            ));
+        }
+    }
 }
 
 fn read_for_plan(path: &Path) -> Result<Option<String>, String> {
@@ -230,81 +510,38 @@ fn read_for_plan(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-pub(crate) fn extract_codex_hc_block(
-    path: &Path,
-    source: &str,
-) -> Result<(String, Option<String>), String> {
-    let normalized = source.replace("\r\n", "\n");
-    let has_trailing_nl = normalized.ends_with('\n');
-    let raw_lines: Vec<&str> = normalized.split('\n').collect();
-    let content_lines = if has_trailing_nl {
-        &raw_lines[..raw_lines.len() - 1]
-    } else {
-        &raw_lines[..]
+/// Hypercompact's block in the Codex configuration stays where it is; damaged markers stop the run.
+pub(crate) fn check_codex_hc_markers(path: &Path, source: &str) -> Result<(), String> {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let find = |marker| {
+        let found: Vec<usize> = (0..lines.len()).filter(|&at| lines[at] == marker).collect();
+        (found, source.matches(marker).count())
     };
-
-    let begin_lines: Vec<usize> = content_lines
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, line)| (line.trim() == CODEX_HC_BEGIN).then_some(idx))
-        .collect();
-    let end_lines: Vec<usize> = content_lines
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, line)| (line.trim() == CODEX_HC_END).then_some(idx))
-        .collect();
-    let begin_matches = normalized.match_indices(CODEX_HC_BEGIN).count();
-    let end_matches = normalized.match_indices(CODEX_HC_END).count();
-
-    if begin_lines.is_empty() && end_lines.is_empty() && begin_matches == 0 && end_matches == 0 {
-        return Ok((normalized, None));
+    let (begin, begins) = find(CODEX_HC_BEGIN);
+    let (end, ends) = find(CODEX_HC_END);
+    if begins == 0 && ends == 0 {
+        return Ok(());
     }
-    if begin_lines.len() != 1 || end_lines.len() != 1 || begin_matches != 1 || end_matches != 1 {
+    if begin.len() != 1 || end.len() != 1 || begins != 1 || ends != 1 {
         return Err(at(
             path,
             "malformed # BEGIN/END hypercompact-skills MCP markers in .codex/config.toml",
         ));
     }
-    let b = begin_lines[0];
-    let e = end_lines[0];
-    if b >= e {
+    if begin[0] >= end[0] {
         return Err(at(
             path,
             "malformed # BEGIN/END hypercompact-skills MCP markers (END precedes BEGIN) in .codex/config.toml",
         ));
     }
-
-    let block = content_lines[b..=e].join("\n");
-    let mut remaining_lines = Vec::with_capacity(content_lines.len());
-    remaining_lines.extend_from_slice(&content_lines[..b]);
-    remaining_lines.extend_from_slice(&content_lines[e + 1..]);
-    let mut remaining = remaining_lines.join("\n");
-    if !remaining.is_empty() && has_trailing_nl {
-        remaining.push('\n');
-    }
-    Ok((remaining, Some(block)))
-}
-
-/// Puts the Hypercompact block back at the end of an edited Codex configuration.
-pub(crate) fn append_block(source: &str, block: &str) -> String {
-    let trimmed = source.trim_end_matches('\n');
-    if trimmed.is_empty() {
-        format!("{block}\n")
-    } else {
-        format!("{trimmed}\n\n{block}\n")
-    }
+    Ok(())
 }
 
 fn plan_codex(path: PathBuf, force: bool) -> Result<Plan, String> {
     let before = read_for_plan(&path)?;
-    let (toml_source, hc_block) = match before.as_deref() {
-        Some(source) => {
-            let (without_block, block) = extract_codex_hc_block(&path, source)?;
-            (Some(without_block), block)
-        }
-        None => (None, None),
-    };
-    let mut doc = parse_toml(&path, toml_source.as_deref())?;
+    let mut text = before.clone().unwrap_or_default();
+    check_codex_hc_markers(&path, &text)?;
+    let doc = parse_toml(&path, Some(&text))?;
     let mut changes = Changes::default();
     let mut args = Array::new();
     args.push("mcp");
@@ -314,73 +551,24 @@ fn plan_codex(path: PathBuf, force: bool) -> Result<Plan, String> {
         ("mcp_servers.hypercoop.command", "hypercoop".into()),
         ("mcp_servers.hypercoop.args", TomlValue::Array(args)),
     ] {
-        set_toml(doc.as_table_mut(), key, key, value, force, &mut changes);
-    }
-    let mut after = doc.to_string();
-    if let Some(block) = hc_block {
-        after = append_block(&after, &block);
-    }
-    if before
-        .as_ref()
-        .is_some_and(|source| source.contains("\r\n"))
-    {
-        after = after.replace("\r\n", "\n").replace('\n', "\r\n");
-    }
-    Ok(Plan {
-        path,
-        before,
-        after,
-        changes,
-    })
-}
-
-fn set_toml(
-    table: &mut dyn TableLike,
-    key: &str,
-    full_key: &str,
-    mut value: TomlValue,
-    force: bool,
-    changes: &mut Changes,
-) {
-    if let Some((section, rest)) = key.split_once('.') {
-        if table.get(section).is_some_and(|item| !item.is_table_like()) && !force {
-            changes.notes.push(full_key.into());
-            return;
+        let parts: Vec<_> = key.split('.').collect();
+        let blocked = (1..parts.len())
+            .any(|end| toml_at(&doc, &parts[..end]).is_some_and(|parent| !parent.is_table_like()));
+        let existing = toml_at(&doc, &parts);
+        if existing
+            .and_then(Item::as_value)
+            .is_some_and(|existing| equivalent_toml(existing, &value))
+        {
+            continue;
         }
-        if !table.get(section).is_some_and(Item::is_table_like) {
-            let mut child = Table::new();
-            child.set_implicit(true);
-            table.insert(section, Item::Table(child));
+        if (blocked || existing.is_some()) && !force {
+            changes.notes.push(key.into());
+            continue;
         }
-        set_toml(
-            table.get_mut(section).unwrap().as_table_like_mut().unwrap(),
-            rest,
-            full_key,
-            value,
-            force,
-            changes,
-        );
-    } else {
-        if let Some(existing) = table.get_mut(key) {
-            if existing
-                .as_value()
-                .is_some_and(|existing| equivalent_toml(existing, &value))
-            {
-                return;
-            }
-            if !force {
-                changes.notes.push(full_key.into());
-                return;
-            }
-            if let Some(existing) = existing.as_value() {
-                *value.decor_mut() = existing.decor().clone();
-            }
-            *existing = Item::Value(value);
-        } else {
-            table.insert(key, Item::Value(value));
-        }
-        changes.keys.push(full_key.into());
+        text = edit::toml_set(&text, &parts, &value).map_err(|err| at(&path, err))?;
+        changes.keys.push(key.into());
     }
+    Ok(Plan::new(path, before, text, changes))
 }
 
 fn equivalent_toml(left: &TomlValue, right: &TomlValue) -> bool {
@@ -466,12 +654,6 @@ fn opencode_entry() -> CstInputValue {
     ])
 }
 
-fn nested(path: &[&str], leaf: CstInputValue) -> CstInputValue {
-    path.iter().rev().fold(leaf, |value, key| {
-        CstInputValue::Object(vec![((*key).into(), value)])
-    })
-}
-
 fn plan_opencode(root: &Path, global: bool, force: bool) -> Result<Plan, String> {
     let (path, home) = if global {
         (
@@ -482,144 +664,110 @@ fn plan_opencode(root: &Path, global: bool, force: bool) -> Result<Plan, String>
         (opencode_config_path(root), None)
     };
     let before = read_for_plan(&path)?;
-    let text = before
+    let mut text = before
         .clone()
         .unwrap_or_else(|| format!("{{\n  \"$schema\": \"{OPENCODE_SCHEMA}\"\n}}\n"));
-    let cst = CstRootNode::parse(&text, &ParseOptions::default()).map_err(|err| at(&path, err))?;
-    let object = match cst.value() {
-        None => cst.object_value_or_set(),
-        Some(node) => node
-            .as_object()
-            .ok_or_else(|| at(&path, "the JSON configuration must be an object"))?,
-    };
+    // Comments and trailing commas are allowed here.
+    CstRootNode::parse(&text, &ParseOptions::default()).map_err(|err| at(&path, err))?;
+    let value = parse_jsonc(&path, Some(&text))?;
     let mut changes = Changes::default();
-    edit_opencode_mcp(&object, force, &mut changes);
+    edit_opencode_mcp(&path, &value, &mut text, force, &mut changes)?;
+    let mut item = None;
     if let Some(home) = home {
-        let rule = home.join(".agents/rules/workflow.md");
-        edit_opencode_instructions(&object, &rule.display().to_string(), force, &mut changes);
+        let rule = home.join(".agents/rules/workflow.md").display().to_string();
+        edit_opencode_instructions(&path, &value, &mut text, &rule, force, &mut changes)?;
+        item = Some(rule);
     }
-    let after = if changes.keys.is_empty() {
-        text
-    } else {
-        keep_single_line(before.as_deref(), cst.to_string())
-    };
-    Ok(Plan {
-        path,
-        before,
-        after,
-        changes,
-    })
+    let mut plan = Plan::new(path, before, text, changes);
+    plan.item = item;
+    Ok(plan)
 }
 
-fn edit_opencode_mcp(object: &CstObject, force: bool, changes: &mut Changes) {
-    let Some(mcp_prop) = object.get("mcp") else {
-        object.append("mcp", nested(&["servers", "hypercoop"], opencode_entry()));
-        changes.keys.push("mcp.servers.hypercoop".into());
-        return;
-    };
-    let Some(mcp) = mcp_prop.object_value() else {
-        if force {
-            mcp_prop.set_value(nested(&["servers", "hypercoop"], opencode_entry()));
-            changes.keys.push("mcp.servers.hypercoop".into());
-        } else {
-            changes.notes.push("mcp".into());
+fn edit_opencode_mcp(
+    path: &Path,
+    config: &Value,
+    text: &mut String,
+    force: bool,
+    changes: &mut Changes,
+) -> Result<(), String> {
+    let mut target = &["mcp", "servers", "hypercoop"][..];
+    let mut key = "mcp.servers.hypercoop";
+    if let Some(mcp) = config.get("mcp") {
+        if opencode_registered(config) {
+            return Ok(());
         }
-        return;
-    };
-    let value = mcp_prop
-        .value()
-        .and_then(|node| node.to_serde_value())
-        .unwrap_or_else(|| json!({}));
-    if opencode_registered(&json!({ "mcp": value })) {
-        return;
-    }
-    let legacy = value.as_object().is_some_and(|entries| {
-        entries.iter().any(|(key, entry)| {
-            key != "servers"
-                && key != "timeout"
+        let Some(entries) = mcp.as_object() else {
+            if force {
+                return set_opencode(path, text, target, key, changes);
+            }
+            changes.notes.push("mcp".into());
+            return Ok(());
+        };
+        let legacy = entries.iter().any(|(name, entry)| {
+            name != "servers"
+                && name != "timeout"
                 && entry.is_object()
                 && (entry.get("type").is_some() || entry.get("command").is_some())
-        })
-    });
-    let (target, key) = if legacy {
-        (mcp, "mcp.hypercoop")
-    } else {
-        match mcp.get("servers") {
-            None => {
-                mcp.append("servers", nested(&["hypercoop"], opencode_entry()));
-                changes.keys.push("mcp.servers.hypercoop".into());
-                return;
-            }
-            Some(servers) => match servers.object_value() {
-                Some(target) => (target, "mcp.servers.hypercoop"),
-                None => {
-                    if force {
-                        servers.set_value(nested(&["hypercoop"], opencode_entry()));
-                        changes.keys.push("mcp.servers.hypercoop".into());
-                    } else {
-                        changes.notes.push("mcp.servers".into());
-                    }
-                    return;
-                }
-            },
+        });
+        if legacy {
+            target = &["mcp", "hypercoop"];
+            key = "mcp.hypercoop";
+        } else if !force && entries.get("servers").is_some_and(|it| !it.is_object()) {
+            changes.notes.push("mcp.servers".into());
+            return Ok(());
         }
-    };
-    match target.get("hypercoop") {
-        None => {
-            target.append("hypercoop", opencode_entry());
-            changes.keys.push(key.into());
-        }
-        Some(existing) if force => {
-            existing.set_value(opencode_entry());
-            changes.keys.push(key.into());
-        }
-        Some(existing) => {
-            let disabled = existing
-                .value()
-                .and_then(|node| node.to_serde_value())
-                .is_some_and(|entry| {
-                    entry.get("enabled").and_then(Value::as_bool) == Some(false)
-                        && opencode_entry_registered(&{
-                            let mut entry = entry.clone();
-                            entry["enabled"] = json!(true);
-                            entry
-                        })
-                });
+        if !force && let Some(existing) = installed::lookup(config, key) {
+            let mut enabled = existing.clone();
+            let disabled = existing.get("enabled").and_then(Value::as_bool) == Some(false) && {
+                enabled["enabled"] = json!(true);
+                opencode_entry_registered(&enabled)
+            };
             changes.notes.push(if disabled {
                 format!("{key} (enabled: false)")
             } else {
                 key.into()
             });
+            return Ok(());
         }
     }
+    set_opencode(path, text, target, key, changes)
 }
 
-fn edit_opencode_instructions(object: &CstObject, rule: &str, force: bool, changes: &mut Changes) {
-    let value = CstInputValue::Array(vec![rule.into()]);
-    match object.get("instructions") {
-        None => {
-            object.append("instructions", value);
-            changes.keys.push("instructions".into());
+fn set_opencode(
+    path: &Path,
+    text: &mut String,
+    target: &[&str],
+    key: &str,
+    changes: &mut Changes,
+) -> Result<(), String> {
+    *text = edit::json_set(text, target, opencode_entry()).map_err(|err| at(path, err))?;
+    changes.keys.push(key.into());
+    Ok(())
+}
+
+fn edit_opencode_instructions(
+    path: &Path,
+    config: &Value,
+    text: &mut String,
+    rule: &str,
+    force: bool,
+    changes: &mut Changes,
+) -> Result<(), String> {
+    let list = || CstInputValue::Array(vec![rule.into()]);
+    let key = ["instructions"];
+    let after = match config.get("instructions") {
+        None => edit::json_set(text, &key, list()),
+        Some(Value::Array(items)) if items.iter().any(|item| item == rule) => return Ok(()),
+        Some(Value::Array(_)) => edit::json_push(text, &key, rule),
+        Some(_) if force => edit::json_set(text, &key, list()),
+        Some(_) => {
+            changes.notes.push("instructions".into());
+            return Ok(());
         }
-        Some(prop) => match prop.array_value() {
-            Some(list) => {
-                let present = prop
-                    .value()
-                    .and_then(|node| node.to_serde_value())
-                    .and_then(|items| items.as_array().cloned())
-                    .is_some_and(|items| items.iter().any(|item| item == rule));
-                if !present {
-                    list.append(rule.into());
-                    changes.keys.push("instructions".into());
-                }
-            }
-            None if force => {
-                prop.set_value(value);
-                changes.keys.push("instructions".into());
-            }
-            None => changes.notes.push("instructions".into()),
-        },
-    }
+    };
+    *text = after.map_err(|err| at(path, err))?;
+    changes.keys.push("instructions".into());
+    Ok(())
 }
 
 fn plan_claude(path: PathBuf, global: bool, force: bool) -> Result<Plan, String> {
@@ -638,49 +786,53 @@ fn plan_claude(path: PathBuf, global: bool, force: bool) -> Result<Plan, String>
     }
 }
 
-/// Edits in place, so that key order, layout and line endings of the file survive.
+/// Splices the fields in, so that order, layout and line endings of the file survive.
 fn plan_json(path: PathBuf, fields: &[(&str, Value)], force: bool) -> Result<Plan, String> {
     let before = read_for_plan(&path)?;
     // Strict JSON: these clients do not accept comments.
-    parse_json(&path, before.as_deref())?;
-    let text = before.clone().unwrap_or_else(|| "{}\n".into());
-    let cst = CstRootNode::parse(&text, &ParseOptions::default()).map_err(|err| at(&path, err))?;
-    let object = cst.object_value_or_set();
+    let config = parse_json(&path, before.as_deref())?;
+    let mut text = before.clone().unwrap_or_else(|| "{\n}\n".into());
     let mut changes = Changes::default();
+    let mut item = None;
     for (key, value) in fields {
-        set_json(&object, key, key, value, force, &mut changes);
+        let parts: Vec<_> = key.split('.').collect();
+        let fail = |err: String| at(&path, err);
+        let blocked = (1..parts.len()).any(|end| {
+            installed::lookup(&config, &parts[..end].join("."))
+                .is_some_and(|parent| !parent.is_object())
+        });
+        let existing = installed::lookup(&config, key);
+        if *key == CLAUDE_ENABLED {
+            item = Some("hypercoop".into());
+        }
+        if *key == CLAUDE_ENABLED
+            && let Some(list) = existing.and_then(Value::as_array)
+        {
+            let ours = list.iter().filter(|entry| *entry == "hypercoop").count();
+            if ours == 0 {
+                text = edit::json_push(&text, &parts, "hypercoop").map_err(fail)?;
+            }
+            for _ in 1..ours {
+                text = edit::json_remove_item(&text, &parts, "hypercoop").map_err(fail)?;
+            }
+            if ours != 1 {
+                changes.keys.push((*key).into());
+            }
+            continue;
+        }
+        if existing == Some(value) {
+            continue;
+        }
+        if (blocked || existing.is_some()) && !force {
+            changes.notes.push((*key).into());
+            continue;
+        }
+        text = edit::json_set(&text, &parts, input(value)).map_err(fail)?;
+        changes.keys.push((*key).into());
     }
-    let after = if changes.keys.is_empty() {
-        text
-    } else {
-        keep_single_line(before.as_deref(), cst.to_string())
-    };
-    Ok(Plan {
-        path,
-        before,
-        after,
-        changes,
-    })
-}
-
-/// Joins the lines that an insertion added to a file written on a single line.
-pub(crate) fn keep_single_line(before: Option<&str>, after: String) -> String {
-    let Some(before) = before else {
-        return after;
-    };
-    let line = before.trim_end();
-    if line.contains('\n') || line == "{}" || line.is_empty() {
-        return after;
-    }
-    let mut joined: String = after.lines().map(str::trim_start).collect();
-    joined.push_str(&before[line.len()..]);
-    let value = |text: &str| parse_jsonc(Path::new(""), Some(text)).ok();
-    // A trailing line comment would swallow what follows it.
-    if value(&joined) == value(&after) {
-        joined
-    } else {
-        after
-    }
+    let mut plan = Plan::new(path, before, text, changes);
+    plan.item = item;
+    Ok(plan)
 }
 
 fn input(value: &Value) -> CstInputValue {
@@ -697,70 +849,6 @@ fn input(value: &Value) -> CstInputValue {
                 .collect(),
         ),
     }
-}
-
-fn set_json(
-    object: &CstObject,
-    key: &str,
-    full_key: &str,
-    value: &Value,
-    force: bool,
-    changes: &mut Changes,
-) {
-    if let Some((section, rest)) = key.split_once('.') {
-        let child = match object.get(section) {
-            None => object.object_value_or_set(section),
-            Some(prop) => match prop.object_value() {
-                Some(child) => child,
-                None if force => {
-                    prop.set_value(CstInputValue::Object(Vec::new()));
-                    prop.object_value().unwrap()
-                }
-                None => {
-                    changes.notes.push(full_key.into());
-                    return;
-                }
-            },
-        };
-        set_json(&child, rest, full_key, value, force, changes);
-        return;
-    }
-    let Some(prop) = object.get(key) else {
-        object.append(key, input(value));
-        changes.keys.push(full_key.into());
-        return;
-    };
-    if key == CLAUDE_ENABLED
-        && let Some(list) = prop.array_value()
-    {
-        let mut ours = list.elements().into_iter().filter(|node| {
-            node.to_serde_value()
-                .is_some_and(|item| item == "hypercoop")
-        });
-        if ours.next().is_none() {
-            list.append("hypercoop".into());
-            changes.keys.push(full_key.into());
-        }
-        for duplicate in ours {
-            duplicate.remove();
-            changes.keys.push(full_key.into());
-        }
-        changes.keys.dedup();
-        return;
-    }
-    if prop
-        .value()
-        .and_then(|node| node.to_serde_value())
-        .is_some_and(|existing| existing == *value)
-    {
-        return;
-    }
-    if !force {
-        changes.notes.push(full_key.into());
-        return;
-    }
-    prop.set_value(input(value));
-    changes.keys.push(full_key.into());
 }
 
 pub fn toml_at<'a>(doc: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
@@ -793,7 +881,11 @@ args = [\"skills\", \"mcp\"]
             "model = \"gpt-5\"\r\n\r\n{}\r\n\r\n[agents]\r\nmax_threads = 6\r\n",
             hc_block.replace('\n', "\r\n")
         );
-        fs::write(&codex_path, initial).unwrap();
+        // Our lines go in where they belong; the block and the rest keep their place.
+        let expected = format!(
+            "{initial}max_depth = 1\r\n\r\n[mcp_servers.hypercoop]\r\ncommand = \"hypercoop\"\r\nargs = [\"mcp\"]\r\n"
+        );
+        fs::write(&codex_path, &initial).unwrap();
 
         run_in(
             root,
@@ -809,12 +901,7 @@ args = [\"skills\", \"mcp\"]
         .unwrap();
 
         let updated = fs::read_to_string(&codex_path).unwrap();
-        assert!(!updated.replace("\r\n", "").contains('\n'));
-        let expected_crlf_block = hc_block.replace('\n', "\r\n");
-        assert!(
-            updated.ends_with(&format!("{expected_crlf_block}\r\n")),
-            "{updated}"
-        );
+        assert_eq!(updated, expected);
         let parsed: toml::Value = toml::from_str(&updated).unwrap();
         assert_eq!(parsed["model"].as_str(), Some("gpt-5"));
         assert_eq!(parsed["agents"]["max_depth"].as_integer(), Some(1));
@@ -859,10 +946,7 @@ args = [\"skills\", \"mcp\"]
         .unwrap();
         let forced = fs::read_to_string(&codex_path).unwrap();
         assert!(forced.contains("max_threads = 6"), "{forced}");
-        assert!(
-            forced.ends_with(&format!("{expected_crlf_block}\r\n")),
-            "{forced}"
-        );
+        assert_eq!(forced, expected);
     }
 
     #[test]
@@ -1165,7 +1249,7 @@ args = [\"skills\", \"mcp\"]
         let (dir, path) = project_with("{\"mcp\": 5}");
         let plan = plan_opencode(dir.path(), false, false).unwrap();
         assert_eq!(plan.changes.notes, ["mcp"]);
-        assert_eq!(plan.after, "{\"mcp\": 5}");
+        assert_eq!(plan.after.as_deref(), Some("{\"mcp\": 5}"));
         run_in(dir.path(), None, opencode_options(false, false, true)).unwrap();
         let parsed = parse_jsonc(&path, read(&path).unwrap().as_deref()).unwrap();
         assert!(opencode_registered(&parsed));
@@ -1199,7 +1283,7 @@ args = [\"skills\", \"mcp\"]
         fs::write(&path, "{\"instructions\": \"a.md\"}").unwrap();
         let plan = plan_opencode(home.path(), true, false).unwrap();
         assert_eq!(plan.changes.notes, ["instructions"]);
-        assert!(plan.after.contains("\"instructions\": \"a.md\""));
+        assert!(plan.after.unwrap().contains("\"instructions\": \"a.md\""));
         run_in(
             root.path(),
             Some(home.path()),

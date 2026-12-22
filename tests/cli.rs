@@ -1167,7 +1167,12 @@ fn mcp_reports_validation_and_current_task_state_for_default_and_explicit_roots(
 }
 
 fn environment_command(root: &Path, home: &Path, args: &[&str], expected: i32) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hypercoop"));
+    // Never the real `claude`.
+    if args.contains(&"--global") {
+        command.env("PATH", home);
+    }
+    let output = command
         .current_dir(root)
         .env("HYPERCOOP_HOME", home)
         .args(args)
