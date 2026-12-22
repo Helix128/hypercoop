@@ -8,7 +8,7 @@ activation: always
 
 Run the adaptive contract-driven wave loop:
 
-1. **Contracts / Discovery (Phase 1):** If contracts are absent or incomplete, inspect existing code (brownfield-safe) and run the `hypercoop-discovery` interview until its coverage map is clear, then draft lean contracts (`AC-XXX` criteria, concrete architecture boundaries, and a `TASKS.md` DAG with `depends:`, `files:`, and optional `class: impl|research`). For complex or ambiguous technical decisions, run optional blind two-order A/B evaluation (`evaluate_ab` / `hypercoop ab-eval`) before freezing `docs/ARCHITECTURE.md`. In `auto` mode, after the confirmation, proceed once `validate_specs` passes.
+1. **Contracts / Discovery (Phase 1):** If contracts are absent or incomplete, inspect existing code (brownfield-safe) and run the `hypercoop-discovery` interview until its coverage map is clear, then draft lean contracts (`AC-XXX` criteria, concrete architecture boundaries, and a `TASKS.md` DAG with `depends:`, `files:`, and optional `class: impl|research`). In `auto` mode, after the confirmation, proceed once `validate_specs` passes.
 2. **Architect Review:** Delegate contract and DAG review to `architect` (read-only) to verify PRD/Architecture/Tasks consistency, confirm `AC-XXX` coverage, and organize waves with minimal `depends:` and disjoint `files:`; apply adjustments until `validate_specs` passes.
 3. **Adaptive `dispatch` & Wave Loop (Phase 2):**
    - Call `dispatch_plan` (or `hypercoop dispatch --json`) and `get_ready_tasks` (or `hypercoop ready --json`) to classify and size ready batches:

@@ -8,7 +8,7 @@ activation: always
 
 Hypercoop runs in **auto mode** by default (`.hypercoop/config.toml`): valid contracts need no human `hypercoop approve`.
 
-Prefer Hypercoop MCP tools (`validate_specs`, `dispatch_plan`, `get_ready_tasks`, `claim_task`, `get_qa_packet`, `record_qa`, `record_usage`, `complete_task`, `release_task`, `evaluate_ab`), with `hypercoop` CLI fallback.
+Prefer Hypercoop MCP tools (`validate_specs`, `dispatch_plan`, `get_ready_tasks`, `claim_task`, `get_qa_packet`, `record_qa`, `record_usage`, `complete_task`, `release_task`), with `hypercoop` CLI fallback.
 
 Before writing application code or delegating tasks, check `validate_specs` (or `hypercoop validate`). Once the user has confirmed the request, proceed automatically when `can_proceed` is true (or exit 0); only `strict` mode with missing or outdated approval also waits for a human.
 

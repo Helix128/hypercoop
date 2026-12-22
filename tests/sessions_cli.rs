@@ -1099,7 +1099,7 @@ mod open_dashboard {
     #[test]
     fn usage_lists_session_open() {
         let out = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
-            .arg("--help")
+            .args(["session", "--help"])
             .output()
             .unwrap();
         assert!(text(&out.stdout).contains("hypercoop session open"));

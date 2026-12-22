@@ -1,10 +1,6 @@
 use std::{fs, path::Path};
 
 use hypercoop::{
-    ab_eval::{
-        AbEvalRequest, AbJudging, AbPosition, AbScores, AbWinner, OrderJudgment, evaluate,
-        load_decision,
-    },
     config::{self, CONFIG_PATH, Config, DispatchPriority, WorkflowMode},
     contracts::{self, CriterionSpec},
     dispatch::{
@@ -34,48 +30,6 @@ fn write_contracts(root: &Path, prd_ac_lines: &str, tasks_lines: &str) {
         format!("## Tasks\n{tasks_lines}\n"),
     )
     .unwrap();
-}
-
-fn make_ab_request(
-    id: &str,
-    ab_winner: AbWinner,
-    ba_winner: AbWinner,
-    err_a: bool,
-    err_b: bool,
-    scores: Option<(AbScores, AbScores)>,
-) -> AbEvalRequest {
-    AbEvalRequest {
-        id: id.into(),
-        topic: "Select state persistence format".into(),
-        criteria: vec!["Atomic writes".into(), "Human debuggability".into()],
-        evidence_packet: "Neutral benchmark packet comparing JSON vs SQLite.".into(),
-        position_a: AbPosition {
-            label: "Per-task JSON files".into(),
-            summary: "Store one JSON file per task with atomic tempfile rename.".into(),
-            isolated: true,
-        },
-        position_b: AbPosition {
-            label: "Single SQLite DB".into(),
-            summary: "Store all task rows in an embedded SQLite database.".into(),
-            isolated: true,
-        },
-        judging: AbJudging {
-            order_ab: OrderJudgment {
-                winner: ab_winner,
-                rationale: "Evaluated in A then B order.".into(),
-                scores: scores.map(|(ab, _)| ab),
-                material_error_a: err_a,
-                material_error_b: false,
-            },
-            order_ba: OrderJudgment {
-                winner: ba_winner,
-                rationale: "Evaluated in B then A order.".into(),
-                scores: scores.map(|(_, ba)| ba),
-                material_error_a: false,
-                material_error_b: err_b,
-            },
-        },
-    }
 }
 
 #[test]
@@ -216,7 +170,7 @@ fn contracts_validate_with_task_class_and_resolve_prd_criteria() {
     write_contracts(
         dir.path(),
         concat!(
-            "- **AC-001**: Supports blind A/B evaluation.\n",
+            "- **AC-001**: Validates the task contracts.\n",
             "<!-- - AC-999: Commented out criterion -->\n",
             "- `AC-002`: Adaptive dispatch separates impl and research.\n",
         ),
@@ -239,7 +193,7 @@ fn contracts_validate_with_task_class_and_resolve_prd_criteria() {
         vec![
             CriterionSpec {
                 id: "AC-001".into(),
-                description: "Supports blind A/B evaluation.".into(),
+                description: "Validates the task contracts.".into(),
             },
             CriterionSpec {
                 id: "AC-002".into(),
@@ -247,94 +201,6 @@ fn contracts_validate_with_task_class_and_resolve_prd_criteria() {
             },
         ]
     );
-}
-
-#[test]
-fn ab_eval_two_order_verdicts_validation_and_persistence() {
-    let dir = tempfile::tempdir().unwrap();
-
-    // Consistent A win across both orders.
-    let req_a = make_ab_request(
-        "DEC-001",
-        AbWinner::A,
-        AbWinner::A,
-        false,
-        false,
-        Some((AbScores { a: 9.0, b: 7.0 }, AbScores { a: 8.5, b: 7.5 })),
-    );
-    let out_a = evaluate(dir.path(), &req_a, true).unwrap();
-    assert_eq!(out_a.final_verdict, AbWinner::A);
-    assert!(out_a.order_consistent);
-    assert_eq!(out_a.averaged_scores, Some(AbScores { a: 8.75, b: 7.25 }));
-    assert_eq!(
-        out_a.saved_path.as_deref(),
-        Some(".hypercoop/decisions/DEC-001.json")
-    );
-    let loaded = load_decision(dir.path(), "DEC-001").unwrap().unwrap();
-    assert_eq!(loaded.final_verdict, AbWinner::A);
-    assert_eq!(loaded.averaged_scores, out_a.averaged_scores);
-
-    // Consistent B win.
-    let req_b = make_ab_request("DEC-002", AbWinner::B, AbWinner::B, false, false, None);
-    let out_b = evaluate(dir.path(), &req_b, false).unwrap();
-    assert_eq!(out_b.final_verdict, AbWinner::B);
-    assert!(out_b.order_consistent);
-    assert!(out_b.saved_path.is_none());
-    assert!(load_decision(dir.path(), "DEC-002").unwrap().is_none());
-
-    // Order disagreement forces Tie.
-    let req_disagree = make_ab_request("DEC-003", AbWinner::A, AbWinner::B, false, false, None);
-    let out_disagree = evaluate(dir.path(), &req_disagree, false).unwrap();
-    assert_eq!(out_disagree.final_verdict, AbWinner::Tie);
-    assert!(!out_disagree.order_consistent);
-
-    // Either order Tie forces Tie.
-    let req_one_tie = make_ab_request("DEC-004", AbWinner::A, AbWinner::Tie, false, false, None);
-    let out_one_tie = evaluate(dir.path(), &req_one_tie, false).unwrap();
-    assert_eq!(out_one_tie.final_verdict, AbWinner::Tie);
-    assert!(!out_one_tie.order_consistent);
-
-    // Material error on winning candidate disqualifies consistent winner.
-    let req_err = make_ab_request("DEC-005", AbWinner::A, AbWinner::A, true, false, None);
-    let out_err = evaluate(dir.path(), &req_err, false).unwrap();
-    assert_eq!(out_err.final_verdict, AbWinner::Tie);
-    assert!(out_err.order_consistent);
-
-    // Validation checks: non-isolated position, identical summaries, invalid score, invalid id.
-    let mut non_isolated = req_a.clone();
-    non_isolated.position_b.isolated = false;
-    assert!(evaluate(dir.path(), &non_isolated, false).is_err());
-
-    let mut same_summary = req_a.clone();
-    same_summary.position_b.summary = same_summary.position_a.summary.clone();
-    assert!(evaluate(dir.path(), &same_summary, false).is_err());
-
-    let mut bad_score = req_a.clone();
-    bad_score.judging.order_ab.scores = Some(AbScores { a: 10.5, b: 5.0 });
-    assert!(evaluate(dir.path(), &bad_score, false).is_err());
-
-    let mut bad_id = req_a.clone();
-    bad_id.id = "../escape".into();
-    assert!(evaluate(dir.path(), &bad_id, false).is_err());
-
-    // Reject symlinks under .hypercoop/decisions.
-    #[cfg(unix)]
-    {
-        use hypercoop::ab_eval::DECISIONS_DIR;
-        use std::os::unix::fs::symlink;
-        let sym_dir = tempfile::tempdir().unwrap();
-        let target = sym_dir.path().join("outside.json");
-        fs::write(&target, "{}").unwrap();
-        fs::create_dir_all(sym_dir.path().join(DECISIONS_DIR)).unwrap();
-        symlink(
-            &target,
-            sym_dir.path().join(DECISIONS_DIR).join("DEC-SYM.json"),
-        )
-        .unwrap();
-        let sym_req = make_ab_request("DEC-SYM", AbWinner::A, AbWinner::A, false, false, None);
-        assert!(evaluate(sym_dir.path(), &sym_req, true).is_err());
-        assert!(load_decision(sym_dir.path(), "DEC-SYM").is_err());
-    }
 }
 
 fn task(id: &str, deps: &[&str], files: &[&str], class: TaskClass) -> Task {

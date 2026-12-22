@@ -716,7 +716,9 @@ mod secret_files {
             assert_eq!(lines.last().unwrap()["error"]["code"], -32602);
             args.as_object_mut().unwrap().remove(key);
         }
-        let tools = tools_list(&s.config);
+        session_with_local_change(&s);
+        let tools = linked_tools_list(&s);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
         for tool in tools["result"]["tools"].as_array().unwrap() {
             let props = tool["inputSchema"]["properties"].as_object().unwrap();
             assert!(
@@ -801,6 +803,21 @@ mod secret_files {
     }
 
     /// A host and a peer in one session; the host then adds T002 locally (not yet pushed).
+    /// `tools/list` from the host's linked checkout, which lists the session tools.
+    fn linked_tools_list(s: &Setup) -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
+            .arg("mcp")
+            .current_dir(&s.host)
+            .env("XDG_CONFIG_HOME", &s.config)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request = json!({"jsonrpc":"2.0", "id":2, "method":"tools/list"});
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+    }
+
     fn session_with_local_change(s: &Setup) {
         private(&s.config.join("hypercoop/admin-token"), &s.admin);
         let created = call_in(
@@ -868,9 +885,11 @@ mod secret_files {
 
     #[test]
     fn plan_tools_are_listed_with_strict_schemas() {
-        let tools = tools_list(&setup().config);
+        let s = setup();
+        session_with_local_change(&s);
+        let tools = linked_tools_list(&s);
         let tools = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 16);
         for name in [
             "session_plan",
             "session_progress",

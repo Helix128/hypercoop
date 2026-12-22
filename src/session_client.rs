@@ -115,6 +115,19 @@ pub struct SharedSession {
 }
 
 impl SharedSession {
+    /// Whether this checkout has a session link file. Nothing is read and no permission is
+    /// checked, so a damaged or exposed link still counts. Any error, including a sessions
+    /// directory that cannot be searched, means no link was seen.
+    pub fn is_linked(root: &Path) -> bool {
+        let Ok(Some(repository)) = Repository::find(root) else {
+            return false;
+        };
+        let Ok(Some(path)) = repository.binding_path() else {
+            return false;
+        };
+        fs::symlink_metadata(path).is_ok()
+    }
+
     pub fn load(root: &Path) -> Result<Option<Self>, ClientError> {
         let Some(repository) = Repository::find(root)? else {
             return Ok(None);

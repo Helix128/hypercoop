@@ -52,9 +52,7 @@ For a project with several parts, draft the area tree before the tasks and confi
 
 ## Trade-offs
 
-When complex or ambiguous architectural trade-offs arise, run an optional blind A/B evaluation before freezing `docs/ARCHITECTURE.md`:
-- Prepare a neutral `evidence_packet` and generate two independent isolated candidate positions (`position_a` and `position_b`).
-- Judge both candidates in swapped presentation orders `(A, B)` and `(B, A)` via `evaluate_ab` (or `hypercoop ab-eval --save`) so position bias is eliminated and order disagreements resolve to `tie` (persisted to `.hypercoop/decisions/<ID>.json`).
+Ask a trade-off that neither throwaway versions nor candidate runs can settle as a normal question.
 
 ## Grill mode
 

@@ -10,7 +10,7 @@ test_execution: none
 
 Inspect `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`, and relevant source files using read and search tools without modifying any files.
 
-Verify consistency between the PRD and Architecture, confirm every `AC-XXX` criterion is covered by tasks, and identify gaps, contradictions, or missing dependencies. When complex architectural choices are disputed, support blind two-order A/B evaluation (`evaluate_ab` / `hypercoop ab-eval`) using neutral evidence before freezing `docs/ARCHITECTURE.md`.
+Verify consistency between the PRD and Architecture, confirm every `AC-XXX` criterion is covered by tasks, and identify gaps, contradictions, or missing dependencies.
 
 Optimize `docs/TASKS.md` into producer-to-consumer waves with `class: impl|research`, minimal `depends:` edges, and disjoint `files:` ownership scopes so `dispatch_plan` can route `impl` tasks cleanly (`S+V` fast path or 2–4 parallel workers) and scale `research` exploration up to 12–16 clean-context workers.
 

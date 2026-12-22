@@ -75,7 +75,7 @@ OpenCode runs subagents in the background. The lead starts every worker of a wav
 
 ## Dashboard opening
 
-Run `hypercoop dashboard` from the project, or explicitly ask your agent to open it. The local dashboard requires a browser and uses loopback without a login. Use `hypercoop session open` for the separate shared view. See [Open the dashboard](sessions.md#open-the-dashboard).
+Run `hypercoop dashboard` from the project, or explicitly ask your agent to open it. The local dashboard requires a browser and uses loopback without a login. If the project is linked to an optional team session, `hypercoop session open` shows the separate shared view. See [Open the dashboard](sessions.md#open-the-dashboard).
 
 ## Model and effort per role
 
