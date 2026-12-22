@@ -256,6 +256,32 @@ fn an_open_sessions_directory_without_a_link_does_not_count() {
     assert_short(&Mcp::start(&f.project, &f.config).list());
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unsearchable_sessions_directory_without_a_link_does_not_count() {
+    use std::os::unix::fs::PermissionsExt;
+    /// Restores the mode on drop, so the temporary directory can be removed after a failure.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let f = fixture();
+    let sessions = f.config.join("hypercoop/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let _restore = Restore(sessions.clone());
+    for mode in [0o000, 0o600] {
+        fs::set_permissions(&sessions, fs::Permissions::from_mode(mode)).unwrap();
+        // Permissions do not stop root, so there is nothing to check then.
+        if fs::symlink_metadata(sessions.join("probe"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            assert_short(&Mcp::start(&f.project, &f.config).list());
+        }
+    }
+}
+
 #[test]
 fn git_and_config_errors_without_a_link_do_not_count() {
     let f = fixture();
