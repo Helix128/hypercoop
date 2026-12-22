@@ -152,6 +152,10 @@ Setup: OpenCode config is JSONC, edited with the `jsonc-parser` crate (`cst` fea
 
 Delegation in OpenCode: subagents start in the background through the `subagent` tool and report when idle; a `sessionID` resumes a child, which is how a failed task continues unless `step_up` asks for a fresh worker. Workers have `subagent` denied and the lead keeps one coordinating conversation.
 
+## Uninstall and global refresh (AC-090, AC-091)
+
+`src/installed.rs` owns `<home>/.config/hypercoop/installed.json` (digests of the files `init --global` wrote and the settings `setup --global` added) and `src/shipped-global.txt`, the digests of the global files released in v1.0.0 to v2.0.1. `init` uses both to refresh files the user did not edit. `src/uninstall.rs` plans every removal from the record, the current renderer and that list before it changes anything, edits shared configuration in place, and deletes the program last.
+
 ## Local delivery workflow
 
 The standalone dashboard reads the existing project contracts and local task records through a loopback-only listener. Shared session state and authorization stay in the existing session server. The board uses existing task types and state transitions, with Git and QA still governing integration. Research artifacts remain per task and are surfaced alongside the work they inform. Concurrent implementation scopes use the same path-conflict predicate in planning and claims.

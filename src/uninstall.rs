@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
-    io::{self, IsTerminal, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -25,6 +25,7 @@ use crate::{
 };
 
 const CLIENTS: [&str; 4] = ["codex", "claude", "agy", "opencode"];
+const RULES: &str = ".agents/rules/workflow.md";
 const DEPTH: &str = "env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH";
 
 pub struct Options {
@@ -162,7 +163,7 @@ fn defaults(home: &Path, relative: &str) -> Vec<(&'static str, Value)> {
     } else if relative == setup::CLAUDE_SETTINGS {
         vec![(DEPTH, json!("3"))]
     } else if relative.starts_with(".config/opencode/") {
-        let rule = home.join(".agents/rules/workflow.md");
+        let rule = home.join(RULES);
         vec![("instructions", json!(rule.display().to_string()))]
     } else {
         Vec::new()
@@ -361,9 +362,19 @@ fn plan(home: &Path, selected: &[&str], force: bool, record: &Record) -> Result<
         }
     }
 
-    for &client in selected {
+    // An OpenCode entry that would point at nothing goes, whichever client is being removed.
+    let rules_deleted = plan
+        .changes
+        .iter()
+        .any(|change| change.relative == RULES && change.after.is_none());
+    for client in CLIENTS {
+        let chosen = selected.contains(&client);
+        if !chosen && !(client == "opencode" && rules_deleted) {
+            continue;
+        }
         for &relative in settings_files(client) {
-            plan_settings(home, relative, record.settings.get(relative), &mut plan)?;
+            let setting = record.settings.get(relative);
+            plan_settings(home, relative, setting, chosen, rules_deleted, &mut plan)?;
         }
     }
     Ok(plan)
@@ -394,6 +405,9 @@ fn plan_settings(
     home: &Path,
     relative: &str,
     record: Option<&Setting>,
+    // Otherwise only the `instructions` entry of a deleted rules file is looked at.
+    chosen: bool,
+    rules_deleted: bool,
     plan: &mut Plan,
 ) -> Result<(), String> {
     let bytes = match inspect(home, relative)? {
@@ -417,11 +431,21 @@ fn plan_settings(
     } else {
         (text.to_owned(), None)
     };
-    let value = config_value(relative, &source)
-        .ok_or_else(|| fail("the configuration cannot be read; fix it and run this again"))?;
+    let value = match config_value(relative, &source) {
+        Some(value) => value,
+        None if chosen => {
+            return Err(fail(
+                "the configuration cannot be read; fix it and run this again",
+            ));
+        }
+        None => {
+            plan.keep(relative, "it cannot be read, so it was not checked");
+            return Ok(());
+        }
+    };
 
     let mut keys = Vec::new();
-    for &key in registrations(relative) {
+    for &key in registrations(relative).iter().filter(|_| chosen) {
         let Some(entry) = lookup(&value, key) else {
             continue;
         };
@@ -448,16 +472,32 @@ fn plan_settings(
         let Some(current) = lookup(&value, key) else {
             continue;
         };
+        if !chosen && key != "instructions" {
+            continue;
+        }
         let added = record.and_then(|record| record.added.get(key));
         let holds = |wanted: &Value| match current.as_array() {
             Some(list) if key == "instructions" => list.contains(wanted),
             _ => current == wanted,
         };
+        if key == "instructions" {
+            // It goes with its rules file, and with OpenCode unless the record shows that it
+            // was there before `setup`.
+            let ours = added.filter(|added| holds(added)).or_else(|| {
+                (holds(&default) && (rules_deleted || record.is_none())).then_some(&default)
+            });
+            if let Some(ours) = ours {
+                item = ours.as_str().map(str::to_owned);
+                keys.push(key.to_owned());
+            } else if chosen && added.is_some() {
+                plan.keep(relative, format!("{key} stays: you changed it"));
+            } else if chosen && holds(&default) {
+                plan.keep(relative, format!("{key} stays: setup did not add it"));
+            }
+            continue;
+        }
         match added {
             Some(added) if holds(added) => {
-                if key == "instructions" {
-                    item = added.as_str().map(str::to_owned);
-                }
                 keys.push(key.to_owned());
             }
             Some(_) => plan.keep(relative, format!("{key} stays: you changed it")),
@@ -664,6 +704,22 @@ fn saved_data(home: &Path) -> Result<Saved, String> {
 /// Returns `false` when nothing was changed for lack of a confirmation.
 pub fn run(options: &Options) -> Result<bool, String> {
     let home = setup::home()?;
+    let saved = saved_data(&home)?;
+    let program =
+        std::env::current_exe().map_err(|error| format!("hypercoop uninstall: {error}"))?;
+    let mut terminal = io::stdin().is_terminal().then(|| io::stdin().lock());
+    let input = terminal.as_mut().map(|input| input as &mut dyn BufRead);
+    execute(options, &home, &program, &saved, input)
+}
+
+/// `input` is where the answer is read from; `None` when nobody can be asked.
+fn execute(
+    options: &Options,
+    home: &Path,
+    program: &Path,
+    saved: &Saved,
+    input: Option<&mut dyn BufRead>,
+) -> Result<bool, String> {
     let all = matches!(options.target, Target::All);
     let selected: &[&str] = match options.target {
         Target::Codex => &["codex"],
@@ -672,14 +728,9 @@ pub fn run(options: &Options) -> Result<bool, String> {
         Target::Opencode => &["opencode"],
         Target::All => &CLIENTS,
     };
-    let mut record = installed::load(&home);
-    let plan = plan(&home, selected, options.force, &record)?;
-    let saved = saved_data(&home)?;
-    let program = if all {
-        Some(std::env::current_exe().map_err(|error| format!("hypercoop uninstall: {error}"))?)
-    } else {
-        None
-    };
+    let mut record = installed::load(home);
+    let plan = plan(home, selected, options.force, &record)?;
+    let program = all.then_some(program);
     let purged: &[PathBuf] = if options.purge { &saved.files } else { &[] };
     for change in &plan.changes {
         let path = home.join(&change.relative);
@@ -697,7 +748,7 @@ pub fn run(options: &Options) -> Result<bool, String> {
     if !plan.changes.is_empty() || !purged.is_empty() || program.is_some() {
         println!("Hypercoop will remove:");
         for change in &plan.changes {
-            println!("  {}", describe(&home, change));
+            println!("  {}", describe(home, change));
         }
         for path in purged {
             println!("  {}", path.display());
@@ -706,22 +757,22 @@ pub fn run(options: &Options) -> Result<bool, String> {
             println!("  {} (the program)", program.display());
         }
     } else {
-        report_kept(&home, &plan, &saved, options.purge);
+        report_kept(home, &plan, saved, options.purge);
         return Ok(true);
     }
     if options.dry_run {
-        report_kept(&home, &plan, &saved, options.purge);
+        report_kept(home, &plan, saved, options.purge);
         println!("This was a dry run: nothing was changed.");
         return Ok(true);
     }
-    if !options.yes && !confirmed()? {
+    if !options.yes && !confirmed(input)? {
         println!("Nothing was changed. Add --yes to remove the items above.");
         return Ok(false);
     }
 
-    apply(&home, &plan)?;
+    apply(home, &plan)?;
     forget(&plan, &mut record);
-    installed::save(&home, &record)?;
+    installed::save(home, &record)?;
     for path in purged {
         fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
@@ -741,7 +792,7 @@ pub fn run(options: &Options) -> Result<bool, String> {
 
     println!("Removed:");
     for change in &plan.changes {
-        println!("  {}", describe(&home, change));
+        println!("  {}", describe(home, change));
     }
     for path in purged {
         println!("  {}", path.display());
@@ -749,7 +800,7 @@ pub fn run(options: &Options) -> Result<bool, String> {
     if let Some(program) = &program {
         println!("  {} (the program)", program.display());
     }
-    report_kept(&home, &plan, &saved, options.purge);
+    report_kept(home, &plan, saved, options.purge);
     Ok(true)
 }
 
@@ -788,14 +839,14 @@ fn report_kept(home: &Path, plan: &Plan, saved: &Saved, purge: bool) {
     }
 }
 
-fn confirmed() -> Result<bool, String> {
-    if !io::stdin().is_terminal() {
+fn confirmed(input: Option<&mut dyn BufRead>) -> Result<bool, String> {
+    let Some(input) = input else {
         return Ok(false);
-    }
+    };
     print!("Continue? [y/N] ");
     io::stdout().flush().map_err(|error| error.to_string())?;
     let mut answer = String::new();
-    io::stdin()
+    input
         .read_line(&mut answer)
         .map_err(|error| error.to_string())?;
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
@@ -959,6 +1010,33 @@ mod tests {
         fs::write(dir.path().join("hypercoop.exe.old"), "old").unwrap();
         delete_program(&exe).unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_a_yes_at_the_prompt_removes() {
+        for (answer, removed) in [("y\n", true), ("n\n", false), ("\n", false), ("", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let rules = emitters::render_global(Target::Claude).unwrap();
+            let relative = ".claude/rules/workflow.md";
+            fs::create_dir_all(home.join(".claude/rules")).unwrap();
+            fs::write(home.join(relative), &rules[relative].content).unwrap();
+            let program = home.join("hypercoop");
+            fs::write(&program, "program").unwrap();
+
+            let options = parse(&[]).unwrap();
+            let mut input = io::Cursor::new(answer);
+            let done = execute(
+                &options,
+                home,
+                &program,
+                &Saved::default(),
+                Some(&mut input),
+            );
+            assert_eq!(done, Ok(removed), "{answer:?}");
+            assert_eq!(home.join(relative).exists(), !removed, "{answer:?}");
+            assert_eq!(program.exists(), !removed, "{answer:?}");
+        }
     }
 
     #[test]

@@ -252,7 +252,6 @@ fn settings_without_a_record_stay_and_are_named() {
     for named in [
         "agents.max_depth",
         "env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH",
-        "instructions",
     ] {
         assert!(report.contains(named), "{named}\n{report}");
     }
@@ -261,6 +260,79 @@ fn settings_without_a_record_stay_and_are_named() {
         assert!(!home.read(path).contains("hypercoop"), "{path}");
     }
     assert!(!home.at(".claude/rules").exists(), "{report}");
+    // Its rules file is deleted, so the entry goes without a record.
+    let opencode = home.read(".config/opencode/opencode.jsonc");
+    assert!(!opencode.contains("workflow.md"), "{opencode}");
+}
+
+#[test]
+fn an_opencode_entry_goes_only_when_it_would_point_at_nothing_or_opencode_goes() {
+    let config = ".config/opencode/opencode.jsonc";
+    let installed = |targets: &[&str]| {
+        let home = Home::new();
+        home.put(
+            config,
+            "{\n  \"instructions\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n",
+        );
+        home.install(targets);
+        fs::remove_file(home.at(".config/hypercoop/installed.json")).unwrap();
+        home
+    };
+    let entries = |home: &Home| home.read(config).matches(".md\"").count();
+
+    // The rules file is edited and stays, but OpenCode is being removed.
+    let home = installed(&["opencode"]);
+    home.put(".agents/rules/workflow.md", "mine\n");
+    home.ok(&["uninstall", "--target", "opencode", "--yes"]);
+    assert_eq!(entries(&home), 2, "{}", home.read(config));
+    assert!(home.read(config).find("a.md") < home.read(config).find("b.md"));
+
+    // Another client goes and the rules file stays for OpenCode.
+    let home = installed(&["codex", "opencode"]);
+    home.ok(&["uninstall", "--target", "codex", "--yes"]);
+    assert_eq!(entries(&home), 3, "{}", home.read(config));
+
+    // OpenCode's own traces are gone, so removing Codex deletes the rules file.
+    let home = installed(&["codex", "opencode"]);
+    let entry = home.read(config);
+    home.put(
+        config,
+        &entry
+            .replace("\"hypercoop\",", "\"other\",")
+            .replace("\"mcp\"]", "\"x\"]"),
+    );
+    fs::remove_dir_all(home.at(".config/opencode/agents")).unwrap();
+    let report = home.ok(&["uninstall", "--target", "codex", "--yes"]);
+    assert!(!home.at(".agents").exists(), "{report}");
+    assert_eq!(entries(&home), 2, "{}", home.read(config));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failure_midway_keeps_the_program_and_a_second_run_finishes() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    home.install(&CLIENTS);
+    let locked = home.at(".claude/rules");
+    let lock = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    lock(0o555);
+    // Root ignores folder permissions, so the failure cannot be produced.
+    if fs::write(locked.join("probe"), "").is_ok() {
+        return;
+    }
+    let output = home.run(&["uninstall", "--yes"]);
+    lock(0o755);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        !home.at(".claude/CLAUDE.md").exists(),
+        "failed before any change"
+    );
+    assert!(home.at(".claude/rules/workflow.md").is_file());
+    assert!(home.program().exists());
+
+    let report = home.ok(&["uninstall", "--yes"]);
+    assert_eq!(home.files(), BTreeMap::new(), "{report}");
+    assert!(!home.program().exists());
 }
 
 #[test]
