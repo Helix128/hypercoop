@@ -11,7 +11,7 @@ use jsonc_parser::{
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value as TomlValue};
 
-use crate::{emitters::Target, init};
+use crate::{emitters::Target, init, installed};
 
 pub const CODEX: &str = ".codex/config.toml";
 pub const CLAUDE_MCP: &str = ".mcp.json";
@@ -169,6 +169,24 @@ pub(crate) fn run_in(
                     .map_err(|err| at(&plan.path, err))?;
             }
         }
+        if options.global
+            && let Some(home) = global_home
+        {
+            let mut record = installed::load(home);
+            let mut changed = false;
+            for plan in plans.iter().filter(|plan| !plan.changes.keys.is_empty()) {
+                record.note_setup(
+                    &installed::relative(home, &plan.path),
+                    plan.before.as_deref(),
+                    &plan.after,
+                    &plan.changes.keys,
+                );
+                changed = true;
+            }
+            if changed {
+                installed::save(home, &record)?;
+            }
+        }
     }
 
     for notice in notices {
@@ -212,7 +230,10 @@ fn read_for_plan(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn extract_codex_hc_block(path: &Path, source: &str) -> Result<(String, Option<String>), String> {
+pub(crate) fn extract_codex_hc_block(
+    path: &Path,
+    source: &str,
+) -> Result<(String, Option<String>), String> {
     let normalized = source.replace("\r\n", "\n");
     let has_trailing_nl = normalized.ends_with('\n');
     let raw_lines: Vec<&str> = normalized.split('\n').collect();
@@ -264,6 +285,16 @@ fn extract_codex_hc_block(path: &Path, source: &str) -> Result<(String, Option<S
     Ok((remaining, Some(block)))
 }
 
+/// Puts the Hypercompact block back at the end of an edited Codex configuration.
+pub(crate) fn append_block(source: &str, block: &str) -> String {
+    let trimmed = source.trim_end_matches('\n');
+    if trimmed.is_empty() {
+        format!("{block}\n")
+    } else {
+        format!("{trimmed}\n\n{block}\n")
+    }
+}
+
 fn plan_codex(path: PathBuf, force: bool) -> Result<Plan, String> {
     let before = read_for_plan(&path)?;
     let (toml_source, hc_block) = match before.as_deref() {
@@ -287,12 +318,7 @@ fn plan_codex(path: PathBuf, force: bool) -> Result<Plan, String> {
     }
     let mut after = doc.to_string();
     if let Some(block) = hc_block {
-        let trimmed = after.trim_end_matches('\n');
-        after = if trimmed.is_empty() {
-            format!("{block}\n")
-        } else {
-            format!("{trimmed}\n\n{block}\n")
-        };
+        after = append_block(&after, &block);
     }
     if before
         .as_ref()

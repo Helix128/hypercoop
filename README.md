@@ -14,6 +14,8 @@ curl -fsSL https://raw.githubusercontent.com/Helix128/hypercoop/main/scripts/ins
 
 This installs the latest [release](https://github.com/Helix128/hypercoop/releases) on Linux (amd64 or arm64, glibc 2.35 or newer) and sets up your clients. Windows 11 (amd64) supports the local workflow and joining team sessions. macOS is not supported. See [Install and set up](https://helix128.github.io/hyperai/docs/coop/install/) for Windows, one-project setup and OpenCode.
 
+`hypercoop uninstall` removes what it set up for you and keeps your projects and edited files; `--dry-run` lists it first.
+
 ## Example
 
 Ask your agent to plan a feature:

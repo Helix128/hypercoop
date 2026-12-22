@@ -9,7 +9,10 @@ use hypercoop::{
     worktree,
 };
 
-use crate::emitters::{self, BEGIN_MARKER, END_MARKER, Output, Target};
+use crate::{
+    emitters::{self, BEGIN_MARKER, END_MARKER, Output, Target},
+    installed::{self, Record},
+};
 
 const HOOK: &str = ".git/hooks/pre-commit";
 const HOOK_CONTENT: &str = "#!/bin/sh\nexec hypercoop validate\n";
@@ -78,12 +81,16 @@ pub(crate) fn run_in(
         );
     }
 
-    apply(root, outputs, mode, force, true)
+    apply(root, outputs, mode, force, None)
 }
 
 /// Writes rules, skills and agent profiles under `home` instead of a project.
 pub(crate) fn run_global_in(home: &Path, target: Target, force: bool) -> Result<Summary, String> {
-    apply(home, emitters::render_global(target)?, None, force, false)
+    let mut record = installed::load(home);
+    let outputs = emitters::render_global(target)?;
+    let summary = apply(home, outputs, None, force, Some(&mut record))?;
+    installed::save(home, &record)?;
+    Ok(summary)
 }
 
 pub fn run_global(target: Target, force: bool) -> Result<(), String> {
@@ -143,8 +150,10 @@ fn apply(
     outputs: emitters::Outputs,
     mode: Option<WorkflowMode>,
     force: bool,
-    project: bool,
+    record: Option<&mut Record>,
 ) -> Result<Summary, String> {
+    // A record is only kept for global files; projects are never refreshed or removed.
+    let project = record.is_none();
     let approval = root.join(".hypercoop/approval.toml");
     let mut summary = Summary {
         preserved: usize::from(project && fs::symlink_metadata(approval).is_ok()),
@@ -164,10 +173,15 @@ fn apply(
             }
             continue;
         }
+        let owned = |digest: &str| {
+            record
+                .as_deref()
+                .is_some_and(|record| record.owns(path_str, digest))
+        };
         let action_result = if is_managed_block_path(rel_path) {
-            preflight_managed(root, &disk_path, rel_path, &output.content, force)
+            preflight_managed(root, &disk_path, rel_path, &output.content, force, &owned)
         } else {
-            preflight(root, &disk_path, rel_path, output, force)
+            preflight(root, &disk_path, rel_path, output, force, &owned)
         };
         match action_result {
             Ok(Action::Preserve) => summary.preserved += 1,
@@ -187,6 +201,34 @@ fn apply(
             conflicts.push(leftover_notice(&legacy, force));
         }
         return Err(conflicts.join("\n"));
+    }
+
+    if let Some(record) = record {
+        for (path, output) in &outputs {
+            let managed = is_managed_block_path(Path::new(path));
+            let digest = if managed {
+                installed::block_digest(&output.content)
+            } else {
+                installed::digest(output.content.as_bytes())
+            };
+            record.files.insert(path.clone(), digest);
+        }
+        for (path, action) in &writes {
+            if !is_managed_block_path(Path::new(path)) {
+                continue;
+            }
+            match action {
+                Action::Create => {
+                    record.preexisting.remove(path);
+                }
+                Action::Update { previous, .. }
+                    if !String::from_utf8_lossy(previous).contains(BEGIN_MARKER) =>
+                {
+                    record.preexisting.insert(path.clone());
+                }
+                _ => {}
+            }
+        }
     }
 
     let mut staged = Vec::new();
@@ -367,6 +409,7 @@ fn preflight_managed(
     rel_path: &Path,
     expected_block: &str,
     force: bool,
+    owned: &dyn Fn(&str) -> bool,
 ) -> Result<Action, String> {
     checked_relative_parents(root, rel_path)?;
     let Some(entry) = metadata_at(disk_path, rel_path)? else {
@@ -407,7 +450,7 @@ fn preflight_managed(
             if same_content(current_slice.as_bytes(), expected_block) {
                 return Ok(Action::Unchanged);
             }
-            if !force {
+            if !force && !owned(&installed::block_digest(current_slice)) {
                 return Err(at(
                     rel_path,
                     "the existing hypercoop block differs. Use --force to replace it",
@@ -472,7 +515,7 @@ pub(crate) fn checked_parents(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn checked_relative_parents(root: &Path, relative: &Path) -> Result<(), String> {
+pub(crate) fn checked_relative_parents(root: &Path, relative: &Path) -> Result<(), String> {
     let Some(rel_parent) = relative.parent() else {
         return Ok(());
     };
@@ -496,6 +539,7 @@ fn preflight(
     rel_path: &Path,
     output: &Output,
     force: bool,
+    owned: &dyn Fn(&str) -> bool,
 ) -> Result<Action, String> {
     checked_relative_parents(root, rel_path)?;
     let Some(entry) = metadata_at(disk_path, rel_path)? else {
@@ -514,7 +558,7 @@ fn preflight(
     if matches && !hook_needs_repair {
         return Ok(Action::Unchanged);
     }
-    if !force && !matches {
+    if !force && !matches && !owned(&installed::digest(&existing)) {
         return Err(at(
             rel_path,
             "the existing configuration differs. Use --force to replace it",

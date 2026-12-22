@@ -2848,7 +2848,15 @@ fn help_splits_the_local_workflow_from_team_sessions() {
     assert_eq!(pointers.len(), 1, "{help}");
     assert!(pointers[0].contains("`hypercoop session --help`"), "{help}");
     assert!(!help.contains("hypercoop admin"), "{help}");
-    for command in ["init", "dispatch", "dashboard", "mcp", "setup", "update"] {
+    for command in [
+        "init",
+        "dispatch",
+        "dashboard",
+        "mcp",
+        "setup",
+        "update",
+        "uninstall",
+    ] {
         assert!(help.contains(&format!("hypercoop {command}")), "{help}");
     }
 
