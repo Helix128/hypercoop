@@ -127,6 +127,7 @@
 - [x] T109: Shorten the README and turn the user guides into links to the HyperAI site, after checking that the site or a contributor document holds every fact | depends: - | accepts: AC-083 | files: README.md, docs/README.md, docs/setup.md, docs/workflows.md, docs/sessions.md, docs/alternatives.md, ARCHITECTURE.md, CONTRIBUTING.md, ACCEPTANCE.md, tests/role_briefs.rs | class: impl
 - [x] T110: Check for unmerged commits before `release` removes anything, accept a new audit after a merge conflict, keep changes from main out of the audit packet, and set the version to 2.0.1 | depends: - | accepts: AC-084 | files: src/worktree.rs, src/state.rs, src/mcp.rs, src/main.rs, tests/cli.rs, ACCEPTANCE.md, Cargo.toml, Cargo.lock, VERSION | class: impl
 - [ ] T111: Add the project glossary: agent guidance, checks in `validate`, and the same guards as the lessons file | depends: - | accepts: AC-085, AC-086 | files: blueprints, src/glossary.rs, src/lib.rs, src/approval.rs, src/mcp.rs, src/state.rs, src/worktree.rs, src/main.rs, tests, docs/ARCHITECTURE.md | class: impl
+- [ ] T112: Offer precise options for vague words, use a small process for small changes, and finish with something to try and a way back | depends: T111 | accepts: AC-087, AC-088, AC-089, AC-075 | files: blueprints, src/emitters, tests, docs/ARCHITECTURE.md, ACCEPTANCE.md | class: impl
 
 ## Deployment notes
 
