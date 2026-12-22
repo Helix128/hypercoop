@@ -668,6 +668,16 @@ pub fn record_qa_with_evidence(
             record.status.as_str()
         ));
     }
+    if result == QaResult::Pass
+        && let Some(rel) = record.worktree.as_deref()
+    {
+        let worktree = worktree::resolve_worktree_path(root, rel);
+        if worktree.is_dir() && !worktree::is_clean(&worktree)? {
+            return Err(format!(
+                "cannot record a pass for task {task_id}: its worktree has uncommitted changes; commit them and review the result"
+            ));
+        }
+    }
 
     let now = now_secs();
     record.qa_reports.push(QaReport {
@@ -2053,7 +2063,7 @@ mod tests {
             assert!(output.status.success());
         }
         let err = release_task(repo.path(), "T001", false).unwrap_err();
-        assert!(err.contains("nothing was removed"), "{err}");
+        assert!(err.contains("--force"), "{err}");
         assert!(wt_abs.join("untracked.txt").exists());
         assert!(load(repo.path(), "T001").unwrap().is_some());
         let rel = release_task(repo.path(), "T001", true).unwrap();
@@ -2112,7 +2122,8 @@ mod tests {
         let outcome = complete_task(repo.path(), "T001", true, false).unwrap();
         assert!(!outcome.merged);
         assert!(outcome.merge_conflict);
-        assert!(outcome.conflict_details.is_some());
+        let details = outcome.conflict_details.unwrap();
+        assert!(details.contains("record a new QA audit"), "{details}");
         assert_eq!(outcome.completed, 0);
 
         let rec = load(repo.path(), "T001").unwrap().unwrap();
@@ -2163,6 +2174,7 @@ mod tests {
         let main_head = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
         let main_head = String::from_utf8(main_head).unwrap();
         assert!(!git(&wt_abs, &["merge", main_head.trim()]).status.success());
+        assert!(record_qa(repo.path(), "T001", QaResult::Pass, "mid-merge", None, None).is_err());
         fs::write(wt_abs.join("README.md"), "main and branch edit\n").unwrap();
         assert!(git(&wt_abs, &["add", "README.md"]).status.success());
         assert!(git(&wt_abs, &["commit", "-m", "resolve"]).status.success());
