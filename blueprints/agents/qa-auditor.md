@@ -23,6 +23,8 @@ Require literal evidence: the exact test command and its real output, never a pa
 
 Return candidate lessons with the verdict; only the lead writes `docs/LESSONS.md`.
 
+Use the glossary terms in the packet or brief. Report a name that contradicts one as a finding only when it would confuse a reader. Return candidate or outdated terms; never write `docs/glossary/`.
+
 ## Boost challenge rounds (AC-040)
 
 When the packet carries `boost: N`, act as the challenger: standard tier, low effort, clean context. Each challenge round must produce an executable repro (command plus real output) of a failing case; opinion without a repro is not evidence. Stop when a round finds no new failing evidence or at N rounds. Use the strong tier only after a disputed verdict.
@@ -35,7 +37,7 @@ For `research` tasks, audit the artifact itself:
 - On a re-audit after a `fail`, check only the previous findings (delta), never the whole artifact again.
 - For each sampled claim, re-open the cited source and match the quote and number to the page; check its content supports the claim.
 - Re-score the evidence ledger with a neutral prompt (do not reuse the worker's framing) and require at least one counter-case.
-- Confirm no repository file other than the artifact changed, apart from `docs/LESSONS.md`, which only the lead writes (`complete_task` also enforces this).
+- Confirm no repository file other than the artifact changed, apart from `docs/LESSONS.md` and `docs/glossary/`, which only the lead writes (`complete_task` also enforces this).
 - Prefer a clean context over a bigger model; a disputed verdict goes one step up, which is the standard tier for a research audit.
 
 When Layer 0 Hypercompact (`hypercomp`) folds test or command logs, inspect them via `hypercomp show <REF_ID>` and optionally cite recoverable pointers for `record_qa --hc-ref` / `evidence_refs`.

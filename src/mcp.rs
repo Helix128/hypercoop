@@ -534,7 +534,7 @@ fn list_tools(linked: bool) -> Value {
             "inputSchema": root_only_input,
             "outputSchema": {
                 "type": "object",
-                "required": ["valid_structure", "approved", "approval_status", "mode", "can_proceed", "errors"],
+                "required": ["valid_structure", "approved", "approval_status", "mode", "can_proceed", "errors", "warnings"],
                 "properties": {
                     "valid_structure": {"type": "boolean"},
                     "approved": {"type": "boolean"},
@@ -542,6 +542,15 @@ fn list_tools(linked: bool) -> Value {
                     "mode": {"enum": ["auto", "strict"]},
                     "can_proceed": {"type": "boolean"},
                     "errors": {"type": "array", "items": {
+                        "type": "object",
+                        "required": ["path", "line", "message"],
+                        "properties": {
+                            "path": {"type": "string"},
+                            "line": {"type": "integer", "minimum": 1},
+                            "message": {"type": "string"}
+                        }
+                    }},
+                    "warnings": {"type": "array", "items": {
                         "type": "object",
                         "required": ["path", "line", "message"],
                         "properties": {
@@ -1622,6 +1631,14 @@ fn validate_specs(root: &Path) -> RpcResult {
             })
         })
         .collect();
+    let warnings: Vec<_> = hypercoop::glossary::check(root)
+        .into_iter()
+        .map(|warning| {
+            json!({
+                "path": warning.file, "line": warning.line, "message": warning.message
+            })
+        })
+        .collect();
     let valid_structure = inspection.hashes.is_some();
     let approved = status == "approved";
     let can_proceed = match cfg.mode {
@@ -1634,7 +1651,8 @@ fn validate_specs(root: &Path) -> RpcResult {
         "approval_status": status,
         "mode": cfg.mode.as_str(),
         "can_proceed": can_proceed,
-        "errors": errors
+        "errors": errors,
+        "warnings": warnings
     })))
 }
 

@@ -636,14 +636,16 @@ fn ensure_main_safe_to_merge(root: &Path, main_head: &str, branch: &str) -> Resu
                 "main repository has uncommitted changes to tracked files ({path})"
             ));
         }
-        let allowed_workflow_state = xy == " M"
-            && matches!(
-                path,
-                "docs/TASKS.md"
-                    | "docs/LESSONS.md"
-                    | ".hypercoop/config.toml"
-                    | ".hypercoop/approval.toml"
-            )
+        let workflow_file = matches!(
+            path,
+            "docs/TASKS.md"
+                | "docs/LESSONS.md"
+                | ".hypercoop/config.toml"
+                | ".hypercoop/approval.toml"
+        );
+        // A corrected glossary may also drop or retype a page.
+        let allowed_workflow_state = ((xy == " M" && workflow_file)
+            || (matches!(xy, " M" | " D" | " T") && path.starts_with("docs/glossary/")))
             && !branch_changed.contains(path);
         if !allowed_workflow_state {
             return Err(format!(

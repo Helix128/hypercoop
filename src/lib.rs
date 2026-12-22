@@ -2,6 +2,7 @@ pub mod blueprints;
 pub mod config;
 pub mod contracts;
 pub mod dispatch;
+pub mod glossary;
 pub mod graph;
 pub mod local_board;
 pub mod local_server;

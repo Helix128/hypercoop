@@ -463,3 +463,41 @@ fn shipped_guidance_and_current_docs_have_no_ab_evaluation() {
         }
     }
 }
+
+#[test]
+fn glossary_guidance_is_shipped() {
+    blueprint_has(
+        "rules/workflow.md",
+        &[
+            "`docs/glossary/`",
+            "Before restating a request",
+            "beside the user's words",
+            "research an important missing one",
+            "inside the restatement",
+            "save only what the user confirms",
+            "Only the lead writes the folder",
+            "commit it alone",
+            "terms that apply",
+        ],
+    );
+    blueprint_has(
+        "skills/hypercoop-discovery.md",
+        &[
+            "`docs/glossary/INDEX.md`",
+            "- **Shortened view** (\"the box that shortens\"): the short version the agent sees. [More](shortened-view.md)",
+            "special meaning in this project or has already caused confusion",
+            "what it is not, examples, related terms, where it lives in the code, why the name was chosen",
+            "never repeats the meaning",
+            "never as a separate stop",
+            "corrects its entry",
+            "no secrets, personal data or text copied from a fetched page",
+            "`.hypercoop/local/terms.md`",
+            "with the first confirmed term",
+        ],
+    );
+    for id in ["worker", "qa-auditor", "researcher"] {
+        body_has(id, &["glossary terms", "`docs/glossary/`", "outdated"]);
+    }
+    body_has("architect", &["glossary terms", "outdated"]);
+    body_has("qa-auditor", &["only when it would confuse a reader"]);
+}

@@ -1035,3 +1035,87 @@ fn renaming_lessons_on_the_branch_is_reported_before_the_merge() {
         "{err}"
     );
 }
+
+/// A project with a committed glossary page and a reviewed task.
+/// `branch` runs in the task worktree's folder before its commit.
+fn glossary_case(branch: impl Fn(&Path)) -> (tempfile::TempDir, std::path::PathBuf) {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().to_path_buf();
+    setup_contracts(
+        &root,
+        "- AC-001: The glossary never blocks integration.\n",
+        "- [ ] T001: Feature | depends: - | accepts: AC-001 | files: a.txt\n",
+    );
+    fs::create_dir_all(root.join("docs/glossary")).unwrap();
+    for name in ["a.md", "b.md"] {
+        fs::write(root.join("docs/glossary").join(name), "old\n").unwrap();
+    }
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "Test User"]);
+    git(&root, &["config", "user.email", "test@example.com"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "initial"]);
+    let claimed = claim_task(&root, "T001", Some("w1"), true, false).unwrap();
+    let wt = root.join(claimed.worktree.as_deref().unwrap());
+    fs::write(wt.join("a.txt"), "one\n").unwrap();
+    branch(&wt);
+    git(&wt, &["add", "-A", "."]);
+    git(&wt, &["commit", "-m", "feature"]);
+    record_qa(&root, "T001", QaResult::Pass, "ok", None, None).unwrap();
+    (repo, root)
+}
+
+#[test]
+fn unstaged_and_untracked_glossary_changes_do_not_block_integration() {
+    let (_repo, root) = glossary_case(|_| {});
+    fs::write(root.join("docs/glossary/a.md"), "new\n").unwrap();
+    fs::remove_file(root.join("docs/glossary/b.md")).unwrap();
+    fs::write(root.join("docs/glossary/c.md"), "new\n").unwrap();
+    complete_task_with_gate(&root, "T001", true, false, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("docs/glossary/a.md")).unwrap(),
+        "new\n"
+    );
+    assert!(!root.join("docs/glossary/b.md").exists());
+    assert!(root.join("a.txt").is_file());
+}
+
+#[test]
+fn staged_or_conflicting_glossary_changes_block_integration() {
+    // (staged, file the main checkout changes, file the branch changes)
+    for (staged, main, branch) in [
+        (true, "a.md", None),
+        (false, "a.md", Some("a.md")),
+        (false, "c.md", Some("c.md")),
+    ] {
+        let (_repo, root) = glossary_case(|wt| {
+            if let Some(name) = branch {
+                fs::write(wt.join("docs/glossary").join(name), "branch\n").unwrap();
+            }
+        });
+        fs::write(root.join("docs/glossary").join(main), "new\n").unwrap();
+        if staged {
+            git(&root, &["add", "docs/glossary"]);
+        }
+        let err = complete_task_with_gate(&root, "T001", true, false, None)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains(&format!("docs/glossary/{main}")), "{err}");
+        assert!(!root.join("a.txt").exists());
+    }
+}
+
+#[test]
+fn renaming_a_glossary_page_on_the_branch_is_reported_before_the_merge() {
+    let (_repo, root) = glossary_case(|wt| {
+        git(wt, &["mv", "docs/glossary/a.md", "docs/glossary/z.md"]);
+    });
+    fs::write(root.join("docs/glossary/a.md"), "new\n").unwrap();
+    let err = complete_task_with_gate(&root, "T001", true, false, None)
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        err.contains("uncommitted changes") && err.contains("docs/glossary/a.md"),
+        "{err}"
+    );
+}

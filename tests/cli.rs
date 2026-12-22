@@ -1056,6 +1056,20 @@ fn mcp_reports_validation_and_current_task_state_for_default_and_explicit_roots(
     assert_eq!(absent["mode"], "auto");
     assert_eq!(absent["approval_status"], "invalid_structure");
     assert_eq!(absent["errors"].as_array().unwrap().len(), 3);
+    assert_eq!(absent["warnings"], json!([]));
+    // Glossary problems are listed and leave the verdict alone.
+    fs::create_dir_all(project.join("docs/glossary")).unwrap();
+    let page = project.join("docs/glossary/wave.md");
+    fs::write(&page, "text\n").unwrap();
+    let warned = client.tool(20, "validate_specs", json!({"root": project}));
+    assert_eq!(warned["can_proceed"], true);
+    assert_eq!(warned["errors"], json!([]));
+    assert_eq!(
+        warned["warnings"],
+        json!([{"path": "docs/glossary/INDEX.md", "line": 1,
+            "message": "the glossary has pages but no INDEX.md"}])
+    );
+    fs::remove_file(page).unwrap();
     assert_eq!(absent["errors"][0]["path"], "docs/PRD.md");
     assert_eq!(absent["errors"][0]["line"], 1);
     assert!(absent["errors"][0]["message"].is_string());
@@ -1069,7 +1083,8 @@ fn mcp_reports_validation_and_current_task_state_for_default_and_explicit_roots(
             "approval_status": "missing",
             "mode": "auto",
             "can_proceed": true,
-            "errors": []
+            "errors": [],
+            "warnings": []
         })
     );
     spec_command(&project, &["approve", "--by", "MCP Test"], 0);
@@ -1081,7 +1096,8 @@ fn mcp_reports_validation_and_current_task_state_for_default_and_explicit_roots(
             "approval_status": "approved",
             "mode": "auto",
             "can_proceed": true,
-            "errors": []
+            "errors": [],
+            "warnings": []
         })
     );
     assert_eq!(
