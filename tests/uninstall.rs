@@ -340,6 +340,67 @@ fn an_opencode_entry_goes_only_when_it_would_point_at_nothing_or_opencode_goes()
     assert_eq!(entries(&home), 2, "{}", home.read(config));
 }
 
+#[test]
+fn a_registration_the_user_changed_or_wrote_stays() {
+    let home = Home::new();
+    // Written by hand: setup adds only the agent limits to this file.
+    let own = "[mcp_servers.hypercoop]\ncommand = \"hypercoop\"\nargs = [\"mcp\"]\n";
+    home.put(".codex/config.toml", own);
+    home.install(&["codex", "agy"]);
+    let agy = ".gemini/config/mcp_config.json";
+    let changed = home.read(agy).replace("\"mcp\"", "\"mcp\", \"--x\"");
+    home.put(agy, &changed);
+    let report = home.ok(&["uninstall", "--yes"]);
+    assert_eq!(home.read(".codex/config.toml"), own, "{report}");
+    assert_eq!(home.read(agy), changed, "{report}");
+    for named in ["mcp_servers.hypercoop", "mcpServers.hypercoop"] {
+        assert!(report.contains(named), "{named}\n{report}");
+    }
+}
+
+#[test]
+fn hypercompact_block_survives() {
+    let home = Home::new();
+    let block = "# BEGIN hypercompact-skills MCP\n[mcp_servers.hypercompact-skills]\ncommand = \"hypercomp\"\n# END hypercompact-skills MCP\n";
+    home.put(".codex/config.toml", block);
+    home.install(&["codex"]);
+    home.ok(&["uninstall", "--yes"]);
+    assert_eq!(home.read(".codex/config.toml"), block);
+}
+
+#[test]
+fn nothing_changes_without_confirmation_on_dry_run_or_on_refusal() {
+    let home = Home::new();
+    home.install(&CLIENTS);
+    let before = home.files();
+    let report = home.expect(&["uninstall"], 2);
+    assert!(
+        report.contains("--yes") && report.contains("workflow.md"),
+        "{report}"
+    );
+    let report = home.ok(&["uninstall", "--dry-run"]);
+    assert!(report.contains("workflow.md"), "{report}");
+    for wrong in [
+        &["uninstall", "--nope"][..],
+        &["uninstall", "--target", "x"],
+        &["uninstall", "--target", "codex", "--purge", "--yes"],
+    ] {
+        home.expect(wrong, 2);
+    }
+    assert_eq!(home.files(), before);
+    assert!(home.program().exists());
+
+    home.put(".claude/settings.json", "{bad");
+    let before = home.files();
+    let report = home.expect(&["uninstall", "--yes", "--force"], 1);
+    assert!(report.contains("settings.json"), "{report}");
+    assert_eq!(home.files(), before);
+    assert!(home.program().exists());
+
+    assert!(home.ok(&["--help"]).contains("hypercoop uninstall"));
+    home.ok(&["uninstall", "--help"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn links_are_never_followed() {
@@ -713,4 +774,25 @@ fn nothing_left_is_not_said_while_something_is_kept() {
         report.contains("Kept:") && !report.contains("Nothing of"),
         "{report}"
     );
+}
+
+#[test]
+fn moved_comments_keep_the_line_endings_of_the_file() {
+    let home = Home::new();
+    let config = ".config/opencode/opencode.jsonc";
+    home.put(config, "{\r\n  \"a\": 1\r\n}\r\n");
+    home.install(&["opencode"]);
+    let installed = home.read(config);
+    let mcp = installed.find("\"mcp\"").unwrap();
+    let close = mcp + installed[mcp..].find("\r\n  },").unwrap() + "\r\n  },".len();
+    let commented = format!(
+        "{} // after mcp{}",
+        &installed[..close],
+        &installed[close..]
+    );
+    home.put(config, &commented);
+    home.ok(&["uninstall", "--yes"]);
+    let left = home.read(config);
+    assert!(left.contains("// after mcp"), "{left:?}");
+    assert!(!left.replace("\r\n", "").contains('\n'), "{left:?}");
 }

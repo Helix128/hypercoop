@@ -571,6 +571,9 @@ fn plan_settings(
         }
         let mut after = setup::keep_single_line(Some(text), cst.to_string());
         keep_comments(&source, &mut after, false);
+        if text.contains("\r\n") {
+            after = after.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
         // The schema address is the only "//" in a file that setup created.
         let rest = after.replace(setup::OPENCODE_SCHEMA, "");
         let empty = !rest.contains("//")
