@@ -475,7 +475,7 @@ fn plan_opencode(root: &Path, global: bool, force: bool) -> Result<Plan, String>
     let after = if changes.keys.is_empty() {
         text
     } else {
-        cst.to_string()
+        keep_single_line(before.as_deref(), cst.to_string())
     };
     Ok(Plan {
         path,
@@ -612,17 +612,23 @@ fn plan_claude(path: PathBuf, global: bool, force: bool) -> Result<Plan, String>
     }
 }
 
+/// Edits in place, so that key order, layout and line endings of the file survive.
 fn plan_json(path: PathBuf, fields: &[(&str, Value)], force: bool) -> Result<Plan, String> {
     let before = read_for_plan(&path)?;
-    let mut json = parse_json(&path, before.as_deref())?;
+    // Strict JSON: these clients do not accept comments.
+    parse_json(&path, before.as_deref())?;
+    let text = before.clone().unwrap_or_else(|| "{}\n".into());
+    let cst = CstRootNode::parse(&text, &ParseOptions::default()).map_err(|err| at(&path, err))?;
+    let object = cst.object_value_or_set();
     let mut changes = Changes::default();
     for (key, value) in fields {
-        set_json(&mut json, key, key, value, force, &mut changes);
+        set_json(&object, key, key, value, force, &mut changes);
     }
-    let after = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&json).map_err(|err| at(&path, err))?
-    );
+    let after = if changes.keys.is_empty() {
+        text
+    } else {
+        keep_single_line(before.as_deref(), cst.to_string())
+    };
     Ok(Plan {
         path,
         before,
@@ -631,52 +637,104 @@ fn plan_json(path: PathBuf, fields: &[(&str, Value)], force: bool) -> Result<Pla
     })
 }
 
+/// Joins the lines that an insertion added to a file written on a single line.
+pub(crate) fn keep_single_line(before: Option<&str>, after: String) -> String {
+    let Some(before) = before else {
+        return after;
+    };
+    let line = before.trim_end();
+    if line.contains('\n') || line == "{}" || line.is_empty() {
+        return after;
+    }
+    let mut joined: String = after.lines().map(str::trim_start).collect();
+    joined.push_str(&before[line.len()..]);
+    let value = |text: &str| parse_jsonc(Path::new(""), Some(text)).ok();
+    // A trailing line comment would swallow what follows it.
+    if value(&joined) == value(&after) {
+        joined
+    } else {
+        after
+    }
+}
+
+fn input(value: &Value) -> CstInputValue {
+    match value {
+        Value::Null => CstInputValue::Null,
+        Value::Bool(value) => CstInputValue::Bool(*value),
+        Value::Number(value) => CstInputValue::Number(value.to_string()),
+        Value::String(value) => CstInputValue::String(value.clone()),
+        Value::Array(items) => CstInputValue::Array(items.iter().map(input).collect()),
+        Value::Object(entries) => CstInputValue::Object(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), input(value)))
+                .collect(),
+        ),
+    }
+}
+
 fn set_json(
-    object: &mut Value,
+    object: &CstObject,
     key: &str,
     full_key: &str,
     value: &Value,
     force: bool,
     changes: &mut Changes,
 ) {
-    let object = object.as_object_mut().unwrap();
     if let Some((section, rest)) = key.split_once('.') {
-        let child = object.entry(section).or_insert_with(|| json!({}));
-        if !child.is_object() {
-            if !force {
-                changes.notes.push(full_key.into());
-                return;
-            }
-            *child = json!({});
-        }
-        set_json(child, rest, full_key, value, force, changes);
-    } else {
-        if let Some(existing) = object.get_mut(key) {
-            if key == CLAUDE_ENABLED
-                && let Some(list) = existing.as_array_mut()
-            {
-                let mut found = false;
-                let previous = list.len();
-                list.retain(|item| item != "hypercoop" || !std::mem::replace(&mut found, true));
-                if !found {
-                    list.push(json!("hypercoop"));
+        let child = match object.get(section) {
+            None => object.object_value_or_set(section),
+            Some(prop) => match prop.object_value() {
+                Some(child) => child,
+                None if force => {
+                    prop.set_value(CstInputValue::Object(Vec::new()));
+                    prop.object_value().unwrap()
                 }
-                if list.len() != previous {
-                    changes.keys.push(full_key.into());
+                None => {
+                    changes.notes.push(full_key.into());
+                    return;
                 }
-                return;
-            }
-            if existing == value {
-                return;
-            }
-            if !force {
-                changes.notes.push(full_key.into());
-                return;
-            }
-        }
-        object.insert(key.into(), value.clone());
-        changes.keys.push(full_key.into());
+            },
+        };
+        set_json(&child, rest, full_key, value, force, changes);
+        return;
     }
+    let Some(prop) = object.get(key) else {
+        object.append(key, input(value));
+        changes.keys.push(full_key.into());
+        return;
+    };
+    if key == CLAUDE_ENABLED
+        && let Some(list) = prop.array_value()
+    {
+        let mut ours = list.elements().into_iter().filter(|node| {
+            node.to_serde_value()
+                .is_some_and(|item| item == "hypercoop")
+        });
+        if ours.next().is_none() {
+            list.append("hypercoop".into());
+            changes.keys.push(full_key.into());
+        }
+        for duplicate in ours {
+            duplicate.remove();
+            changes.keys.push(full_key.into());
+        }
+        changes.keys.dedup();
+        return;
+    }
+    if prop
+        .value()
+        .and_then(|node| node.to_serde_value())
+        .is_some_and(|existing| existing == *value)
+    {
+        return;
+    }
+    if !force {
+        changes.notes.push(full_key.into());
+        return;
+    }
+    prop.set_value(input(value));
+    changes.keys.push(full_key.into());
 }
 
 pub fn toml_at<'a>(doc: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
