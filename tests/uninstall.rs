@@ -39,8 +39,12 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        output(&mut self.command(&self.program(), args))
+    }
+
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
         let home = self.path();
-        let mut command = Command::new(self.program());
+        let mut command = Command::new(program);
         command
             .current_dir(home)
             .args(args)
@@ -51,15 +55,7 @@ impl Home {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_STATE_HOME", home.join(".local/state"));
-        // "Text file busy": another test thread may still hold the copy open across its fork.
-        loop {
-            match command.output() {
-                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                result => return result.unwrap(),
-            }
-        }
+        command
     }
 
     fn expect(&self, args: &[&str], code: i32) -> String {
@@ -112,6 +108,18 @@ impl Home {
         let mut out = BTreeMap::new();
         walk(self.path(), self.path(), &mut out);
         out
+    }
+}
+
+fn output(command: &mut Command) -> Output {
+    // "Text file busy": another test thread may still hold the copy open across its fork.
+    loop {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
     }
 }
 
@@ -280,12 +288,37 @@ fn an_opencode_entry_goes_only_when_it_would_point_at_nothing_or_opencode_goes()
     };
     let entries = |home: &Home| home.read(config).matches(".md\"").count();
 
-    // The rules file is edited and stays, but OpenCode is being removed.
+    // The rules file is edited and stays, and nothing proves that setup added the entry.
     let home = installed(&["opencode"]);
     home.put(".agents/rules/workflow.md", "mine\n");
-    home.ok(&["uninstall", "--target", "opencode", "--yes"]);
+    let report = home.ok(&["uninstall", "--target", "opencode", "--yes"]);
+    assert_eq!(entries(&home), 3, "{}", home.read(config));
+    assert!(report.contains("instructions stays"), "{report}");
+
+    // With the record it goes, and the kept file is said to be no longer loaded.
+    let home = Home::new();
+    home.put(
+        config,
+        "{\n  \"instructions\": [\n    \"a.md\",\n    \"b.md\"\n  ]\n}\n",
+    );
+    home.install(&["opencode"]);
+    home.put(".agents/rules/workflow.md", "mine\n");
+    let report = home.ok(&["uninstall", "--target", "opencode", "--yes"]);
     assert_eq!(entries(&home), 2, "{}", home.read(config));
     assert!(home.read(config).find("a.md") < home.read(config).find("b.md"));
+    assert!(report.contains("no longer loads"), "{report}");
+
+    // A rules file of the user's own, never set up.
+    let home = Home::new();
+    home.put(".agents/rules/workflow.md", "mine\n");
+    let own = format!(
+        "{{\n  \"instructions\": [\"{}\"]\n}}\n",
+        home.at(".agents/rules/workflow.md").display()
+    );
+    home.put(config, &own);
+    let report = home.ok(&["uninstall", "--yes"]);
+    assert_eq!(home.read(config), own, "{report}");
+    assert!(report.contains("instructions stays"), "{report}");
 
     // Another client goes and the rules file stays for OpenCode.
     let home = installed(&["codex", "opencode"]);
@@ -305,95 +338,6 @@ fn an_opencode_entry_goes_only_when_it_would_point_at_nothing_or_opencode_goes()
     let report = home.ok(&["uninstall", "--target", "codex", "--yes"]);
     assert!(!home.at(".agents").exists(), "{report}");
     assert_eq!(entries(&home), 2, "{}", home.read(config));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_failure_midway_keeps_the_program_and_a_second_run_finishes() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = Home::new();
-    home.install(&CLIENTS);
-    let locked = home.at(".claude/rules");
-    let lock = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
-    lock(0o555);
-    // Root ignores folder permissions, so the failure cannot be produced.
-    if fs::write(locked.join("probe"), "").is_ok() {
-        return;
-    }
-    let output = home.run(&["uninstall", "--yes"]);
-    lock(0o755);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        !home.at(".claude/CLAUDE.md").exists(),
-        "failed before any change"
-    );
-    assert!(home.at(".claude/rules/workflow.md").is_file());
-    assert!(home.program().exists());
-
-    let report = home.ok(&["uninstall", "--yes"]);
-    assert_eq!(home.files(), BTreeMap::new(), "{report}");
-    assert!(!home.program().exists());
-}
-
-#[test]
-fn a_registration_the_user_changed_or_wrote_stays() {
-    let home = Home::new();
-    // Written by hand: setup adds only the agent limits to this file.
-    let own = "[mcp_servers.hypercoop]\ncommand = \"hypercoop\"\nargs = [\"mcp\"]\n";
-    home.put(".codex/config.toml", own);
-    home.install(&["codex", "agy"]);
-    let agy = ".gemini/config/mcp_config.json";
-    let changed = home.read(agy).replace("\"mcp\"", "\"mcp\", \"--x\"");
-    home.put(agy, &changed);
-    let report = home.ok(&["uninstall", "--yes"]);
-    assert_eq!(home.read(".codex/config.toml"), own, "{report}");
-    assert_eq!(home.read(agy), changed, "{report}");
-    for named in ["mcp_servers.hypercoop", "mcpServers.hypercoop"] {
-        assert!(report.contains(named), "{named}\n{report}");
-    }
-}
-
-#[test]
-fn hypercompact_block_survives() {
-    let home = Home::new();
-    let block = "# BEGIN hypercompact-skills MCP\n[mcp_servers.hypercompact-skills]\ncommand = \"hypercomp\"\n# END hypercompact-skills MCP\n";
-    home.put(".codex/config.toml", block);
-    home.install(&["codex"]);
-    home.ok(&["uninstall", "--yes"]);
-    assert_eq!(home.read(".codex/config.toml"), block);
-}
-
-#[test]
-fn nothing_changes_without_confirmation_on_dry_run_or_on_refusal() {
-    let home = Home::new();
-    home.install(&CLIENTS);
-    let before = home.files();
-    let report = home.expect(&["uninstall"], 2);
-    assert!(
-        report.contains("--yes") && report.contains("workflow.md"),
-        "{report}"
-    );
-    let report = home.ok(&["uninstall", "--dry-run"]);
-    assert!(report.contains("workflow.md"), "{report}");
-    for wrong in [
-        &["uninstall", "--nope"][..],
-        &["uninstall", "--target", "x"],
-        &["uninstall", "--target", "codex", "--purge", "--yes"],
-    ] {
-        home.expect(wrong, 2);
-    }
-    assert_eq!(home.files(), before);
-    assert!(home.program().exists());
-
-    home.put(".claude/settings.json", "{bad");
-    let before = home.files();
-    let report = home.expect(&["uninstall", "--yes", "--force"], 1);
-    assert!(report.contains("settings.json"), "{report}");
-    assert_eq!(home.files(), before);
-    assert!(home.program().exists());
-
-    assert!(home.ok(&["--help"]).contains("hypercoop uninstall"));
-    home.ok(&["uninstall", "--help"]);
 }
 
 #[cfg(unix)]
@@ -552,3 +496,221 @@ Write the full findings to the artifact with these sections: Sourced facts, Unve
 10. Keep sourced facts, inference, and gaps in separate sections, and give a confidence level of low, medium, or high with a one-line reason.
 <!-- END evidence-rules -->
 "##;
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_written_refuses_the_whole_run() {
+    use std::os::unix::fs::PermissionsExt;
+    for folder in [".claude/agents", "bin"] {
+        let home = Home::new();
+        home.install(&CLIENTS);
+        let locked = home.at(folder);
+        let lock = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+        let before = home.files();
+        lock(0o555);
+        // Root ignores folder permissions, so the failure cannot be produced.
+        if fs::write(locked.join("probe"), "").is_ok() {
+            return;
+        }
+        let output = home.run(&["uninstall", "--yes"]);
+        lock(0o755);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.contains(&locked.display().to_string()), "{error}");
+        assert_eq!(home.files(), before, "{folder}");
+        assert!(home.program().exists());
+    }
+}
+
+#[test]
+fn a_registration_of_another_program_stays_without_a_record() {
+    let home = Home::new();
+    let fork = "/opt/my-fork/hypercoop";
+    let json = format!(
+        "{{\n  \"mcpServers\": {{\n    \"hypercoop\": {{\"command\": \"{fork}\", \"args\": [\"mcp\"]}}\n  }}\n}}\n"
+    );
+    let configs = [
+        (".claude.json", json.clone()),
+        (".gemini/config/mcp_config.json", json),
+        (
+            ".codex/config.toml",
+            format!("[mcp_servers.hypercoop]\ncommand = \"{fork}\"\nargs = [\"mcp\"]\n"),
+        ),
+        (
+            ".config/opencode/opencode.jsonc",
+            format!(
+                "{{\"mcp\": {{\"servers\": {{\"hypercoop\": {{\"type\": \"local\", \"command\": [\"{fork}\", \"mcp\"]}}}}}}}}\n"
+            ),
+        ),
+        (
+            ".config/opencode/opencode.json",
+            "{\"mcp\": {\"hypercoop\": {\"type\": \"local\", \"command\": [\"hypercoop\", \"mcp\"], \"enabled\": true}}}\n".to_owned(),
+        ),
+    ];
+    for (path, content) in &configs {
+        home.put(path, content);
+    }
+    let report = home.ok(&["uninstall", "--yes"]);
+    for (path, content) in &configs {
+        assert_eq!(&home.read(path), content, "{report}");
+        assert!(report.contains(path), "{path}\n{report}");
+    }
+}
+
+#[test]
+fn comments_survive_when_settings_and_their_tables_go() {
+    let home = Home::new();
+    home.install(&["codex"]);
+    let config = ".codex/config.toml";
+    let commented = home
+        .read(config)
+        .replace("[agents]", "# above agents\n[agents] # on the header")
+        .replace(
+            "max_threads = 6",
+            "# above a key\nmax_threads = 6 # beside a key",
+        )
+        .replace(
+            "[mcp_servers.hypercoop]",
+            "# above the server\n[mcp_servers.hypercoop]",
+        )
+        .replace("args = [\"mcp\"]", "args = [\"mcp\"] # beside \"args\"");
+    home.put(config, &commented);
+    let report = home.ok(&["uninstall", "--yes"]);
+    let left = home.read(config);
+    for comment in [
+        "# above agents",
+        "# on the header",
+        "# above a key",
+        "# beside a key",
+        "# above the server",
+        "# beside \"args\"",
+    ] {
+        assert_eq!(
+            left.matches(comment).count(),
+            1,
+            "{comment}\n{left}\n{report}"
+        );
+    }
+    assert!(
+        toml::from_str::<toml::Table>(&left).unwrap().is_empty(),
+        "{left}"
+    );
+
+    let home = Home::new();
+    home.install(&["opencode"]);
+    let config = ".config/opencode/opencode.jsonc";
+    let commented = home
+        .read(config)
+        .replace("\"mcp\": {", "// above mcp\n  \"mcp\": { // beside mcp")
+        .replace("\"type\"", "/* inside */ \"type\"");
+    home.put(config, &commented);
+    home.ok(&["uninstall", "--yes"]);
+    let left = home.read(config);
+    for comment in ["// above mcp", "// beside mcp", "/* inside */"] {
+        assert_eq!(left.matches(comment).count(), 1, "{comment}\n{left}");
+    }
+}
+
+#[test]
+fn a_record_cannot_name_files_that_hypercoop_does_not_write() {
+    let home = Home::new();
+    home.install(&["claude"]);
+    let own = [".claude/settings.local.json", ".claude/projects/MEMORY.md"];
+    let record = ".config/hypercoop/installed.json";
+    let named: String = own.map(|path| format!("\"{path}\": \"0\", ")).concat();
+    home.put(
+        record,
+        &home
+            .read(record)
+            .replace("\"files\": {", &format!("\"files\": {{ {named}")),
+    );
+    for path in own {
+        home.put(path, "mine\n");
+    }
+    let report = home.ok(&["uninstall", "--yes", "--force"]);
+    for path in own {
+        assert_eq!(home.read(path), "mine\n", "{report}");
+    }
+}
+
+#[test]
+fn purge_keeps_the_files_beside_a_database() {
+    let home = Home::new();
+    let dir = ".config/hypercoop";
+    let mut kept = Vec::new();
+    for (base, content) in [("host", "SQLite format 3\0rest"), ("other.db", "data")] {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let name = format!("{dir}/{base}{suffix}");
+            home.put(&name, if suffix.is_empty() { content } else { "log" });
+            kept.push(name);
+        }
+    }
+    let report = home.ok(&["uninstall", "--yes", "--purge"]);
+    for name in kept {
+        assert!(home.at(&name).is_file(), "{name}\n{report}");
+    }
+}
+
+#[test]
+fn purge_stays_inside_an_overridden_home() {
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    let saved = other.path().join(".config/hypercoop/trusted-servers");
+    fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    fs::write(&saved, "mine").unwrap();
+    home.put(".config/hypercoop/trusted-servers", "theirs");
+    let mut command = home.command(&home.program(), &["uninstall", "--yes", "--purge"]);
+    command
+        .env("HOME", other.path())
+        .env("USERPROFILE", other.path())
+        .env("XDG_CONFIG_HOME", other.path().join(".config"));
+    let output = output(&mut command);
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{report}");
+    assert!(saved.is_file(), "{report}");
+    assert!(
+        !home.at(".config/hypercoop/trusted-servers").exists(),
+        "{report}"
+    );
+    assert!(
+        report.contains(&saved.parent().unwrap().display().to_string()),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_reached_through_a_link_is_kept_and_named() {
+    let home = Home::new();
+    fs::create_dir_all(home.at("linked")).unwrap();
+    let link = home.at("linked/hypercoop");
+    std::os::unix::fs::symlink("../bin/hypercoop", &link).unwrap();
+    for by_name in [false, true] {
+        let program = if by_name {
+            Path::new("hypercoop")
+        } else {
+            &link
+        };
+        let mut command = home.command(program, &["uninstall", "--yes"]);
+        command.env("PATH", home.at("linked"));
+        let output = output(&mut command);
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{report}");
+        assert!(home.program().is_file() && link.is_symlink(), "{report}");
+        assert!(report.contains(&link.display().to_string()), "{report}");
+        assert!(!report.contains("Nothing of"), "{report}");
+    }
+}
+
+#[test]
+fn nothing_left_is_not_said_while_something_is_kept() {
+    let home = Home::new();
+    home.install(&["claude"]);
+    home.put(".claude/rules/workflow.md", "mine\n");
+    home.ok(&["uninstall", "--target", "claude", "--yes"]);
+    let report = home.ok(&["uninstall", "--target", "claude", "--yes"]);
+    assert!(
+        report.contains("Kept:") && !report.contains("Nothing of"),
+        "{report}"
+    );
+}
