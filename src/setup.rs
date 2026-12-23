@@ -518,10 +518,19 @@ fn read_for_plan(path: &Path) -> Result<Option<String>, String> {
 
 /// Hypercompact's block in the Codex configuration stays where it is; damaged markers stop the run.
 pub(crate) fn check_codex_hc_markers(path: &Path, source: &str) -> Result<(), String> {
-    let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let find = |marker| {
-        let found: Vec<usize> = (0..lines.len()).filter(|&at| lines[at] == marker).collect();
-        (found, source.matches(marker).count())
+    // Only comments: the same text in a string is no marker.
+    let comments = edit::comments(source, true);
+    let find = |marker: &str| {
+        let alone = |at: usize| source[..at].rsplit('\n').next().unwrap().trim().is_empty();
+        let found: Vec<usize> = comments
+            .iter()
+            .filter(|(at, comment)| *comment == marker && alone(*at))
+            .map(|(at, _)| *at)
+            .collect();
+        let all = comments
+            .iter()
+            .map(|(_, text)| text.matches(marker).count());
+        (found, all.sum::<usize>())
     };
     let (begin, begins) = find(CODEX_HC_BEGIN);
     let (end, ends) = find(CODEX_HC_END);

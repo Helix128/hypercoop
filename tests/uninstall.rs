@@ -1344,6 +1344,54 @@ fn a_skills_folder_that_cannot_be_written_stops_setup_before_any_change() {
     assert_eq!(home.files(), before, "{report}");
 }
 
+const TOML: &str = ".codex/config.toml";
+const AGY: &str = ".gemini/config/mcp_config.json";
+const JSONC: &str = ".config/opencode/opencode.jsonc";
+
+/// Files whose strings look like comments, headers or markers, or whose last lines are tight.
+#[test]
+fn strings_that_look_like_comments_do_not_count_as_comments() {
+    for (target, path, content) in [
+        (
+            "claude",
+            ".claude/settings.json",
+            "{\n  \"env\": {\n    \"ANTHROPIC_BASE_URL\": \"https://proxy.example\"}\n}\n",
+        ),
+        ("claude", ".claude.json", "{\n  \"u\": \"https://x\"}"),
+        (
+            "agy",
+            AGY,
+            "{\r\n  \"mcpServers\": {\r\n    \"r\": {\"url\": \"https://x\"}}\r\n}\r\n",
+        ),
+        (
+            "opencode",
+            JSONC,
+            "{\n  // see https://x\n  \"$schema\": \"https://opencode.ai/config.json\", // c\n  \"mcp\": {\n    \"servers\": {\n      \"u\": {\"url\": \"http://x\"} /* c */}}}\n",
+        ),
+        ("codex", TOML, "[[agents.custom]]\nn = \"# [x] //\"\n"),
+        (
+            "codex",
+            TOML,
+            "agents = {\n  a.b = \"# }\", # it's // c\n}\nmcp_servers = { o = { args = [\n  \"https://x\"\n] } }\n",
+        ),
+        (
+            "codex",
+            TOML,
+            "note = '''\n# BEGIN hypercompact-skills MCP\n'''\r\n[mcp_servers]\nx = {}\n",
+        ),
+    ] {
+        let home = Home::new();
+        home.put(path, content);
+        let report = home.ok(&["setup", "--global", "--target", target]);
+        let after = home.read(path);
+        assert_ne!(after, content, "{report}");
+        // An inline table that TOML 1.0 can read stays one.
+        assert!(!after.contains("] } },\n"), "{after}");
+        let report = home.ok(&["uninstall", "--yes", "--target", target]);
+        assert_eq!(home.read(path), content, "{after}\n{report}");
+    }
+}
+
 #[test]
 fn a_table_header_with_the_users_comment_stays() {
     let home = Home::new();

@@ -41,13 +41,13 @@ fn unit(text: &str) -> &str {
         .unwrap_or("  ")
 }
 
-/// Past whitespace and comments.
+/// Past whitespace and comments, of JSONC and of TOML: neither allows the other's marks there.
 fn skip_trivia(text: &str, mut at: usize) -> usize {
     loop {
         let rest = &text[at..];
         let trimmed = rest.trim_start();
         at += rest.len() - trimmed.len();
-        if trimmed.starts_with("//") {
+        if trimmed.starts_with("//") || trimmed.starts_with('#') {
             at = line_end(text, at);
         } else if trimmed.starts_with("/*") {
             at += trimmed.find("*/").map_or(trimmed.len(), |end| end + 2);
@@ -57,23 +57,51 @@ fn skip_trivia(text: &str, mut at: usize) -> usize {
     }
 }
 
+/// Whether `at`, reached from `from` over nothing but commas, whitespace and comments, lies at the
+/// end of a comment that runs to the end of its line.
+fn ends_in_line_comment(text: &str, mut from: usize, at: usize) -> bool {
+    while from < at {
+        let rest = &text[from..at];
+        if rest.starts_with("//") || rest.starts_with('#') {
+            from = line_end(text, from);
+            if from >= at {
+                return true;
+            }
+        } else if rest.starts_with("/*") {
+            from = skip_trivia(text, from);
+        } else {
+            from += rest.chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    false
+}
+
 fn comma_follows(text: &str, last: Option<&Range<usize>>) -> bool {
     last.is_some_and(|last| text[skip_trivia(text, last.end)..].starts_with(','))
 }
 
-/// The indentation of a new member, `None` in a group written on one line.
-fn member_indent(text: &str, group: &Range<usize>, last: Option<&Range<usize>>) -> Option<String> {
-    text[group.clone()].contains('\n').then(|| match last {
+/// The indentation of a new member, `None` in a group written on one line. A line break inside a
+/// member does not count: a TOML 1.0 inline table may hold one, but not between its keys.
+fn member_indent(text: &str, group: &Range<usize>, members: &[Range<usize>]) -> Option<String> {
+    let mut at = group.start;
+    let mut several_lines = false;
+    for member in members {
+        several_lines |= text[at..member.start].contains('\n');
+        at = member.end;
+    }
+    several_lines |= text[at..group.end].contains('\n');
+    several_lines.then(|| match members.last() {
         Some(last) => indent_of(text, last.start).to_owned(),
         None => format!("{}{}", indent_of(text, group.end - 1), unit(text)),
     })
 }
 
-/// Adds `member` to the group that spans `group`, braces included, after the `last` one.
-fn append(text: &str, group: Range<usize>, last: Option<Range<usize>>, member: &str) -> String {
+/// Adds `member` to the group that spans `group`, braces included, after its `members`.
+fn append(text: &str, group: Range<usize>, members: &[Range<usize>], member: &str) -> String {
     let at = text[..group.end - 1].trim_end().len();
-    let trailing = comma_follows(text, last.as_ref());
-    let mut piece = match member_indent(text, &group, last.as_ref()) {
+    let last = members.last();
+    let trailing = comma_follows(text, last);
+    let mut piece = match member_indent(text, &group, members) {
         Some(indent) => format!("{}{indent}{member}", eol(text)),
         None if last.is_some() => format!(" {member}"),
         None => member.to_owned(),
@@ -91,20 +119,19 @@ fn append(text: &str, group: Range<usize>, last: Option<Range<usize>>, member: &
     after
 }
 
-/// Removes `members[index]` of a group, the exact inverse of `append`.
-fn cut(text: &str, members: &[Range<usize>], index: usize) -> String {
+/// Removes `members[index]` of the group that starts at `open`, the exact inverse of `append`.
+fn cut(text: &str, open: usize, members: &[Range<usize>], index: usize) -> String {
     let member = members[index].clone();
     let mut start = text[..member.start].trim_end().len();
     let next = skip_trivia(text, member.end);
-    // Joining the lines must not put what follows the member behind a comment above it.
-    let end = if text[next..].starts_with(',') {
-        next + 1
-    } else {
-        member.end
-    };
-    if text[start..member.start].contains('\n')
-        && !text[end..line_end(text, end)].trim().is_empty()
-        && text[line_start(text, start)..start].contains("//")
+    // Joining the lines must not put what follows the member behind a comment above it. Only the
+    // space between two members can hold that comment: a value may contain the same characters.
+    let above = index
+        .checked_sub(1)
+        .map_or(open + 1, |previous| members[previous].end);
+    let comma = text[next..].starts_with(',') && text[member.end..next].trim().is_empty();
+    let end = if comma { next + 1 } else { member.end };
+    if !text[end..line_end(text, end)].trim().is_empty() && ends_in_line_comment(text, above, start)
     {
         start = member.start;
     }
@@ -194,6 +221,7 @@ fn position(object: &ast::Object<'_>, name: &str) -> Option<usize> {
 /// The value at `path`, with the group that holds it and its position there.
 struct Found<'a> {
     value: ast::Value<'a>,
+    open: usize,
     members: Vec<Range<usize>>,
     index: usize,
 }
@@ -202,7 +230,7 @@ fn find<'a>(text: &'a str, path: &[&str]) -> Result<Option<Found<'a>>, String> {
     let Some(mut value) = parse(text)? else {
         return Ok(None);
     };
-    let (mut members, mut index) = (Vec::new(), 0);
+    let (mut open, mut members, mut index) = (0, Vec::new(), 0);
     for part in path {
         let ast::Value::Object(mut object) = value else {
             return Ok(None);
@@ -210,12 +238,14 @@ fn find<'a>(text: &'a str, path: &[&str]) -> Result<Option<Found<'a>>, String> {
         let Some(found) = position(&object, part) else {
             return Ok(None);
         };
+        open = range(&object).start;
         members = object.properties.iter().map(range).collect();
         index = found;
         value = object.properties.swap_remove(found).value;
     }
     Ok(Some(Found {
         value,
+        open,
         members,
         index,
     }))
@@ -243,16 +273,16 @@ pub fn json_set(text: &str, path: &[&str], value: CstInputValue) -> Result<Strin
             return Err("the JSON configuration must be an object".into());
         };
         let Some(found) = position(&object, part) else {
-            let last = object.properties.last().map(range);
-            let indent = member_indent(text, &group, last.as_ref());
+            let members: Vec<_> = object.properties.iter().map(range).collect();
+            let indent = member_indent(text, &group, &members);
             let rendered = render(
                 &nested(depth + 1, value),
                 indent.as_deref(),
                 text,
-                comma_follows(text, last.as_ref()),
+                comma_follows(text, members.last()),
             );
             let member = format!("{}: {rendered}", Value::from(*part));
-            return Ok(append(text, group, last, &member));
+            return Ok(append(text, group, &members, &member));
         };
         let child = object.properties.swap_remove(found);
         if depth + 1 == path.len() || !matches!(child.value, ast::Value::Object(_)) {
@@ -280,9 +310,9 @@ pub fn json_push(text: &str, path: &[&str], item: &str) -> Result<String, String
     else {
         return Err("not a list".into());
     };
-    let last = list.elements.last().map(range);
+    let members: Vec<_> = list.elements.iter().map(range).collect();
     let item = Value::from(item).to_string();
-    Ok(append(text, range(&list), last, &item))
+    Ok(append(text, range(&list), &members, &item))
 }
 
 /// Removes the member at `path`; with `only_if_empty`, only when it holds nothing, not even a comment.
@@ -299,7 +329,7 @@ pub fn json_remove(text: &str, path: &[&str], only_if_empty: bool) -> Result<Str
             return Ok(text.to_owned());
         }
     }
-    Ok(cut(text, &found.members, found.index))
+    Ok(cut(text, found.open, &found.members, found.index))
 }
 
 /// Removes the last `item` of the list at `path`.
@@ -316,7 +346,7 @@ pub fn json_remove_item(text: &str, path: &[&str], item: &str) -> Result<String,
         |element| matches!(element, ast::Value::StringLit(text) if text.value.as_ref() == item),
     );
     Ok(match found {
-        Some(index) => cut(text, &members, index),
+        Some(index) => cut(text, range(&list).start, &members, index),
         None => text.to_owned(),
     })
 }
@@ -339,14 +369,23 @@ fn last_end(table: &Table) -> Option<usize> {
         .max()
 }
 
+/// The members in the order they are written, a dotted key under its whole name.
 fn inline_members(table: &InlineTable) -> Vec<(String, Range<usize>)> {
-    table
-        .iter()
-        .filter_map(|(name, value)| {
-            let start = table.key(name)?.span()?.start;
-            Some((name.to_owned(), start..value.span()?.end))
-        })
-        .collect()
+    let mut members = Vec::new();
+    for (name, value) in table.iter() {
+        if let TomlValue::InlineTable(child) = value
+            && child.is_dotted()
+        {
+            let inner = inline_members(child).into_iter();
+            members.extend(inner.map(|(rest, range)| (format!("{name}.{rest}"), range)));
+        } else if let (Some(key), Some(value)) =
+            (table.key(name).and_then(|key| key.span()), value.span())
+        {
+            members.push((name.to_owned(), key.start..value.end));
+        }
+    }
+    members.sort_by_key(|(_, range)| range.start);
+    members
 }
 
 fn nest(path: &[&str], value: &TomlValue) -> String {
@@ -377,9 +416,12 @@ fn inline_set(
             }
         },
         None => {
-            let last = inline_members(table).pop().map(|(_, range)| range);
+            let members: Vec<_> = inline_members(table)
+                .into_iter()
+                .map(|(_, range)| range)
+                .collect();
             let member = format!("{first} = {}", nest(rest, value));
-            Ok(append(text, group, last, &member))
+            Ok(append(text, group, &members, &member))
         }
     }
 }
@@ -406,14 +448,10 @@ pub fn toml_set(text: &str, path: &[&str], value: &TomlValue) -> Result<String, 
                 let group = span(inline_value)?;
                 return inline_set(text, inline, group, &path[index + 1..], value);
             }
-            Some(_) => {
-                let without = toml_remove(text, &path[..=index])?;
-                // An array of tables cannot be taken out as one key.
-                if without == text {
-                    return Err(format!("{} is not a table", path[..=index].join(".")));
-                }
-                return toml_set(&without, path, value);
+            Some(Item::ArrayOfTables(_)) => {
+                return Err(format!("{} is not a table", path[..=index].join(".")));
             }
+            Some(_) => return toml_set(&toml_remove(text, &path[..=index])?, path, value),
             None => {
                 reached = false;
                 break;
@@ -434,6 +472,12 @@ pub fn toml_set(text: &str, path: &[&str], value: &TomlValue) -> Result<String, 
         };
         let end = last_end(header).or_else(|| header.span().map(|span| span.start));
         let at = line_end(text, end.ok_or("a table without a position")?);
+        // The line break moves behind our key, so it must be the one that this line has.
+        let eol = match &text[at..] {
+            rest if rest.starts_with("\r\n") => "\r\n",
+            rest if rest.starts_with('\n') => "\n",
+            _ => eol,
+        };
         after.insert_str(at, &format!("{eol}{key} = {rendered}"));
         return Ok(after);
     }
@@ -451,6 +495,12 @@ pub fn toml_set(text: &str, path: &[&str], value: &TomlValue) -> Result<String, 
     Ok(after)
 }
 
+fn without_line_break(text: &str) -> &str {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text)
+}
+
 /// Removes the lines from `start` to the content end `end`.
 fn cut_lines(text: &str, start: usize, end: usize) -> String {
     let mut after = text.to_owned();
@@ -458,15 +508,29 @@ fn cut_lines(text: &str, start: usize, end: usize) -> String {
         Some(found) => after.replace_range(start..end + found + 1, ""),
         // The file did not end with a line break before these lines were added.
         None => {
-            let head = &text[..start];
-            let head = head
-                .strip_suffix("\r\n")
-                .or_else(|| head.strip_suffix('\n'))
-                .unwrap_or(head);
-            after.truncate(head.len());
+            after.truncate(without_line_break(&text[..start]).len());
         }
     }
     after
+}
+
+/// Where a table and each table below it start and end, without what stands between them.
+fn own_lines(table: &Table, found: &mut Vec<Range<usize>>) {
+    if !table.is_implicit()
+        && !table.is_dotted()
+        && let Some(header) = table.span()
+    {
+        found.push(header.start..last_end(table).unwrap_or(header.start));
+    }
+    for (_, item) in table {
+        match item {
+            Item::Table(child) => own_lines(child, found),
+            Item::ArrayOfTables(children) => {
+                children.iter().for_each(|child| own_lines(child, found));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Removes the key or table at `path`, a table with its subtables.
@@ -477,12 +541,14 @@ pub fn toml_remove(text: &str, path: &[&str]) -> Result<String, String> {
     for (index, part) in parents.iter().enumerate() {
         match table.get(part) {
             Some(Item::Table(child)) => table = child,
-            Some(Item::Value(TomlValue::InlineTable(inline))) => {
+            Some(Item::Value(inline_value @ TomlValue::InlineTable(inline))) => {
                 let mut inline = inline;
+                let mut open = span(inline_value)?.start;
                 for part in &path[index + 1..path.len() - 1] {
-                    let Some(TomlValue::InlineTable(child)) = inline.get(part) else {
+                    let Some(child_value @ TomlValue::InlineTable(child)) = inline.get(part) else {
                         return Ok(text.to_owned());
                     };
+                    open = span(child_value)?.start;
                     inline = child;
                 }
                 let members = inline_members(inline);
@@ -490,7 +556,7 @@ pub fn toml_remove(text: &str, path: &[&str]) -> Result<String, String> {
                     return Ok(text.to_owned());
                 };
                 let ranges: Vec<_> = members.into_iter().map(|(_, range)| range).collect();
-                return Ok(cut(text, &ranges, found));
+                return Ok(cut(text, open, &ranges, found));
             }
             _ => return Ok(text.to_owned()),
         }
@@ -502,30 +568,23 @@ pub fn toml_remove(text: &str, path: &[&str]) -> Result<String, String> {
             Ok(cut_lines(text, start, line_end(text, span.end)))
         }
         Some(Item::Table(child)) => {
-            // Subtables and dotted keys first, each on its own lines.
-            let inner: Vec<String> = child
-                .iter()
-                .filter(|(_, item)| child.is_dotted() || item.is_table())
-                .map(|(name, _)| name.to_owned())
-                .collect();
-            if let Some(name) = inner.last() {
-                let mut deeper = path.to_vec();
-                deeper.push(name);
-                let after = toml_remove(text, &deeper)?;
-                return if after == text {
-                    Ok(after)
-                } else {
-                    toml_remove(&after, path)
-                };
+            if child.is_dotted() {
+                // A dotted key is a line of its own.
+                let mut after = text.to_owned();
+                for (name, _) in child {
+                    let mut deeper = path.to_vec();
+                    deeper.push(name);
+                    after = toml_remove(&after, &deeper)?;
+                }
+                return Ok(after);
             }
-            // An implicit table has no lines of its own.
-            let (false, false, Some(header)) =
-                (child.is_implicit(), child.is_dotted(), child.span())
-            else {
-                return Ok(text.to_owned());
-            };
-            let end = last_end(child).unwrap_or(header.start);
-            Ok(cut_table(text, header.start, end))
+            let mut tables = Vec::new();
+            own_lines(child, &mut tables);
+            // From the last one, so that the positions of the others hold.
+            tables.sort_by_key(|lines| std::cmp::Reverse(lines.start));
+            Ok(tables.into_iter().fold(text.to_owned(), |after, lines| {
+                cut_table(&after, lines.start, lines.end)
+            }))
         }
         _ => Ok(text.to_owned()),
     }
@@ -541,13 +600,14 @@ pub fn toml_remove_empty(text: &str, path: &[&str]) -> Result<String, String> {
         Some(Item::Table(table))
             if !table.is_implicit()
                 && !table.is_dotted()
-                && table
-                    .iter()
-                    .all(|(_, item)| item.as_table().is_some_and(|child| !child.is_dotted())) =>
+                && table.iter().all(|(_, item)| {
+                    item.is_array_of_tables()
+                        || item.as_table().is_some_and(|child| !child.is_dotted())
+                }) =>
         {
             let header = table.span().ok_or("a table without a position")?;
             // A comment on the header line is the user's, so the line stays.
-            if text[header.start..line_end(text, header.start)].contains('#') {
+            if text[header.end..line_end(text, header.end)].contains('#') {
                 return Ok(text.to_owned());
             }
             Ok(cut_table(text, header.start, header.start))
@@ -562,9 +622,9 @@ pub fn toml_remove_empty(text: &str, path: &[&str]) -> Result<String, String> {
 /// Removes a table's own lines, with the blank line in front of them.
 fn cut_table(text: &str, header: usize, end: usize) -> String {
     let mut start = line_start(text, header);
-    let blank = eol(text);
-    if text[..start].ends_with(&blank.repeat(2)) {
-        start -= blank.len();
+    let above = without_line_break(&text[..start]);
+    if above.ends_with('\n') {
+        start = above.len();
     }
     cut_lines(text, start, line_end(text, end))
 }
@@ -579,6 +639,45 @@ pub fn toml_implicit(text: &str, path: &str) -> bool {
             .and_then(Item::as_table)
             .is_some_and(Table::is_implicit)
     })
+}
+
+/// The comments of a TOML or JSONC document and where they start, strings skipped.
+pub fn comments(text: &str, toml: bool) -> Vec<(usize, &str)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(start) = text[at..].find(['"', '\'', '#', '/']) {
+        at += start;
+        let rest = &text[at..];
+        let quote = ["\"\"\"", "'''", "\"", "'"]
+            .into_iter()
+            .find(|quote| (toml || quote.len() == 1) && rest.starts_with(quote));
+        let length = if let Some(quote) = quote {
+            let bytes = rest.as_bytes();
+            let mut end = quote.len();
+            while end < bytes.len() && !bytes[end..].starts_with(quote.as_bytes()) {
+                let escapes = !toml || quote.starts_with('"');
+                end += 1 + usize::from(bytes[end] == b'\\' && escapes);
+            }
+            end += quote.len();
+            // A long string may end in quotes of its own.
+            while quote.len() == 3 && bytes.get(end) == Some(&bytes[0]) {
+                end += 1;
+            }
+            end.min(rest.len())
+        } else if (toml && rest.starts_with('#')) || (!toml && rest.starts_with("//")) {
+            let end = rest.find('\n').unwrap_or(rest.len());
+            found.push((at, rest[..end].trim_end()));
+            end
+        } else if !toml && rest.starts_with("/*") {
+            let end = rest.find("*/").map_or(rest.len(), |end| end + 2);
+            found.push((at, &rest[..end]));
+            end
+        } else {
+            1
+        };
+        at += length;
+    }
+    found
 }
 
 /// Takes `path`, and whatever it leaves empty, out of a parsed document.
@@ -684,6 +783,14 @@ mod tests {
                 "{\n  \"a\": 0, // c\n  \"k\": 1}",
                 "{\n  \"a\": 0 // c\n  }",
             ),
+            (
+                "{\n  // c\n  \"k\": 1 /* x\n */, \"b\": 2\n}",
+                "{\n  // c\n   /* x\n */ \"b\": 2\n}",
+            ),
+            (
+                "{\n  \"a\": \"//\", // c\n  \"k\": 1, \"b\": 2}",
+                "{\n  \"a\": \"//\", // c\n   \"b\": 2}",
+            ),
         ] {
             assert_eq!(json_remove(before, &["k"], false).unwrap(), after);
         }
@@ -740,6 +847,8 @@ mod tests {
         let text = "[a.hypercoop]\nx = 1\n\n# mine\n[b]\ny = 2\n\n[a.hypercoop.env]\nZ = '1'\n";
         let after = toml_remove(text, &["a", "hypercoop"]).unwrap();
         assert_eq!(after, "\n# mine\n[b]\ny = 2\n");
+        let text = "[a.hypercoop]\nx = 1\n[[a.hypercoop.l]]\ny = 2\n[b]\n[[a.hypercoop.l]]\n[a.hypercoop.l.m]\nz = 3\n";
+        assert_eq!(toml_remove(text, &["a", "hypercoop"]).unwrap(), "[b]\n");
     }
 
     #[test]

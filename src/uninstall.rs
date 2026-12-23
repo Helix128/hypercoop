@@ -609,13 +609,9 @@ fn plan_settings(
     let empty = if toml {
         after.trim().is_empty()
     } else {
-        // The schema address is the only "//" in a file that setup created.
-        let rest = after.replace(setup::OPENCODE_SCHEMA, "");
-        !rest.contains("//")
-            && !rest.contains("/*")
-            && config_value(relative, &after)
-                .and_then(|value| value.as_object().cloned())
-                .is_some_and(|object| object.keys().all(|key| key == "$schema"))
+        let rest = config_value(relative, &after);
+        edit::comments(&after, false).is_empty()
+            && (rest == Some(json!({})) || rest == Some(json!({"$schema": setup::OPENCODE_SCHEMA})))
     };
 
     // Give back the exact bytes of before setup when only line breaks at the end differ, or the
@@ -639,47 +635,12 @@ fn plan_settings(
     Ok(())
 }
 
-/// The comments of a TOML or JSONC document, strings skipped.
-fn comments(text: &str, toml: bool) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(['"', '\'', '#', '/']) {
-        rest = &rest[start..];
-        let quote = ["\"\"\"", "'''", "\"", "'"]
-            .into_iter()
-            .find(|quote| (toml || *quote == "\"") && rest.starts_with(quote));
-        let length = if let Some(quote) = quote {
-            let mut at = quote.len();
-            while at < rest.len() && !rest.as_bytes()[at..].starts_with(quote.as_bytes()) {
-                at += if rest.as_bytes()[at] == b'\\' && quote.starts_with('"') {
-                    2
-                } else {
-                    1
-                };
-            }
-            (at + quote.len()).min(rest.len())
-        } else if (toml && rest.starts_with('#')) || (!toml && rest.starts_with("//")) {
-            let end = rest.find('\n').unwrap_or(rest.len());
-            found.push(rest[..end].trim_end());
-            end
-        } else if !toml && rest.starts_with("/*") {
-            let end = rest.find("*/").map_or(rest.len(), |end| end + 2);
-            found.push(&rest[..end]);
-            end
-        } else {
-            1
-        };
-        rest = &rest[length..];
-    }
-    found
-}
-
 /// Puts the comments that left with a removed table or key at the end of the file.
 fn keep_comments(before: &str, after: &mut String, toml: bool) {
-    let mut present = comments(after, toml);
+    let mut present = edit::comments(after, toml);
     let mut lost = String::new();
-    for comment in comments(before, toml) {
-        match present.iter().position(|kept| *kept == comment) {
+    for (_, comment) in edit::comments(before, toml) {
+        match present.iter().position(|(_, kept)| *kept == comment) {
             Some(found) => {
                 present.swap_remove(found);
             }
