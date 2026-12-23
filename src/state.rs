@@ -13,6 +13,7 @@ use crate::{
     config::{self, Config, WorkflowMode},
     contracts::{self, ApprovalState, CriterionSpec},
     dispatch::{self, ARTIFACTS_DIR, DispatchOptions, ExecutionOrder, ImplStrategy},
+    machine::{self, Machine, MachineReport},
     specs::{
         Task, TaskClass, compute_waves, numbered_id, ready_tasks as eligible_ready_tasks,
         tasks_conflict_for_class,
@@ -163,6 +164,8 @@ pub struct ClaimOutcome {
     pub research_artifacts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -209,6 +212,8 @@ pub struct DispatchSummary {
     pub research_effective_cap: usize,
     pub research_model_tier: String,
     pub client_concurrency_limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -353,6 +358,16 @@ pub fn load(root: &Path, task_id: &str) -> Result<Option<TaskRecord>, String> {
 }
 
 pub fn ready_overview(root: &Path, max_override: Option<usize>) -> Result<ReadyOverview, String> {
+    let machine = machine::measure(root, &config::load(root)?);
+    ready_overview_on(root, max_override, Some(machine))
+}
+
+/// `ready_overview` for a given machine; `None` measures nothing and limits nothing by it.
+pub fn ready_overview_on(
+    root: &Path,
+    max_override: Option<usize>,
+    machine: Option<Machine>,
+) -> Result<ReadyOverview, String> {
     let config = config::load(root)?;
     let inspection = contracts::inspect_project(root);
     let records = load_all(root)?;
@@ -416,33 +431,39 @@ pub fn ready_overview(root: &Path, max_override: Option<usize>) -> Result<ReadyO
         Vec::new()
     };
 
-    let ((ready_tasks, deferred_conflicts), dispatch_summary) = if can_proceed
-        && inspection.errors.is_empty()
-    {
-        let plan = dispatch::analyze_dag(&inspection.tasks, &config, &DispatchOptions::default())?;
-        let summary = DispatchSummary {
-            impl_strategy: plan.impl_plan.strategy,
-            impl_execution_order: plan.impl_plan.execution_order,
-            impl_effective_cap: plan.impl_plan.effective_cap,
-            research_effective_cap: plan.research_plan.effective_cap,
-            research_model_tier: plan.research_plan.model_tier,
-            client_concurrency_limit: plan.client_concurrency_limit,
-        };
-        let batch = if let Some(max_parallel) = max_override {
-            select_ready_batch(&inspection.tasks, &records, max_parallel)
+    let ((ready_tasks, deferred_conflicts), dispatch_summary) =
+        if can_proceed && inspection.errors.is_empty() {
+            let options = DispatchOptions {
+                impl_max: max_override.map(|n| n.clamp(1, 4)),
+                machine,
+                ..DispatchOptions::default()
+            };
+            let plan = dispatch::analyze_dag(&inspection.tasks, &config, &options)?;
+            let summary = DispatchSummary {
+                impl_strategy: plan.impl_plan.strategy,
+                impl_execution_order: plan.impl_plan.execution_order,
+                impl_effective_cap: plan.impl_plan.effective_cap,
+                research_effective_cap: plan.research_plan.effective_cap,
+                research_model_tier: plan.research_plan.model_tier,
+                client_concurrency_limit: plan.client_concurrency_limit,
+                machine: plan.impl_plan.machine,
+            };
+            let batch = if let Some(max_parallel) = max_override {
+                let limit = plan.client_concurrency_limit.unwrap_or(usize::MAX);
+                select_ready_batch(&inspection.tasks, &records, max_parallel.min(limit))
+            } else {
+                select_ready_batch_adaptive(
+                    &inspection.tasks,
+                    &records,
+                    plan.impl_plan.effective_cap,
+                    plan.research_plan.effective_cap,
+                    plan.client_concurrency_limit,
+                )
+            };
+            (batch, Some(summary))
         } else {
-            select_ready_batch_adaptive(
-                &inspection.tasks,
-                &records,
-                plan.impl_plan.effective_cap,
-                plan.research_plan.effective_cap,
-                plan.client_concurrency_limit,
-            )
+            ((Vec::new(), Vec::new()), None)
         };
-        (batch, Some(summary))
-    } else {
-        ((Vec::new(), Vec::new()), None)
-    };
 
     Ok(ReadyOverview {
         mode: config.mode,
@@ -465,6 +486,35 @@ pub fn claim_task(
     owner: Option<&str>,
     use_worktree: bool,
     allow_overlap: bool,
+) -> Result<ClaimOutcome, String> {
+    validate_task_id(task_id)?;
+    // Measured before the locks, and only when a second worktree could be opened.
+    let machine = if use_worktree && other_worktree_open(root, task_id)? {
+        machine::measure(root, &config::load(root)?)
+    } else {
+        Machine::default()
+    };
+    claim_task_on(root, task_id, owner, use_worktree, allow_overlap, &machine)
+}
+
+fn other_worktree_open(root: &Path, task_id: &str) -> Result<bool, String> {
+    Ok(load_all(root)?.values().any(|record| {
+        record.task_id != task_id
+            && record
+                .worktree
+                .as_deref()
+                .is_some_and(|rel| worktree::resolve_worktree_path(root, rel).is_dir())
+    }))
+}
+
+/// `claim_task` for a given machine.
+pub fn claim_task_on(
+    root: &Path,
+    task_id: &str,
+    owner: Option<&str>,
+    use_worktree: bool,
+    allow_overlap: bool,
+    machine: &Machine,
 ) -> Result<ClaimOutcome, String> {
     validate_task_id(task_id)?;
     let _lock = TaskLock::acquire(root, task_id)?;
@@ -591,6 +641,7 @@ pub fn claim_task(
         }
     }
 
+    let mut warning = None;
     if !resumed
         && task.class != TaskClass::Research
         && use_worktree
@@ -600,6 +651,13 @@ pub fn claim_task(
         record.branch = Some(info.branch);
         record.worktree = Some(info.path);
         record.base_commit = Some(info.base_commit);
+        if !machine.has_room_for_one_more() && other_worktree_open(root, task_id)? {
+            warning = Some(format!(
+                "another task worktree is open and this machine has no room for one more \
+                 (4 GB of memory and one more copy of the build folders with 10 GB left free): {}",
+                machine.describe()
+            ));
+        }
     }
 
     let mut snapshot_note = None;
@@ -624,6 +682,7 @@ pub fn claim_task(
         task: TaskSnapshot::from(task),
         research_artifacts: research_artifacts(root, task, &inspection.tasks),
         snapshot_note,
+        warning,
     })
 }
 
@@ -839,6 +898,20 @@ pub fn complete_task_with_gate(
     skip_qa: bool,
     test_cmd: Option<&str>,
 ) -> Result<CompleteOutcome, String> {
+    // Measured before the integration lock is taken.
+    let machine = machine::measure(root, &config::load(root)?);
+    complete_task_on(root, task_id, merge, skip_qa, test_cmd, machine)
+}
+
+/// `complete_task_with_gate` for a given machine, which limits the batch it offers.
+pub fn complete_task_on(
+    root: &Path,
+    task_id: &str,
+    merge: bool,
+    skip_qa: bool,
+    test_cmd: Option<&str>,
+    machine: Machine,
+) -> Result<CompleteOutcome, String> {
     validate_task_id(task_id)?;
     if let Some(cmd) = test_cmd
         && cmd.trim().is_empty()
@@ -974,20 +1047,23 @@ pub fn complete_task_with_gate(
 
     let after = contracts::inspect_project(root);
     let records = load_all(root)?;
-    let newly_ready =
-        match dispatch::analyze_dag(&after.tasks, &config, &DispatchOptions::default()) {
-            Ok(plan) => {
-                select_ready_batch_adaptive(
-                    &after.tasks,
-                    &records,
-                    plan.impl_plan.effective_cap,
-                    plan.research_plan.effective_cap,
-                    plan.client_concurrency_limit,
-                )
-                .0
-            }
-            Err(_) => select_ready_batch(&after.tasks, &records, config.max_parallel).0,
-        };
+    let options = DispatchOptions {
+        machine: Some(machine),
+        ..DispatchOptions::default()
+    };
+    let newly_ready = match dispatch::analyze_dag(&after.tasks, &config, &options) {
+        Ok(plan) => {
+            select_ready_batch_adaptive(
+                &after.tasks,
+                &records,
+                plan.impl_plan.effective_cap,
+                plan.research_plan.effective_cap,
+                plan.client_concurrency_limit,
+            )
+            .0
+        }
+        Err(_) => select_ready_batch(&after.tasks, &records, config.max_parallel).0,
+    };
     let completed = after.tasks.iter().filter(|t| t.completed).count();
     let total = after.tasks.len();
 

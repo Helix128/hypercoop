@@ -6,8 +6,9 @@ use hypercoop::{
     specs::TaskClass,
     state::{
         HypercompactEvidenceRef, QaResult, TaskState, claim_task, complete_task,
-        complete_task_with_gate, load, parse_hc_ref_spec, qa_packet, ready_overview, record_qa,
-        record_qa_with_evidence, validate_hc_ref, verify_hc_ref_with_path,
+        complete_task_with_gate, load, parse_hc_ref_spec, qa_packet, ready_overview,
+        ready_overview_on, record_qa, record_qa_with_evidence, validate_hc_ref,
+        verify_hc_ref_with_path,
     },
     worktree::{self, INTEGRATION_LOCK_PATH, IntegrationLock, MergeResult},
 };
@@ -654,7 +655,7 @@ fn adaptive_ready_overview_and_empty_files_coupling() {
         },
     )
     .unwrap();
-    let mixed = ready_overview(root2, None).unwrap();
+    let mixed = ready_overview_on(root2, None, None).unwrap();
     let mixed_summary = mixed.dispatch_summary.as_ref().unwrap();
     assert_eq!(mixed_summary.impl_strategy, ImplStrategy::ParallelWaves);
     assert_eq!(mixed_summary.impl_effective_cap, 2);

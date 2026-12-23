@@ -45,7 +45,7 @@ pub fn run(json: bool) -> Result<(), String> {
     let root = Path::new(".");
     let cfg = config::load(root)?;
     let inspection = approval::inspect(root);
-    let overview = state::ready_overview(root, None)?;
+    let overview = state::ready_overview_on(root, None, None)?;
     let contracts = contracts_status(root, &inspection, cfg.mode)?;
     let usage_summary = usage::summarize_usage(root)?;
 

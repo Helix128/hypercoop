@@ -101,7 +101,7 @@ impl DashboardConfig {
 }
 
 const fn default_impl_max_parallel() -> usize {
-    4
+    3
 }
 
 const fn default_research_max_parallel() -> usize {
@@ -271,7 +271,7 @@ pub fn render_default(mode: WorkflowMode) -> String {
          # Directory for isolated task worktrees (relative to project root)\n\
          worktree_dir = \".hypercoop/worktrees\"\n\
          # Conservative cap for disjoint implementation waves (1..=4)\n\
-         impl_max_parallel = 4\n\
+         impl_max_parallel = 3\n\
          # Configurable cap for clean-context research/read-only waves (1..=16)\n\
          research_max_parallel = 12\n\
          # Adaptive dispatch priority: \"balanced\" | \"time\" | \"quota\"\n\

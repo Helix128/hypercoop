@@ -12,7 +12,7 @@ All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and l
 | --- | --- | --- |
 | Formatting | `cargo fmt --check` | Rust formatting across `src/` and `tests/` |
 | Linting | `cargo clippy --all-targets -- -D warnings` | No compiler or clippy warnings across the library, binary, and integration tests |
-| Unit and integration suites | `cargo test --locked` | `lib` unit tests, `bin` unit tests (emitters, non-destructive `init`, `setup`, `doctor`, `mcp`), `dispatch`, `worktree_gate`, and `cli` E2E tests |
+| Unit and integration suites | `cargo test --locked` | `lib` unit tests, `bin` unit tests (emitters, non-destructive `init`, `setup`, `doctor`, `mcp`), `dispatch`, `machine`, `worktree_gate`, and `cli` E2E tests |
 | Build | `cargo build --locked` | Locked binary build (`target/debug/hypercoop`) |
 | Smoke Script | `./scripts/verify.sh` | Full build, then in a temporary repo: `init`, `status`, `setup --dry-run`, `doctor`, `validate`, `ready`, `claim`, `record-qa`, `complete`, and idempotent rerun |
 
@@ -26,6 +26,7 @@ All of these run offline against temporary directories, `$HYPERCOOP_HOME`, and l
 - AC-081: `tests/role_briefs.rs` checks that shipped guidance and current docs do not mention the removed evaluation, and `tests/cli.rs` checks that its command fails like any unknown one.
 - AC-082: `tests/session_visibility.rs` covers which tools `tools/list` shows for unlinked, linked and damaged links, the list change notification and calls to hidden tools; `tests/cli.rs` covers both help texts.
 - AC-070 to AC-074: `tests/role_briefs.rs` pins the clarify-first rule, the coverage map without a question limit, the first-project questions and the area tree; an emitter test pins the one-line rule in the managed blocks; `tests/graph.rs` covers `graph --format tree`; `tests/dashboard_graph.rs` covers the Tree view.
+- AC-093: `src/machine.rs` covers the registry sample, the build folder sizes and the limits; `tests/machine.rs` covers simulated machines, the claim warning and the gate that reuses the task's build; `tests/role_briefs.rs` pins the texts.
 - AC-075 to AC-080: `tests/role_briefs.rs` pins the confirmation, explanations, lessons, prototype and expert-practice phrases and the rule word limits; an emitter test pins the confirmation line in the managed blocks; `tests/worktree_gate.rs` and `tests/research_guard.rs` cover `docs/LESSONS.md`; `init` tests cover the renamed `hypercoop-discovery` skill and the cleanup of the old one.
 - Phase 3 (QA isolation, integration gate, usage, and config coexistence):
   - `qa-packet` / `get_qa_packet` excludes worker owner/traces/prior QA findings.

@@ -6,6 +6,7 @@ pub mod glossary;
 pub mod graph;
 pub mod local_board;
 pub mod local_server;
+pub mod machine;
 pub mod session_client;
 pub mod session_connect;
 pub mod session_server;

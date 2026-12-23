@@ -494,6 +494,50 @@ fn worker_and_auditor_follow_expert_practices() {
 }
 
 #[test]
+fn parallel_work_texts_group_small_changes_and_keep_test_copies_small() {
+    for file in [
+        "agents/architect.md",
+        "skills/hypercoop-swarm.md",
+        "skills/hypercoop-discovery.md",
+    ] {
+        blueprint_has(
+            file,
+            &[
+                "Put small changes that do not touch each other in one task",
+                "named risk or must be undone separately",
+                "state the reason in one line",
+                "a shared cache that the project already has",
+                "never share one Cargo target folder",
+                "only when the user asked",
+            ],
+        );
+    }
+    blueprint_has(
+        "rules/workflow.md",
+        &[
+            "up to 4 parallel workers, as the machine allows",
+            "put small changes that do not touch each other in one task",
+            "named risk or must be undone separately",
+            "state why in one line",
+            "a shared cache the project already has",
+            "never share a Cargo target folder",
+            "only if the user asked",
+        ],
+    );
+    for file in ["agents/worker.md", "agents/qa-auditor.md"] {
+        blueprint_has(
+            file,
+            &[
+                "link one read-only copy of a large program",
+                "also when it fails",
+                "stop above 500 MB in total",
+                "final size of the temporary folder",
+            ],
+        );
+    }
+}
+
+#[test]
 fn always_loaded_rules_stay_short() {
     for (suffix, limit) in [("rules/global.md", 820), ("rules/workflow.md", 1100)] {
         let (_, source) = EMBEDDED

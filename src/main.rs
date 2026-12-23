@@ -377,6 +377,7 @@ fn run_dispatch(mut args: &[OsString]) -> ExitCode {
         priority,
         impl_max,
         research_max,
+        machine: None,
     };
 
     match dispatch::dispatch_plan(Path::new("."), &opts) {
@@ -422,6 +423,9 @@ fn run_dispatch(mut args: &[OsString]) -> ExitCode {
                     plan.impl_plan.qa_effort
                 );
                 println!("impl_reason: {}", plan.impl_plan.reason);
+                if let Some(machine) = &plan.impl_plan.machine {
+                    println!("machine: {}", machine.summary);
+                }
                 println!(
                     "research: cap={}, tasks={}, model_tier={}, effort={}, context={}, no_heavy_fork={}",
                     plan.research_plan.effective_cap,
@@ -584,6 +588,9 @@ fn run_ready(mut args: &[OsString]) -> ExitCode {
                         summary.research_effective_cap,
                         summary.research_model_tier
                     );
+                    if let Some(machine) = &summary.machine {
+                        println!("machine: {}", machine.summary);
+                    }
                 }
             }
             ExitCode::SUCCESS
@@ -682,6 +689,9 @@ fn run_claim(mut args: &[OsString]) -> ExitCode {
                 }
                 details.push(')');
                 println!("{details}");
+                if let Some(warning) = &outcome.warning {
+                    println!("warning: {warning}");
+                }
                 for artifact in &outcome.research_artifacts {
                     println!("research: {artifact}");
                 }
