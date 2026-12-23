@@ -1,0 +1,3 @@
+# Puts the C runtime inside the program: a clean Windows has no VCRUNTIME140.dll.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

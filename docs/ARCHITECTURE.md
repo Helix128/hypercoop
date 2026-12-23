@@ -137,6 +137,7 @@ Embed namespaced Markdown skills through the existing blueprint catalog and clie
 
 ## Production readiness
 
+- The Windows program carries its C runtime (`.cargo/config.toml`), because a clean Windows has no `VCRUNTIME140.dll`; CI and the release check the built program for it.
 - The Windows updater executes the embedded PowerShell script as one script block and reports terminating failures to Rust. A failed install restores the running executable after the child has exited. Both updater processes skip agent setup. On Linux the updater targets the current executable's directory by default and accepts the existing installation-directory override.
 - Local integration snapshots both commit IDs under the integration lock. Use the task commit ID for the predicted merge and the final merge. Recheck the task ref before updating the checkout and avoid deleting newer task work during cleanup.
 - Linux releases build on Ubuntu 22.04 runners, setting a glibc 2.35 baseline. Static musl builds are deferred until a supported platform needs an older glibc.
