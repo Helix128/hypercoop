@@ -802,6 +802,13 @@ fn moved_comments_keep_the_line_endings_of_the_file() {
     assert!(!left.replace("\r\n", "").contains('\n'), "{left:?}");
 }
 
+/// Waits until a script just written can run: another test thread may hold it open across its
+/// fork, and the program under test would then take `claude` for one that cannot run.
+#[cfg(unix)]
+fn wait_until_it_runs(home: &Home, script: &str) {
+    output(Command::new(home.at(script)).stdin(Stdio::null()));
+}
+
 /// Puts a `claude` that lists the plugin while its folder is there beside the program.
 fn stub_claude(home: &Home, enabled: bool) {
     let entry = format!("[{{\"id\":\"hypercoop@skills-dir\",\"enabled\":{enabled}}}]");
@@ -814,6 +821,7 @@ fn stub_claude(home: &Home, enabled: bool) {
         home.put("bin/claude", &script);
         let mode = fs::Permissions::from_mode(0o755);
         fs::set_permissions(home.at("bin/claude"), mode).unwrap();
+        wait_until_it_runs(home, "bin/claude");
     }
     #[cfg(windows)]
     {
@@ -828,7 +836,10 @@ fn stub_claude(home: &Home, enabled: bool) {
 fn stub_old_claude(home: &Home) {
     stub_claude(home, true);
     #[cfg(unix)]
-    home.put("bin/claude", "#!/bin/sh\necho '[]'\n");
+    {
+        home.put("bin/claude", "#!/bin/sh\necho '[]'\n");
+        wait_until_it_runs(home, "bin/claude");
+    }
     #[cfg(windows)]
     home.put("bin/claude.cmd", "@echo off\r\necho []\r\n");
 }
