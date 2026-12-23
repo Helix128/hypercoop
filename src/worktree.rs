@@ -437,8 +437,10 @@ pub fn merge_task_branch_gated_locked(
 
 /// Moves the task's Cargo `target` into the checkout under test, so that external dependencies
 /// are not compiled again. That checkout is newer than everything in the folder, so Cargo builds
-/// the merged code. The folder is never moved back: Cargo could then run merged code in the task
-/// worktree. A move that fails only costs a full build.
+/// the merged code. The task's finished programs are deleted first: a test command that runs one
+/// without building it must not find the code from before the merge. The folder is never moved
+/// back: Cargo could then run merged code in the task worktree. A deletion or a move that fails
+/// only costs a full build.
 fn reuse_build_folder(task: &Path, gate: &Path, cargo_home: Option<&Path>) {
     let from = task.join("target");
     let to = gate.join("target");
@@ -460,9 +462,40 @@ fn reuse_build_folder(task: &Path, gate: &Path, cargo_home: Option<&Path>) {
                 .iter()
                 .any(|name| sets_target_dir(&dir.join(name)))
         });
-    if !target_from_config {
+    if !target_from_config && keep_only_build_cache(&from, 0).is_ok() {
         let _ = fs::rename(from, to);
     }
+}
+
+/// Deletes everything from a Cargo `target` folder except what Cargo itself reads to skip work.
+/// Profiles are `target/<profile>` or `target/<triple>/<profile>`, and have a `.fingerprint`.
+fn keep_only_build_cache(dir: &Path, depth: usize) -> io::Result<()> {
+    let is_profile = dir.join(".fingerprint").is_dir();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (path, name) = (entry.path(), entry.file_name());
+        let is_dir = entry.file_type()?.is_dir();
+        if is_profile && is_dir && name == "deps" {
+            // Test programs and binaries; external dependencies only leave libraries here.
+            for file in fs::read_dir(&path)? {
+                let file = file?.path();
+                if file.extension().is_none_or(|ext| ext == "exe") && !file.is_dir() {
+                    fs::remove_file(file)?;
+                }
+            }
+        } else if is_profile && is_dir {
+            if ![".fingerprint", "build", "incremental"].contains(&&*name.to_string_lossy()) {
+                fs::remove_dir_all(path)?;
+            }
+        } else if is_dir && depth < 2 {
+            keep_only_build_cache(&path, depth + 1)?;
+        } else if is_dir {
+            fs::remove_dir_all(path)?;
+        } else if depth > 0 || (name != "CACHEDIR.TAG" && name != ".rustc_info.json") {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 fn cargo_home() -> Option<PathBuf> {

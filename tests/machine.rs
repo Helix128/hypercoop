@@ -213,7 +213,7 @@ fn the_integration_test_reuses_the_tasks_build_and_runs_the_merged_code() {
     write(&root, "src/b.rs", "pub const B: &str = \"base-b\";\n");
     write(&root, ".gitignore", "/target\n");
     ok(&root, cargo, &["generate-lockfile"]);
-    repository(&root, &["src/a.rs"]);
+    repository(&root, &["src/a.rs", "tests/t.rs"]);
 
     let (claimed, text) = hypercoop(&["claim", "T001"]);
     assert!(claimed, "{text}");
@@ -251,6 +251,46 @@ fn the_integration_test_reuses_the_tasks_build_and_runs_the_merged_code() {
     let (completed, text) = hypercoop(&["complete", "T001", "--test-cmd", &test]);
     assert!(completed, "{text}");
     reused("passing gate");
+
+    // A finished program from before the merge never reaches the test command.
+    write(&root, "src/b.rs", "pub const B: &str = \"next-b\";\n");
+    git(&root, &["commit", "-qam", "next"]);
+    let (claimed, text) = hypercoop(&["claim", "T002"]);
+    assert!(claimed, "{text}");
+    let task = root.join(".hypercoop/worktrees/T002");
+    write(&task, "tests/t.rs", "#[test]\nfn t() {}\n");
+    write(&task, "examples/e.rs", "fn main() {}\n");
+    git(&task, &["add", "."]);
+    git(&task, &["commit", "-qm", "task"]);
+    ok(&task, cargo, &["build", "--offline", "--release"]);
+    ok(&task, cargo, &["test", "--offline", "--no-run"]);
+    write(&task, "target/doc/app/index.html", "old");
+    let exe = std::env::consts::EXE_SUFFIX;
+    assert!(task.join(format!("target/release/app{exe}")).is_file());
+    let (passed, text) = hypercoop(&["record-qa", "T002", "--result", "pass", "--summary", "ok"]);
+    assert!(passed, "{text}");
+
+    let left = dir.path().join("left");
+    let test = format!(
+        "git ls-files -o target > \"{}\" && cargo build --offline --release -v > \"{}\" 2>&1",
+        left.display(),
+        log.display()
+    );
+    let (completed, text) = hypercoop(&["complete", "T002", "--test-cmd", &test]);
+    assert!(completed, "{text}");
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.contains("Fresh dep"), "{text}");
+    let left = fs::read_to_string(&left).unwrap();
+    assert!(left.contains("target/release/deps/libdep-"), "{left}");
+    for path in left.lines() {
+        let (folder, name) = path.rsplit_once('/').unwrap();
+        let cache = [".fingerprint", "build", "incremental"]
+            .iter()
+            .any(|part| folder.contains(&format!("/{part}")));
+        let library = folder.ends_with("/deps") && name.contains('.') && !name.ends_with(".exe");
+        let top = folder == "target" && ["CACHEDIR.TAG", ".rustc_info.json"].contains(&name);
+        assert!(cache || library || top, "left behind: {path}");
+    }
 
     // The text of both commands says what was measured.
     for command in ["dispatch", "ready"] {

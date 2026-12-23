@@ -366,6 +366,8 @@ fn build_folder_size(root: &Path, worktrees: &Path, budget: Duration) -> Option<
             for folder in folders {
                 if ignored.contains(&folder) {
                     found.push(folder);
+                } else if folder.join(".git").exists() {
+                    queue.push_back((folder.clone(), folder));
                 } else {
                     queue.push_back((folder, repo.clone()));
                 }
@@ -399,7 +401,13 @@ fn build_folder_size(root: &Path, worktrees: &Path, budget: Duration) -> Option<
 fn ignored_by_git(repo: &Path, folders: &[PathBuf]) -> Option<Vec<PathBuf>> {
     let mut input = Vec::new();
     for folder in folders {
-        input.extend_from_slice(folder.strip_prefix(repo).ok()?.to_str()?.as_bytes());
+        input.extend_from_slice(
+            folder
+                .strip_prefix(repo)
+                .ok()?
+                .as_os_str()
+                .as_encoded_bytes(),
+        );
         input.push(0);
     }
     let mut child = Command::new("git")
@@ -419,11 +427,24 @@ fn ignored_by_git(repo: &Path, folders: &[PathBuf]) -> Option<Vec<PathBuf>> {
         return None;
     }
     Some(
-        String::from_utf8_lossy(&output.stdout)
-            .split_terminator('\0')
-            .map(|path| repo.join(path))
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| repo.join(path_from_git(path)))
             .collect(),
     )
+}
+
+#[cfg(unix)]
+fn path_from_git(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(bytes).into()
+}
+
+#[cfg(not(unix))]
+fn path_from_git(bytes: &[u8]) -> PathBuf {
+    String::from_utf8_lossy(bytes).into_owned().into()
 }
 
 #[cfg(test)]
@@ -579,16 +600,38 @@ F:\\134 /mnt/f 9p rw,aname=drvfs;path=F:\\ 0 0\n";
         write(root, "sub/dist/d", 16);
         git_init(&root.join("sub"));
         fs::write(root.join("sub/.gitignore"), "dist/\n").unwrap();
+        // So does one with a listed name.
+        write(root, "build/dist/out/e", 32);
+        git_init(&root.join("build/dist"));
+        fs::write(root.join("build/dist/.gitignore"), "out/\n").unwrap();
         #[cfg(unix)]
         {
             write(root, "elsewhere/big", 100);
             std::os::unix::fs::symlink(root.join("elsewhere"), root.join("target/link")).unwrap();
             std::os::unix::fs::symlink(root.join("target"), root.join("web/target")).unwrap();
         }
-        assert_eq!(size(root), Some((1 + 2 + 4 + 8 + 16, false)));
+        assert_eq!(size(root), Some((1 + 2 + 4 + 8 + 16 + 32, false)));
         assert_eq!(
             build_folder_size(root, &root.join("wt"), Duration::ZERO),
             Some((0, true))
+        );
+    }
+
+    // macOS only takes file names in UTF-8.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_name_that_is_not_utf8_does_not_hide_the_size() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_init(root);
+        fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        write(root, "target/a", 1);
+        let odd = root.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        write(&odd, "target/b", 2);
+        assert_eq!(
+            build_folder_size(root, &root.join("wt"), Duration::from_secs(60)),
+            Some((3, false))
         );
     }
 
