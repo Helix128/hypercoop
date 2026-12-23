@@ -1,4 +1,7 @@
 mod approval;
+#[cfg(all(test, unix))]
+#[path = "../tests/common/mod.rs"]
+mod common;
 mod doctor;
 mod edit;
 mod emitters;

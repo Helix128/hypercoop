@@ -2,12 +2,10 @@
 //! stub `hypercoop` whose setup exit code the test controls.
 #![cfg(unix)]
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+mod common;
 
-fn write_exe(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use common::write_script as write_exe;
+use std::{fs, path::Path, process::Command};
 
 #[derive(Clone, Copy)]
 enum Opencode {

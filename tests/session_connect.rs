@@ -1,9 +1,10 @@
 #![cfg(unix)]
+mod common;
+
 use hypercoop::session_connect::{start, status};
 use serde_json::json;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 #[test]
@@ -11,12 +12,10 @@ fn flow_protects_capability_and_cancels_without_exposing_secrets() {
     let tmp = tempfile::tempdir().unwrap();
     let script = tmp.path().join("browser");
     let capture = tmp.path().join("url");
-    std::fs::write(
+    common::write_script(
         &script,
-        format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", capture.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        &format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", capture.display()),
+    );
     unsafe {
         std::env::set_var("HYPERCOOP_BROWSER", &script);
     }

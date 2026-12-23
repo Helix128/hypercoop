@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -287,18 +289,13 @@ fn dashboard_url_carries_only_a_ticket_and_browser_override_gets_it_as_one_argum
     let directory = tempfile::tempdir().unwrap();
     let launcher = directory.path().join("launcher.sh");
     let record = directory.path().join("arguments");
-    fs::write(
+    common::write_script(
         &launcher,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$#\" > '{0}.tmp'\nprintf '%s' \"$1\" >> '{0}.tmp'\nmv '{0}.tmp' '{0}'\n",
             record.display()
         ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    );
     let output = Command::new(std::env::current_exe().unwrap())
         .env("XDG_CONFIG_HOME", directory.path().join("config"))
         .env("HYPERCOOP_BROWSER", &launcher)

@@ -463,12 +463,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn version_runs_local_stub_binary_only() {
-        use std::os::unix::fs::PermissionsExt;
-
         let bin = tempfile::tempdir().unwrap();
         let stub = bin.path().join("codex-stub");
-        fs::write(&stub, "#!/bin/sh\necho \"codex-stub 0.0.0\"\n").unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_script(&stub, "#!/bin/sh\necho \"codex-stub 0.0.0\"\n");
 
         let detected = version(stub.to_str().unwrap()).unwrap();
         assert_eq!(detected.as_deref(), Some("codex-stub 0.0.0"));

@@ -1,3 +1,5 @@
+mod common;
+
 use std::{
     fs,
     path::Path,
@@ -464,11 +466,7 @@ fn opencode_setup_and_doctor_work_end_to_end_with_commented_crlf_jsonc() {
     let bin = tempfile::tempdir().unwrap();
     let (root, home, bin) = (root.path(), home.path(), bin.path());
     for name in ["hypercoop", "git", "opencode"] {
-        fs::copy(
-            env!("CARGO_BIN_EXE_hypercoop"),
-            bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .unwrap();
+        common::copy_program(env!("CARGO_BIN_EXE_hypercoop"), bin, name);
     }
     let fixture = "{\r\n  // keep me\r\n  \"model\": \"x\", /* c */\r\n  \"mcp\": {\r\n    \"servers\": {\r\n      \"hypercompact-skills\": {\"type\": \"local\", \"command\": [\"hypercomp\", \"skills\", \"mcp\"],},\r\n    },\r\n  },\r\n}\r\n";
     write(root, "opencode.jsonc", fixture);
@@ -1372,11 +1370,7 @@ fn doctor_checks_targets_and_config_with_controlled_path_and_home() {
     let bin = tempfile::tempdir().unwrap();
     let (root, home, bin) = (root.path(), home.path(), bin.path());
     for name in ["hypercoop", "git", "codex", "claude", "agy"] {
-        fs::copy(
-            env!("CARGO_BIN_EXE_hypercoop"),
-            bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .unwrap();
+        common::copy_program(env!("CARGO_BIN_EXE_hypercoop"), bin, name);
     }
     let doctor = |expected| {
         let result = Command::new(env!("CARGO_BIN_EXE_hypercoop"))
@@ -1968,12 +1962,7 @@ fn mcp_full_seven_tool_lifecycle() {
 fn setup_controlled_bin(names: &[&str]) -> tempfile::TempDir {
     let bin = tempfile::tempdir().unwrap();
     for name in names {
-        fs::copy(
-            env!("CARGO_BIN_EXE_hypercoop"),
-            bin.path()
-                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .unwrap();
+        common::copy_program(env!("CARGO_BIN_EXE_hypercoop"), bin.path(), name);
     }
     bin
 }

@@ -1,3 +1,5 @@
+mod common;
+
 use hypercoop::{session_client::SharedSession, session_server, session_store::SessionStore};
 use serde_json::{Value, json};
 use std::{
@@ -289,12 +291,10 @@ mod secret_files {
         thread::spawn(move || session_server::serve(listener, store, &server_admin).unwrap());
         let log = dir.path().join("browser.log");
         let browser = dir.path().join("browser.sh");
-        fs::write(
+        crate::common::write_script(
             &browser,
-            format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&browser, fs::Permissions::from_mode(0o700)).unwrap();
+            &format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()),
+        );
         Setup {
             config: dir.path().join("config"),
             _dir: dir,

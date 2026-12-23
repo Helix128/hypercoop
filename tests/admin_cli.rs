@@ -1,6 +1,8 @@
 //! `hypercoop admin` against an in-process loopback server with throwaway secrets.
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -389,10 +391,9 @@ fn dashboard_opens_only_a_fragment_ticket() {
     let w = world();
     let log = w.config.join("browser.log");
     let launcher = w.config.join("launcher.sh");
-    private_file(
+    common::write_script(
         &launcher,
         &format!("#!/bin/sh\nprintf '%s\\n' \"$#:$1\" > {}\n", log.display()),
-        0o700,
     );
     let out = w
         .command(&["admin", "dashboard", "--server", &w.server])

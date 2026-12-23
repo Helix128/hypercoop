@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
@@ -504,11 +506,10 @@ mod secret_files {
         symlink(&victim, hypercoop.join("last-invitation")).unwrap();
         let log = w.config.join("browser.log");
         let launcher = w.config.join("launcher.sh");
-        private_file(
+        crate::common::write_script(
             &launcher,
             &format!("#!/bin/sh\necho \"$1\" >> {}\nexit 0\n", log.display()),
         );
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
         let output = Command::new("setsid")
             .arg(env!("CARGO_BIN_EXE_hypercoop"))
             .current_dir(&w.root)
@@ -577,9 +578,7 @@ mod secret_files {
     }
 
     fn fake(dir: &Path, name: &str, body: &str) {
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::common::write_script(&dir.join(name), &format!("#!/bin/sh\n{body}\n"));
     }
 
     fn create_with(w: &World, env: &[(&str, &std::ffi::OsStr)]) -> std::process::Output {
@@ -875,10 +874,9 @@ mod open_dashboard {
         private(&token, &admin, 0o600);
         let browser = dir.path().join("browser.sh");
         let log = dir.path().join("browser.log");
-        private(
+        crate::common::write_script(
             &browser,
             &format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()),
-            0o700,
         );
         World {
             config: dir.path().join("config"),

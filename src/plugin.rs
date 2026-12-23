@@ -341,12 +341,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_claude_that_cannot_run_or_answer_is_unknown() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
-            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::common::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
             path.display().to_string()
         };
         let wait = Duration::from_millis(200);

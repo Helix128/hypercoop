@@ -1,3 +1,5 @@
+mod common;
+
 use std::{fs, path::Path, process::Command};
 
 use hypercoop::{
@@ -764,17 +766,12 @@ fn hc_evidence_ref_parsing_validation_persistence_and_stub_verification() {
     // verify_hc_ref invokes local stub hypercomp script (never an AI client) with exact flags.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let stub_bin = tempfile::tempdir().unwrap();
         let stub_path = stub_bin.path().join("hypercomp");
-        fs::write(
+        common::write_script(
             &stub_path,
             "#!/bin/sh\nif [ \"$1\" = \"show\" ] && [ \"$2\" = \"deadbeef1234\" ]; then\n  printf 'ARGS=%s\\n' \"$*\"\n  exit 0\nfi\necho \"ref not found\" >&2\nexit 1\n",
-        )
-        .unwrap();
-        let mut perms = fs::metadata(&stub_path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&stub_path, perms).unwrap();
+        );
 
         let existing_path = std::env::var_os("PATH").unwrap_or_default();
         let mut combined = std::ffi::OsString::from(stub_bin.path());
