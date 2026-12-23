@@ -368,6 +368,13 @@ pub fn merge_task_branch_gated_locked(
             gate_abs: gate_abs.clone(),
         };
 
+        let target_from_env = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some());
+        if !target_from_env {
+            reuse_build_folder(&abs_worktree, &gate_abs, cargo_home().as_deref());
+        }
+
         let test_output = run_shell_command(&gate_abs, cmd)?;
         if !test_output.status.success() {
             let code = test_output
@@ -426,6 +433,58 @@ pub fn merge_task_branch_gated_locked(
     run_git_checked(root, &["branch", "-d", branch])?;
 
     Ok(MergeResult::Merged(commit_sha))
+}
+
+/// Moves the task's Cargo `target` into the checkout under test, so that external dependencies
+/// are not compiled again. That checkout is newer than everything in the folder, so Cargo builds
+/// the merged code. The folder is never moved back: Cargo could then run merged code in the task
+/// worktree. A move that fails only costs a full build.
+fn reuse_build_folder(task: &Path, gate: &Path, cargo_home: Option<&Path>) {
+    let from = task.join("target");
+    let to = gate.join("target");
+    if !gate.join("Cargo.toml").is_file()
+        || !fs::symlink_metadata(&from).is_ok_and(|entry| entry.is_dir())
+        || !from.join("CACHEDIR.TAG").is_file()
+        || fs::symlink_metadata(&to).is_ok()
+        || !run_git_raw(task, &["check-ignore", "-q", "target"]).is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let target_from_config = [task, gate]
+        .iter()
+        .flat_map(|dir| dir.ancestors())
+        .map(|dir| dir.join(".cargo"))
+        .chain(cargo_home.map(Path::to_path_buf))
+        .any(|dir| {
+            ["config", "config.toml"]
+                .iter()
+                .any(|name| sets_target_dir(&dir.join(name)))
+        });
+    if !target_from_config {
+        let _ = fs::rename(from, to);
+    }
+}
+
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            std::env::var_os(home).map(|home| PathBuf::from(home).join(".cargo"))
+        })
+}
+
+/// Whether this Cargo configuration file sets `build.target-dir`; a file that cannot be read
+/// might, so it counts.
+fn sets_target_dir(config: &Path) -> bool {
+    match fs::read_to_string(config) {
+        Ok(text) => toml::from_str::<toml::Table>(&text).map_or(true, |table| {
+            table
+                .get("build")
+                .is_some_and(|build| build.get("target-dir").is_some())
+        }),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 pub fn remove(
@@ -853,6 +912,58 @@ fn combine_output(output: &Output) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_build_folder_moves_only_when_every_condition_holds() {
+        let dir = init_repo();
+        let task = dir.path().join("task");
+        let gate = dir.path().join("gate");
+        let home = dir.path().join("cargo-home");
+        let moved = |spoil: &dyn Fn()| {
+            for path in [&task, &gate, &home] {
+                let _ = fs::remove_dir_all(path);
+                fs::create_dir_all(path).unwrap();
+            }
+            fs::write(dir.path().join(".gitignore"), "target\n").unwrap();
+            fs::create_dir(task.join("target")).unwrap();
+            fs::write(task.join("target/CACHEDIR.TAG"), "tag").unwrap();
+            fs::write(gate.join("Cargo.toml"), "").unwrap();
+            spoil();
+            reuse_build_folder(&task, &gate, Some(&home));
+            gate.join("target/CACHEDIR.TAG").is_file() && !task.join("target").exists()
+        };
+        let config = |base: &Path, name: &str, text: &str| {
+            fs::create_dir_all(base.join(".cargo")).unwrap();
+            fs::write(base.join(".cargo").join(name), text).unwrap();
+        };
+        assert!(moved(&|| {}));
+        assert!(moved(&|| config(
+            &gate,
+            "config.toml",
+            "[build]\njobs = 2\n"
+        )));
+        assert!(!moved(&|| fs::remove_file(gate.join("Cargo.toml")).unwrap()));
+        assert!(!moved(&|| fs::remove_file(
+            task.join("target/CACHEDIR.TAG")
+        )
+        .unwrap()));
+        assert!(!moved(
+            &|| fs::write(dir.path().join(".gitignore"), "").unwrap()
+        ));
+        assert!(!moved(&|| fs::create_dir(gate.join("target")).unwrap()));
+        let other = "[build]\ntarget-dir = \"x\"\n";
+        assert!(!moved(&|| config(&task, "config.toml", other)));
+        assert!(!moved(&|| config(&gate, "config", other)));
+        assert!(!moved(&|| config(&gate, "config", "not toml [")));
+        assert!(!moved(
+            &|| fs::write(home.join("config.toml"), other).unwrap()
+        ));
+        #[cfg(unix)]
+        assert!(!moved(&|| {
+            fs::rename(task.join("target"), task.join("real")).unwrap();
+            std::os::unix::fs::symlink(task.join("real"), task.join("target")).unwrap();
+        }));
+    }
 
     #[test]
     fn windows_cmd_line_keeps_script_quotes() {

@@ -46,7 +46,7 @@ fn config_backward_compatibility_validation_and_roundtrip() {
     .unwrap();
     let loaded = config::load(dir.path()).unwrap();
     assert_eq!(loaded.mode, WorkflowMode::Strict);
-    assert_eq!(loaded.impl_max_parallel, 4);
+    assert_eq!(loaded.impl_max_parallel, 3);
     assert_eq!(loaded.research_max_parallel, 12);
     assert_eq!(loaded.dispatch_priority, DispatchPriority::Balanced);
     assert_eq!(loaded.client_concurrency_limit, None);
@@ -326,6 +326,7 @@ fn dispatch_routes_disjoint_impl_waves_and_high_concurrency_research() {
         dir.path(),
         &DispatchOptions {
             client: Some(ClientKind::Claude),
+            machine: Some(Default::default()),
             ..Default::default()
         },
     )
@@ -394,6 +395,7 @@ fn dispatch_routes_disjoint_impl_waves_and_high_concurrency_research() {
         dir.path(),
         &DispatchOptions {
             client_limit: Some(3),
+            machine: Some(Default::default()),
             ..Default::default()
         },
     )

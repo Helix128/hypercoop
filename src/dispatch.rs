@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{self, Config, DispatchPriority},
     contracts,
+    machine::{self, Machine, MachineReport},
     specs::{Task, TaskClass, compute_waves, critical_path_len, tasks_conflict_for_class},
 };
 
@@ -58,6 +59,9 @@ pub struct DispatchOptions {
     pub priority: Option<DispatchPriority>,
     pub impl_max: Option<usize>,
     pub research_max: Option<usize>,
+    /// What the machine can take; `dispatch_plan` measures it when absent.
+    #[serde(default)]
+    pub machine: Option<Machine>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -102,6 +106,8 @@ pub struct ImplDispatchPlan {
     pub worker_effort: String,
     pub qa_effort: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -219,7 +225,11 @@ pub fn dispatch_plan(root: &Path, opts: &DispatchOptions) -> Result<DispatchPlan
             .join("; ");
         return Err(format!("contracts are invalid: {joined}"));
     }
-    analyze_dag(&inspection.tasks, &config, opts)
+    let mut opts = opts.clone();
+    if opts.machine.is_none() {
+        opts.machine = Some(machine::measure(root, &config));
+    }
+    analyze_dag(&inspection.tasks, &config, &opts)
 }
 
 pub fn analyze_dag(
@@ -238,7 +248,21 @@ pub fn analyze_dag(
 
     let priority = opts.priority.unwrap_or(config.dispatch_priority);
     let client_limit = opts.client_limit.or(config.client_concurrency_limit);
-    let impl_max = opts.impl_max.unwrap_or(config.impl_max_parallel);
+    let machine_report = opts
+        .machine
+        .as_ref()
+        .map(|m| m.report(opts.impl_max, config.impl_max_parallel, client_limit));
+    // Workers that memory and disk allow, when that is less than the configured limit.
+    let machine_max = opts
+        .machine
+        .as_ref()
+        .and_then(Machine::workers)
+        .map(|n| n.max(1))
+        .filter(|n| opts.impl_max.is_none() && *n < config.impl_max_parallel);
+    let impl_max = opts
+        .impl_max
+        .or(machine_max)
+        .unwrap_or(config.impl_max_parallel);
     let research_max = opts.research_max.unwrap_or(config.research_max_parallel);
 
     let pending: Vec<Task> = tasks.iter().filter(|t| !t.completed).cloned().collect();
@@ -379,7 +403,12 @@ pub fn analyze_dag(
             ImplStrategy::SPlusV,
             ExecutionOrder::Sequential,
             1,
-            "impl_max_parallel < 2; routing to S+V fast path".to_owned(),
+            if machine_max.is_some() {
+                "this machine has room for 1 implementation worker; routing to S+V fast path"
+            } else {
+                "impl_max_parallel < 2; routing to S+V fast path"
+            }
+            .to_owned(),
         )
     } else if client_limit == Some(1) {
         (
@@ -447,6 +476,7 @@ pub fn analyze_dag(
             worker_effort: "medium".into(),
             qa_effort: "medium".into(),
             reason: impl_reason,
+            machine: machine_report,
         },
         research_plan: ResearchDispatchPlan {
             effective_cap: research_cap,

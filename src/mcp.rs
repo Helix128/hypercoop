@@ -595,7 +595,7 @@ fn list_tools(linked: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "root": root_property_schema(),
-                    "max_parallel": {"type": "integer", "minimum": 1, "description": "Maximum number of ready tasks to return."}
+                    "max_parallel": {"type": "integer", "minimum": 1, "description": "Maximum number of ready tasks to return. Replaces the machine's limit; pass it only when the user asked."}
                 },
                 "additionalProperties": false
             },
@@ -637,7 +637,8 @@ fn list_tools(linked: bool) -> Value {
                             "impl_effective_cap": {"type": "integer", "minimum": 1},
                             "research_effective_cap": {"type": "integer", "minimum": 1},
                             "research_model_tier": {"type": "string"},
-                            "client_concurrency_limit": {"type": ["integer", "null"], "minimum": 1}
+                            "client_concurrency_limit": {"type": ["integer", "null"], "minimum": 1},
+                            "machine": {"type": "object"}
                         }
                     }
                 }
@@ -669,6 +670,7 @@ fn list_tools(linked: bool) -> Value {
                     "worktree": {"type": ["string", "null"]},
                     "attempts": {"type": "integer", "minimum": 1},
                     "resumed": {"type": "boolean"},
+                    "warning": {"type": "string"},
                     "task": task_snapshot_schema()
                 }
             },
@@ -774,7 +776,7 @@ fn list_tools(linked: bool) -> Value {
                     "client": {"enum": ["codex", "claude", "opencode", "agy"]},
                     "client_limit": {"type": "integer", "minimum": 1},
                     "priority": {"enum": ["balanced", "time", "quota"]},
-                    "impl_max": {"type": "integer", "minimum": 1, "maximum": 4},
+                    "impl_max": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Replaces the machine's limit; pass it only when the user asked."},
                     "research_max": {"type": "integer", "minimum": 1, "maximum": 16}
                 },
                 "additionalProperties": false
@@ -1361,6 +1363,7 @@ fn call_tool_on(platform: Platform, context: &mut Context, params: &Value) -> Rp
                     priority,
                     impl_max,
                     research_max,
+                    machine: None,
                 },
             ))
         }
@@ -1924,7 +1927,8 @@ mod tests {
         setup_valid_project(dir.path());
         let root = dir.path().to_str().unwrap();
 
-        let resp = call(GET_READY_TASKS, json!({"root": root}));
+        // An explicit limit, so that the result does not depend on this machine.
+        let resp = call(GET_READY_TASKS, json!({"root": root, "max_parallel": 2}));
         let sc = &resp["result"]["structuredContent"];
         assert_eq!(sc["mode"], "auto");
         assert_eq!(sc["can_proceed"], true);
@@ -2039,7 +2043,7 @@ mod tests {
         // dispatch_plan
         let plan = call(
             DISPATCH_PLAN,
-            json!({"root": root, "client": "claude", "priority": "balanced"}),
+            json!({"root": root, "client": "claude", "priority": "balanced", "impl_max": 4}),
         );
         let plan_sc = &plan["result"]["structuredContent"];
         assert_eq!(plan_sc["impl_plan"]["strategy"], "parallel_waves");

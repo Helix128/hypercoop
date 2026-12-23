@@ -1590,7 +1590,7 @@ fn parallel_dag_files_scopes_and_contract_gaps() {
         ),
     );
     let ready_json: serde_json::Value =
-        serde_json::from_str(&cli_out(root, &["ready", "--json"], 0)).unwrap();
+        serde_json::from_str(&cli_out(root, &["ready", "--max", "2", "--json"], 0)).unwrap();
     assert_eq!(ready_json["can_proceed"], true);
     let ready_ids: Vec<_> = ready_json["ready_tasks"]
         .as_array()
@@ -1922,7 +1922,7 @@ fn mcp_full_seven_tool_lifecycle() {
         CONFIG,
         "schema_version = 1\nmode = \"auto\"\nmax_parallel = 6\nmax_qa_retries = 3\nworktree_dir = \".hypercoop/worktrees\"\n",
     );
-    let ready = client.tool(5, "get_ready_tasks", json!({}));
+    let ready = client.tool(5, "get_ready_tasks", json!({"max_parallel": 2}));
     assert_eq!(ready["ready_tasks"].as_array().unwrap().len(), 2);
 
     let claimed = client.tool(6, "claim_task", json!({"task_id": "T001", "owner": "mcp"}));
