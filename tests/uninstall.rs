@@ -1,5 +1,5 @@
-//! Every run here uses a throwaway home and a copy of the binary inside it,
-//! because `uninstall` deletes the running program.
+//! Every run here uses a throwaway home with the binary linked into it, because `uninstall` deletes
+//! the running program. A copy would take over 100 MB per home.
 
 use std::{
     collections::BTreeMap,
@@ -35,7 +35,11 @@ impl Home {
 
     fn install_program(&self) {
         fs::create_dir_all(self.at("bin")).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_hypercoop"), self.program()).unwrap();
+        let built = env!("CARGO_BIN_EXE_hypercoop");
+        // Windows cannot delete one link of a program that runs through another.
+        if cfg!(windows) || fs::hard_link(built, self.program()).is_err() {
+            fs::copy(built, self.program()).unwrap();
+        }
     }
 
     fn run(&self, args: &[&str]) -> Output {
