@@ -41,6 +41,11 @@ fn unit(text: &str) -> &str {
         .unwrap_or("  ")
 }
 
+/// The length of the block comment at the start of `text`. Its own slash does not end it.
+fn block_comment(text: &str) -> usize {
+    text[2..].find("*/").map_or(text.len(), |end| end + 4)
+}
+
 /// Past whitespace and comments, of JSONC and of TOML: neither allows the other's marks there.
 fn skip_trivia(text: &str, mut at: usize) -> usize {
     loop {
@@ -50,7 +55,7 @@ fn skip_trivia(text: &str, mut at: usize) -> usize {
         if trimmed.starts_with("//") || trimmed.starts_with('#') {
             at = line_end(text, at);
         } else if trimmed.starts_with("/*") {
-            at += trimmed.find("*/").map_or(trimmed.len(), |end| end + 2);
+            at += block_comment(trimmed);
         } else {
             return at;
         }
@@ -68,7 +73,7 @@ fn ends_in_line_comment(text: &str, mut from: usize, at: usize) -> bool {
                 return true;
             }
         } else if rest.starts_with("/*") {
-            from = skip_trivia(text, from);
+            from += block_comment(rest);
         } else {
             from += rest.chars().next().map_or(1, char::len_utf8);
         }
@@ -669,7 +674,7 @@ pub fn comments(text: &str, toml: bool) -> Vec<(usize, &str)> {
             found.push((at, rest[..end].trim_end()));
             end
         } else if !toml && rest.starts_with("/*") {
-            let end = rest.find("*/").map_or(rest.len(), |end| end + 2);
+            let end = block_comment(rest);
             found.push((at, &rest[..end]));
             end
         } else {
@@ -791,9 +796,27 @@ mod tests {
                 "{\n  \"a\": \"//\", // c\n  \"k\": 1, \"b\": 2}",
                 "{\n  \"a\": \"//\", // c\n   \"b\": 2}",
             ),
+            (
+                "{\n  \"a\": 0, /* b */ // c\n  \"k\": 1}",
+                "{\n  \"a\": 0 /* b */ // c\n  }",
+            ),
+            (
+                "{ /*/ x */ // c\n  \"k\": 1, \"b\": 2}",
+                "{ /*/ x */ // c\n  \"b\": 2}",
+            ),
+            (
+                "{ // c\n  \"k\": 1 /* x */, \"b\": 2}",
+                "{ // c\n   /* x */ \"b\": 2}",
+            ),
         ] {
             assert_eq!(json_remove(before, &["k"], false).unwrap(), after);
         }
+    }
+
+    #[test]
+    fn a_comment_that_starts_with_a_slash_ends_at_its_own_mark() {
+        let text = "{ /*/ \"x */ \"a\": 1 } // c";
+        assert_eq!(comments(text, false), [(2, "/*/ \"x */"), (21, "// c")]);
     }
 
     #[test]
