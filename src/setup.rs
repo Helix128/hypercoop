@@ -159,13 +159,13 @@ fn run_with(
         };
         let all = matches!(target, Target::All);
         if all || matches!(target, Target::Codex) {
-            plans.push(plan_codex(root.join(CODEX), options.force)?);
+            plans.push(plan_codex(root.join(CODEX), options.global, options.force)?);
         }
         if all || matches!(target, Target::Claude) {
             if options.global {
                 server = Some(Server::read(root, claude, options.force)?);
             } else {
-                plans.push(plan_mcp(root.join(CLAUDE_MCP), options.force)?);
+                plans.push(plan_mcp(root.join(CLAUDE_MCP), false, options.force)?);
             }
             plans.push(plan_claude(
                 root.join(CLAUDE_SETTINGS),
@@ -175,7 +175,7 @@ fn run_with(
         }
         if all || matches!(target, Target::Agy) {
             if options.global {
-                plans.push(plan_mcp(root.join(AGY_MCP), options.force)?);
+                plans.push(plan_mcp(root.join(AGY_MCP), true, options.force)?);
             } else {
                 notices.push(
                     "AGY: use --global to register hypercoop in ~/.gemini/config/mcp_config.json."
@@ -207,7 +207,7 @@ fn run_with(
                 home.join(CLAUDE_USER_MCP).display()
             ));
         } else if options.dry_run {
-            plans.push(plan_mcp(home.join(CLAUDE_USER_MCP), options.force)?);
+            plans.push(plan_mcp(home.join(CLAUDE_USER_MCP), true, options.force)?);
         } else {
             plans.extend(server.settle(home, claude, options.force, &mut notices)?);
         }
@@ -423,7 +423,7 @@ impl Server {
                 ));
                 return Ok(Vec::new());
             }
-            let mut plan = plan_mcp(user, force)?;
+            let mut plan = plan_mcp(user, true, force)?;
             if self.own && plan.changes.keys.is_empty() && plan.changes.notes.is_empty() {
                 plan.changes.notes.push(REGISTRATION.into());
             }
@@ -552,7 +552,7 @@ pub(crate) fn check_codex_hc_markers(path: &Path, source: &str) -> Result<(), St
     Ok(())
 }
 
-fn plan_codex(path: PathBuf, force: bool) -> Result<Plan, String> {
+fn plan_codex(path: PathBuf, global: bool, force: bool) -> Result<Plan, String> {
     let before = read_for_plan(&path)?;
     let mut text = before.clone().unwrap_or_default();
     check_codex_hc_markers(&path, &text)?;
@@ -560,12 +560,25 @@ fn plan_codex(path: PathBuf, force: bool) -> Result<Plan, String> {
     let mut changes = Changes::default();
     let mut args = Array::new();
     args.push("mcp");
-    for (key, value) in [
+    let fields: [(&str, TomlValue); 4] = [
         ("agents.max_threads", 6.into()),
         ("agents.max_depth", 1.into()),
         ("mcp_servers.hypercoop.command", "hypercoop".into()),
         ("mcp_servers.hypercoop.args", TomlValue::Array(args)),
-    ] {
+    ];
+    // An entry of the user's own under our name is not completed.
+    let own = global
+        && !force
+        && toml_at(&doc, &["mcp_servers", "hypercoop"]).is_some()
+        && !fields[2..].iter().all(|(key, value)| {
+            toml_at(&doc, &key.split('.').collect::<Vec<_>>())
+                .and_then(Item::as_value)
+                .is_some_and(|existing| equivalent_toml(existing, value))
+        });
+    if own {
+        changes.notes.push("mcp_servers.hypercoop".into());
+    }
+    for (key, value) in fields.into_iter().take(if own { 2 } else { 4 }) {
         let parts: Vec<_> = key.split('.').collect();
         let blocked = (1..parts.len())
             .any(|end| toml_at(&doc, &parts[..end]).is_some_and(|parent| !parent.is_table_like()));
@@ -601,7 +614,20 @@ fn equivalent_toml(left: &TomlValue, right: &TomlValue) -> bool {
     }
 }
 
-fn plan_mcp(path: PathBuf, force: bool) -> Result<Plan, String> {
+fn plan_mcp(path: PathBuf, global: bool, force: bool) -> Result<Plan, String> {
+    if global && !force {
+        let before = read_for_plan(&path)?;
+        let config = parse_json(&path, before.as_deref())?;
+        // An entry of the user's own under our name is not completed.
+        if installed::lookup(&config, REGISTRATION).is_some_and(|entry| {
+            entry.get("command") != Some(&json!("hypercoop"))
+                || entry.get("args") != Some(&json!(["mcp"]))
+        }) {
+            let mut changes = Changes::default();
+            changes.notes.push(REGISTRATION.into());
+            return Ok(Plan::new(path, before, String::new(), changes));
+        }
+    }
     plan_json(
         path,
         &[

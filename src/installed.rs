@@ -36,6 +36,10 @@ pub struct Setting {
     pub added: BTreeMap<String, Value>,
     /// Tables, objects and lists that did not exist either.
     pub containers: BTreeSet<String>,
+    /// Entries under our name that the user already had and a forced `setup` completed. They stay,
+    /// without what was added.
+    #[serde(default)]
+    pub completed: BTreeSet<String>,
 }
 
 impl Record {
@@ -208,6 +212,13 @@ impl Record {
             };
         }
         for key in keys {
+            if let Some((parent, _)) = key.rsplit_once('.')
+                && parent.ends_with(".hypercoop")
+                && lookup(&old, parent).is_some()
+                && !entry.added.keys().any(|added| added.starts_with(parent))
+            {
+                entry.completed.insert(parent.into());
+            }
             if key == "instructions" {
                 let had = lookup(&old, key).and_then(Value::as_array);
                 let added = lookup(&new, key)

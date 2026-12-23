@@ -1348,6 +1348,75 @@ const TOML: &str = ".codex/config.toml";
 const AGY: &str = ".gemini/config/mcp_config.json";
 const JSONC: &str = ".config/opencode/opencode.jsonc";
 
+/// What the user had under our name before setup, in each client's file.
+const UNDER_OUR_NAME: [(&str, &str, &str); 9] = [
+    ("codex", TOML, "[mcp_servers.hypercoop.env]\nA = \"1\"\n"),
+    ("codex", TOML, "mcp_servers.hypercoop.env.A = \"1\"\n"),
+    (
+        "codex",
+        TOML,
+        "mcp_servers = { hypercoop = { env = { A = \"1\" } } }\n",
+    ),
+    ("codex", TOML, "[[mcp_servers.hypercoop.x]]\na = 1\n"),
+    (
+        "codex",
+        TOML,
+        "[mcp_servers.hypercoop]\ncommand = \"/x/fork\"\n",
+    ),
+    (
+        "agy",
+        AGY,
+        "{\"mcpServers\": {\"hypercoop\": {\"env\": {\"A\": \"1\"}}}}\n",
+    ),
+    (
+        "claude",
+        ".claude.json",
+        "{\"mcpServers\": {\"hypercoop\": {\"env\": {\"A\": \"1\"}}}}\n",
+    ),
+    (
+        "opencode",
+        JSONC,
+        "{\"mcp\": {\"servers\": {\"hypercoop\": {\"enabled\": false}}}}\n",
+    ),
+    (
+        "opencode",
+        JSONC,
+        "{\"mcp\": {\"hypercoop\": {\"enabled\": false}}}\n",
+    ),
+];
+
+#[test]
+fn what_was_under_our_name_before_setup_stays() {
+    for (target, path, content) in UNDER_OUR_NAME {
+        let home = Home::new();
+        home.put(path, content);
+        let setup = ["setup", "--global", "--target", target];
+        let report = home.ok(&setup);
+        assert!(
+            target == "opencode" || report.contains("preserved"),
+            "{report}"
+        );
+        let settled = home.files();
+        home.ok(&setup);
+        assert_eq!(home.files(), settled);
+        let report = home.ok(&["uninstall", "--yes", "--target", target]);
+        assert_eq!(home.read(path), content, "{report}");
+        assert!(report.contains("hypercoop stays"), "{report}");
+    }
+    // Forced, setup completes the user's entry, and uninstall takes out only what it added.
+    for (target, path, content) in UNDER_OUR_NAME {
+        if target == "opencode" || target == "claude" || content.contains("command") {
+            continue;
+        }
+        let home = Home::new();
+        home.put(path, content);
+        let report = home.ok(&["setup", "--global", "--target", target, "--force"]);
+        assert!(home.read(path).contains("command"), "{report}");
+        let report = home.ok(&["uninstall", "--yes", "--target", target]);
+        assert_eq!(home.read(path), content, "{report}");
+    }
+}
+
 /// Files whose strings look like comments, headers or markers, or whose last lines are tight.
 #[test]
 fn strings_that_look_like_comments_do_not_count_as_comments() {

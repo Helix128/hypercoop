@@ -522,6 +522,13 @@ fn plan_settings(
             );
         } else if !added {
             plan.keep(relative, format!("{key} stays: setup did not add it"));
+        } else if let Some(record) = record.filter(|record| record.completed.contains(key)) {
+            plan.keep(
+                relative,
+                format!("{key} stays: it was there before setup; only what setup added goes"),
+            );
+            let ours = record.added.keys().filter(|added| added.starts_with(key));
+            keys.extend(ours.cloned());
         } else {
             keys.push(key.to_owned());
         }
