@@ -265,6 +265,10 @@ fn the_integration_test_reuses_the_tasks_build_and_runs_the_merged_code() {
     ok(&task, cargo, &["build", "--offline", "--release"]);
     ok(&task, cargo, &["test", "--offline", "--no-run"]);
     write(&task, "target/doc/app/index.html", "old");
+    // With `--target`, the profile is one folder deeper.
+    write(&task, "target/triple/release/.fingerprint/x", "");
+    write(&task, "target/triple/release/app", "old");
+    write(&task, "target/triple/release/examples/e", "old");
     let exe = std::env::consts::EXE_SUFFIX;
     assert!(task.join(format!("target/release/app{exe}")).is_file());
     let (passed, text) = hypercoop(&["record-qa", "T002", "--result", "pass", "--summary", "ok"]);
