@@ -111,6 +111,77 @@ fn wrote(home: &Path, relative: &str, content: &str, record: &installed::Record)
     })
 }
 
+/// Why nothing can be written in the first of `folders` where that is so: a link on the way, which is
+/// never followed, or no permission.
+fn closed(home: &Path, folders: &[&str]) -> Option<String> {
+    folders.iter().find_map(|folder| {
+        let link = Path::new(folder)
+            .ancestors()
+            .map(|folder| home.join(folder))
+            .filter(|path| path != home)
+            .filter(|path| fs::symlink_metadata(path).is_ok_and(|entry| init::is_link(&entry)))
+            .last();
+        if let Some(link) = link {
+            return Some(format!("{} is a link", link.display()));
+        }
+        // Trying in the deepest folder that exists is the only check that holds on every platform.
+        let folder = home.join(folder);
+        let folder = folder.ancestors().find(|folder| folder.exists())?;
+        // A file without a name leaves no trace in the folder.
+        let error = tempfile::tempfile_in(folder).err()?;
+        Some(format!(
+            "{} cannot be written to ({error})",
+            folder.display()
+        ))
+    })
+}
+
+/// Why Claude Code's folder, with its settings, cannot be changed.
+pub fn settings_closed(home: &Path) -> Option<String> {
+    closed(home, &[".claude"])
+}
+
+/// Why our folder cannot be made or changed. A link in its own place is not ours, and not a reason.
+pub fn folder_closed(home: &Path) -> Option<String> {
+    closed(home, &[".claude/skills"]).or_else(|| {
+        let own = linked(home, DIR);
+        closed(home, &[DIR, ".claude/skills/hypercoop/.claude-plugin"]).filter(|_| !own)
+    })
+}
+
+/// In a closed place: whether our folder is there with nothing to change. Fails for anything else of
+/// that name, which would register the server beside the entry.
+pub fn settled(home: &Path, reason: &str) -> Result<bool, String> {
+    let fail = || {
+        format!(
+            "{}: this cannot be changed, because {reason}; move it and run setup again",
+            home.join(DIR).display()
+        )
+    };
+    let record = installed::load(home);
+    match fs::symlink_metadata(home.join(DIR)) {
+        Ok(_) => {}
+        // It cannot be looked at, but we made it.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let made = FILES
+                .iter()
+                .any(|(path, _)| record.files.contains_key(*path));
+            return if made { Err(fail()) } else { Ok(false) };
+        }
+        Err(_) => return Ok(false),
+    }
+    // Past the link that closes the place, if any, nothing else may be one.
+    let skills = fs::canonicalize(home.join(".claude/skills")).map_err(|_| fail())?;
+    let current = FILES.iter().all(|(path, content)| {
+        let inner = path.trim_start_matches(".claude/skills/");
+        !linked(&skills, inner)
+            && fs::read(skills.join(inner)).is_ok_and(|bytes| {
+                installed::digest(&bytes) == installed::digest(content.as_bytes())
+            })
+    });
+    if current { Ok(true) } else { Err(fail()) }
+}
+
 /// Whether `relative`, or a folder on the way to it, is a link.
 fn linked(home: &Path, relative: &str) -> bool {
     init::checked_relative_parents(home, Path::new(relative)).is_err()
@@ -151,18 +222,6 @@ pub fn in_place(home: &Path) -> bool {
         home.join(path).is_file()
             && (record.files.contains_key(*path) || wrote(home, path, content, &record))
     })
-}
-
-/// Fails when the folder could not be written, before anything else is changed.
-pub fn check_writable(home: &Path) -> Result<(), String> {
-    let manifest = home.join(FILES[0].0);
-    // Trying in the deepest folder that exists is the only check that holds on every platform.
-    let Some(folder) = manifest.ancestors().skip(1).find(|folder| folder.exists()) else {
-        return Ok(());
-    };
-    tempfile::NamedTempFile::new_in(folder)
-        .map(drop)
-        .map_err(|error| format!("{}: {error}", folder.display()))
 }
 
 /// Writes the files that are missing or that we may replace. Edited ones stay unless `force`, and are

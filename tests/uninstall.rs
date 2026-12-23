@@ -1324,24 +1324,141 @@ fn forcing_over_an_array_of_tables_names_the_file_and_writes_nothing() {
     }
 }
 
+/// Makes `folder` a link (`None`) or gives it a mode that refuses writing.
+#[cfg(unix)]
+fn close(home: &Home, folder: &str, mode: Option<u32>) -> bool {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let path = home.at(folder);
+    fs::create_dir_all(&path).unwrap();
+    let Some(mode) = mode else {
+        let target = home.at("dotfiles");
+        fs::rename(&path, &target).unwrap();
+        symlink(target, path).unwrap();
+        return true;
+    };
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    // Root ignores folder permissions, so the failure cannot be produced.
+    fs::write(path.join("probe"), "").is_err()
+}
+
+#[cfg(unix)]
+fn reopen(home: &Home, folder: &str, mode: Option<u32>) {
+    use std::os::unix::fs::PermissionsExt;
+    if mode.is_some() {
+        fs::set_permissions(home.at(folder), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn a_skills_folder_that_cannot_be_written_stops_setup_before_any_change() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_place_that_cannot_hold_the_folder_gets_the_entry() {
+    for (folder, mode, reason) in [
+        (".claude/skills", None, "is a link"),
+        (".claude", None, "is a link"),
+        (".claude/skills", Some(0o555), "Permission denied"),
+        (".claude/skills", Some(0o000), "Permission denied"),
+        (".claude", Some(0o555), "Permission denied"),
+    ] {
+        let home = Home::new();
+        stub_claude(&home, true);
+        let settings = "{\n  \"u\": \"https://x\"}\n";
+        home.put(".claude/settings.json", settings);
+        home.put(".claude.json", "{\"a\": 1}");
+        let before = home.files();
+        if !close(&home, folder, mode) {
+            return;
+        }
+        let files = |home: &Home| {
+            reopen(home, folder, mode);
+            let files = home.files();
+            if let Some(mode) = mode {
+                close(home, folder, Some(mode));
+            }
+            files
+        };
+        let closed = files(&home);
+        let dry = home.ok(&["setup", "--global", "--target", "claude", "--dry-run"]);
+        assert_eq!(files(&home), closed, "{dry}");
+        let report = home.ok(&SETUP);
+        for text in [&dry, &report] {
+            let named = |line: &&str| line.contains(".claude.json") && line.contains(reason);
+            assert_eq!(text.lines().filter(named).count(), 1, "{folder}\n{text}");
+        }
+        assert!(home.read(".claude.json").contains("hypercoop"), "{report}");
+        // Nothing behind the link, or in the closed folder, is changed.
+        if folder == ".claude" {
+            assert_eq!(home.read(".claude/settings.json"), settings, "{report}");
+        }
+        let settled = files(&home);
+        assert!(!settled.keys().any(|path| path.contains("skills/hypercoop")));
+        home.ok(&SETUP);
+        assert_eq!(files(&home), settled);
+        fs::create_dir_all(home.at("project")).unwrap();
+        let mut doctor = home.command(&home.program(), &["doctor", "--target", "claude"]);
+        let doctor = output(doctor.current_dir(home.at("project")));
+        let doctor = String::from_utf8_lossy(&doctor.stdout).into_owned();
+        assert!(doctor.contains("MCP: registered"), "{doctor}");
+        let report = home.ok(&UNINSTALL);
+        reopen(&home, folder, mode);
+        let expected = if mode.is_some() { &before } else { &closed };
+        assert_eq!(&home.files(), expected, "{folder}\n{report}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_of_ours_in_a_closed_place_is_never_joined_by_an_entry() {
+    let folder = ".claude/skills";
+    for mode in [None, Some(0o555)] {
+        let ready = || {
+            let home = Home::new();
+            stub_claude(&home, true);
+            home.ok(&SETUP);
+            home
+        };
+        // Nothing has to change in it, so it stays the registration.
+        let home = ready();
+        if !close(&home, folder, mode) {
+            return;
+        }
+        let before = home.files();
+        home.ok(&SETUP);
+        assert_eq!(home.files(), before);
+        // Asking for the entry, or a `claude` that does not list it, would make two.
+        home.expect(&IN_SETTINGS, 2);
+        stub_old_claude(&home);
+        let report = home.expect(&SETUP, 2);
+        assert_eq!(home.files(), before, "{report}");
+        reopen(&home, folder, mode);
+
+        // An outdated file of ours, or something else of that name.
+        let home = ready();
+        home.put(PLUGIN_MCP, "{}");
+        close(&home, folder, mode);
+        let before = home.files();
+        for args in [&SETUP[..], &IN_SETTINGS] {
+            let report = home.expect(args, 2);
+            assert!(report.contains("skills/hypercoop"), "{report}");
+            assert_eq!(home.files(), before, "{report}");
+        }
+        reopen(&home, folder, mode);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn without_the_folder_init_keeps_the_block() {
     let home = Home::new();
     stub_claude(&home, true);
-    let skills = home.at(".claude/skills");
-    fs::create_dir_all(&skills).unwrap();
-    let lock = |mode| fs::set_permissions(&skills, fs::Permissions::from_mode(mode)).unwrap();
-    lock(0o555);
-    // Root ignores folder permissions, so the failure cannot be produced.
-    if fs::write(skills.join("probe"), "").is_ok() {
+    home.ok(&INIT);
+    let block = home.read(".claude/CLAUDE.md");
+    if !close(&home, ".claude/skills", Some(0o555)) {
         return;
     }
-    let before = home.files();
-    let report = home.expect(&["setup", "--global", "--target", "all"], 2);
-    lock(0o755);
-    assert_eq!(home.files(), before, "{report}");
+    home.ok(&SETUP);
+    home.ok(&INIT);
+    assert_eq!(home.read(".claude/CLAUDE.md"), block);
+    reopen(&home, ".claude/skills", Some(0o555));
 }
 
 const TOML: &str = ".codex/config.toml";

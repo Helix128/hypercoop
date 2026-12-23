@@ -167,11 +167,16 @@ fn run_with(
             } else {
                 plans.push(plan_mcp(root.join(CLAUDE_MCP), false, options.force)?);
             }
-            plans.push(plan_claude(
-                root.join(CLAUDE_SETTINGS),
-                options.global,
-                options.force,
-            )?);
+            let settings = root.join(CLAUDE_SETTINGS);
+            let closed = options.global.then(|| plugin::settings_closed(root));
+            if let Some(reason) = closed.flatten() {
+                notices.push(format!(
+                    "{}: the sub-agent depth is not added, because {reason}.",
+                    settings.display()
+                ));
+            } else {
+                plans.push(plan_claude(settings, options.global, options.force)?);
+            }
         }
         if all || matches!(target, Target::Agy) {
             if options.global {
@@ -191,11 +196,19 @@ fn run_with(
     // Complete parsing, comparison and path checks for all selected files before touching disk.
     let global = global_home.filter(|_| options.global);
     verify(project_root, global, &plans)?;
+    if let (Some(server), Some(home)) = (&server, global)
+        && let Some(reason) = server.closed.as_ref().filter(|_| server.entry_only)
+        && !server.own
+        && !claude.in_settings
+    {
+        notices.push(format!(
+            "Claude Code: {} registers Hypercoop, because {reason}.",
+            home.join(CLAUDE_USER_MCP).display()
+        ));
+    }
     if !options.dry_run {
-        if let (Some(server), Some(home)) = (&server, global)
-            && !server.entry_only
-        {
-            plugin::check_writable(home)?;
+        if let (Some(server), Some(home)) = (&mut server, global) {
+            server.ask_if_closed(home, claude)?;
         }
         write(global, &plans)?;
     }
@@ -343,8 +356,12 @@ const REGISTRATION: &str = "mcpServers.hypercoop";
 struct Server {
     /// An entry that is not provably ours stays, and then it is the registration.
     own: bool,
-    /// No folder is made: `--in-settings`, or the user's own entry.
+    /// No folder is made: `--in-settings`, the user's own entry, or no place for the folder.
     entry_only: bool,
+    /// Why nothing can be changed where the folder goes.
+    closed: Option<String>,
+    /// What `claude` said, when it had to be asked before the first change.
+    listed: Option<Listed>,
 }
 
 impl Server {
@@ -362,12 +379,36 @@ impl Server {
             // Exactly what a release wrote, and not there before `setup`.
             !force && !(*entry == json!({"command": "hypercoop", "args": ["mcp"]}) && added)
         });
-        let entry_only = own || claude.in_settings;
+        let mut entry_only = own || claude.in_settings;
+        let closed = plugin::folder_closed(home);
+        if let Some(reason) = &closed {
+            let settled = plugin::settled(home, reason)?;
+            if settled && entry_only {
+                return Err(two_registrations(home, reason));
+            }
+            entry_only = !settled;
         // Also with the entry alone, a folder of that name takes part: it must be ours.
-        if !entry_only || fs::symlink_metadata(home.join(plugin::DIR)).is_ok() {
+        } else if !entry_only || fs::symlink_metadata(home.join(plugin::DIR)).is_ok() {
             plugin::refuse_foreign(home)?;
         }
-        Ok(Self { own, entry_only })
+        Ok(Self {
+            own,
+            entry_only,
+            closed,
+            listed: None,
+        })
+    }
+
+    /// A folder that cannot be taken out again must be the registration, or nothing is changed.
+    fn ask_if_closed(&mut self, home: &Path, claude: &Claude) -> Result<(), String> {
+        if let Some(reason) = self.closed.as_ref().filter(|_| !self.entry_only) {
+            let listed = (claude.probe)();
+            if listed == Listed::No {
+                return Err(two_registrations(home, reason));
+            }
+            self.listed = Some(listed);
+        }
+        Ok(())
     }
 
     /// The plugin folder where Claude Code lists it, otherwise the entry in `.claude.json`, and never
@@ -384,7 +425,7 @@ impl Server {
         let was = plugin::in_place(home);
         if !self.entry_only {
             let (written, edited) = plugin::write(home, force)?;
-            let listed = (claude.probe)();
+            let listed = self.listed.unwrap_or_else(|| (claude.probe)());
             keep = match listed {
                 Listed::Yes { .. } => true,
                 Listed::No => false,
@@ -441,6 +482,14 @@ impl Server {
         write(Some(home), &plans)?;
         Ok(plans)
     }
+}
+
+fn two_registrations(home: &Path, reason: &str) -> String {
+    format!(
+        "{}: this folder cannot be taken out, because {reason}, and an entry beside it would register \
+         Hypercoop twice",
+        home.join(plugin::DIR).display()
+    )
 }
 
 /// The removal of the registration an earlier setup made in `.claude.json`.
