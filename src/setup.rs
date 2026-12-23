@@ -206,10 +206,11 @@ fn run_with(
             home.join(CLAUDE_USER_MCP).display()
         ));
     }
+    // Also for a dry run, which has to end as the real one.
+    if let (Some(server), Some(home)) = (&mut server, global) {
+        server.ask_if_closed(home, claude)?;
+    }
     if !options.dry_run {
-        if let (Some(server), Some(home)) = (&mut server, global) {
-            server.ask_if_closed(home, claude)?;
-        }
         write(global, &plans)?;
     }
     if let (Some(server), Some(home)) = (server, global) {

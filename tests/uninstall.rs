@@ -1738,6 +1738,56 @@ fn a_record_of_an_earlier_version_still_counts() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn init_leaves_out_the_skill_that_a_closed_folder_cannot_take() {
+    let folder = ".claude/skills";
+    for (mode, reason) in [
+        (None, "is a link"),
+        (Some(0o555), "Permission denied"),
+        (Some(0o000), "Permission denied"),
+    ] {
+        let home = Home::new();
+        stub_claude(&home, true);
+        fs::create_dir_all(home.at(".claude")).unwrap();
+        if !close(&home, folder, mode) {
+            return;
+        }
+        // What the installer runs.
+        home.ok(&["setup", "--global", "--target", "all"]);
+        for _ in 0..2 {
+            let report = home.ok(&["init", "--global", "--target", "all"]);
+            let named = |line: &&str| line.contains("skills/hypercoop-discovery/SKILL.md");
+            let lines: Vec<_> = report.lines().filter(named).collect();
+            assert!(lines.len() == 1 && lines[0].contains(reason), "{report}");
+        }
+        assert!(home.read(".claude/CLAUDE.md").contains("BEGIN hypercoop"));
+        assert!(home.at(".claude/rules/workflow.md").is_file());
+        home.expect(&["doctor", "--target", "claude"], 1);
+        let report = home.ok(&UNINSTALL);
+        reopen(&home, folder, mode);
+        assert!(home.files().keys().all(|path| path == folder), "{report}");
+    }
+    // The whole folder being a link is still an error.
+    let home = Home::new();
+    close(&home, ".claude", None);
+    home.expect(&INIT, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dry_run_ends_as_the_real_run_with_a_closed_folder_that_is_not_listed() {
+    let home = Home::new();
+    stub_claude(&home, true);
+    home.ok(&SETUP);
+    stub_old_claude(&home);
+    close(&home, ".claude/skills", None);
+    let before = home.files();
+    home.expect(&["setup", "--global", "--target", "claude", "--dry-run"], 2);
+    home.expect(&SETUP, 2);
+    assert_eq!(home.files(), before);
+}
+
 /// Files whose strings look like comments, headers or markers, or whose last lines are tight.
 #[test]
 fn strings_that_look_like_comments_do_not_count_as_comments() {

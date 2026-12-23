@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, Metadata},
     io::{self, Write},
     path::Path,
@@ -174,6 +175,10 @@ fn apply(
     };
     let mut writes = Vec::new();
     let mut conflicts = Vec::new();
+    let mut left_out = Vec::new();
+    // The files that cannot be written, by the reason.
+    let mut closed = BTreeMap::<String, Vec<String>>::new();
+    let mut block_stays = false;
     for (path_str, output) in &outputs {
         let rel_path = Path::new(path_str);
         let disk_path = root.join(rel_path);
@@ -195,6 +200,7 @@ fn apply(
             match preflight_drop(root, &disk_path, rel_path, &output.content, force, &record) {
                 Ok(None) => continue,
                 Ok(Some(Action::Preserve)) => {
+                    block_stays = true;
                     summary.notes.push(format!(
                         "{}: the Hypercoop block stays, you edited it (--force removes it)",
                         disk_path.display()
@@ -209,12 +215,26 @@ fn apply(
         } else {
             preflight(root, &disk_path, rel_path, output, force, &owned)
         };
+        if !project
+            && !matches!(action_result, Ok(Action::Unchanged))
+            && let Some(reason) = plugin::skill_closed(root, path_str)
+        {
+            let files = closed.entry(reason).or_default();
+            files.push(disk_path.display().to_string());
+            left_out.push(path_str);
+            continue;
+        }
         match action_result {
             Ok(Action::Preserve) => summary.preserved += 1,
             Ok(Action::Unchanged) => summary.unchanged += 1,
             Ok(action) => writes.push((path_str.clone(), action)),
             Err(error) => conflicts.push(error),
         }
+    }
+    for (reason, files) in closed {
+        summary
+            .notes
+            .push(format!("Left out, because {reason}: {}", files.join(", ")));
     }
     let mut legacy: Vec<String> = outputs
         .keys()
@@ -231,9 +251,12 @@ fn apply(
 
     if let Some(record) = record {
         for (path, output) in &outputs {
+            if left_out.contains(&path) {
+                continue;
+            }
             if drop_block && path == CLAUDE_BLOCK {
                 // An edited block stays recorded, to be recognised later.
-                if summary.notes.is_empty() {
+                if !block_stays {
                     record.files.remove(path);
                     record.preexisting.remove(path);
                 }

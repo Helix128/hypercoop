@@ -141,6 +141,20 @@ pub fn settings_closed(home: &Path) -> Option<String> {
     closed(home, &[".claude"])
 }
 
+/// Why the skill file at `relative` cannot be written, with the folder that holds every skill as the
+/// reason. `None` when all of `.claude` is closed, which is an error for the other files too.
+pub fn skill_closed(home: &Path, relative: &str) -> Option<String> {
+    let folder = relative
+        .starts_with(".claude/skills/")
+        .then(|| relative.rsplit_once('/'))??
+        .0;
+    if settings_closed(home).is_some() {
+        return None;
+    }
+    closed(home, &[".claude/skills"])
+        .or_else(|| (!linked(home, folder)).then(|| closed(home, &[folder]))?)
+}
+
 /// Why our folder cannot be made or changed. A link in its own place is not ours, and not a reason.
 pub fn folder_closed(home: &Path) -> Option<String> {
     closed(home, &[".claude/skills"]).or_else(|| {

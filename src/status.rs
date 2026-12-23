@@ -232,7 +232,10 @@ pub(crate) fn target_status_in(root: &Path, target: Target) -> Result<&'static s
             Err(err)
                 if matches!(
                     err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    // In a folder that cannot be entered, nothing is of use either.
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::NotADirectory
+                        | io::ErrorKind::PermissionDenied
                 ) =>
             {
                 missing += 1
