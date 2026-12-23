@@ -256,6 +256,32 @@ fn find<'a>(text: &'a str, path: &[&str]) -> Result<Option<Found<'a>>, String> {
     }))
 }
 
+/// Where the value at `path` stands. `None` also for a TOML table with a header.
+fn value_range(text: &str, path: &[&str], toml: bool) -> Result<Option<Range<usize>>, String> {
+    if !toml {
+        return Ok(find(text, path)?.map(|found| range(&found.value)));
+    }
+    let document = Document::parse(text).map_err(|error| error.to_string())?;
+    let item = path.iter().try_fold(document.as_item(), |item, part| {
+        item.as_table_like()?.get(part)
+    });
+    Ok(item.and_then(Item::as_value).and_then(TomlValue::span))
+}
+
+/// The value at `path` as the file writes it.
+pub fn written(text: &str, path: &[&str], toml: bool) -> Option<String> {
+    let range = value_range(text, path, toml).ok()??;
+    Some(text[range].to_owned())
+}
+
+/// Puts `written` in the place of the value at `path`.
+pub fn put_back(text: &str, path: &[&str], toml: bool, written: &str) -> Result<String, String> {
+    let range = value_range(text, path, toml)?.ok_or("a value without a position")?;
+    let mut after = text.to_owned();
+    after.replace_range(range, written);
+    Ok(after)
+}
+
 /// Writes `value` at `path`, creating the objects that are missing on the way.
 pub fn json_set(text: &str, path: &[&str], value: CstInputValue) -> Result<String, String> {
     let Some(mut node) = parse(text)? else {

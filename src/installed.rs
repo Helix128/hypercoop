@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 pub const RECORD: &str = ".config/hypercoop/installed.json";
 const SHIPPED: &str = include_str!("shipped-global.txt");
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     /// SHA-256 of each rule, skill, profile and managed block that `init --global` wrote.
     #[serde(default)]
@@ -27,7 +27,7 @@ pub struct Record {
     pub settings: BTreeMap<String, Setting>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Setting {
     /// `setup` created the file.
     pub created: bool,
@@ -36,10 +36,82 @@ pub struct Setting {
     pub added: BTreeMap<String, Value>,
     /// Tables, objects and lists that did not exist either.
     pub containers: BTreeSet<String>,
-    /// Entries under our name that the user already had and a forced `setup` completed. They stay,
-    /// without what was added.
+    /// Entries under our name that `setup` found and that are the user's. They stay, without what was
+    /// added to them.
+    #[serde(default, alias = "completed")]
+    pub users: BTreeSet<String>,
+    /// The user's values that a forced `setup` replaced.
     #[serde(default)]
-    pub completed: BTreeSet<String>,
+    pub replaced: BTreeMap<String, Replaced>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Replaced {
+    /// As the file wrote it, to give it back byte for byte.
+    pub old: String,
+    pub new: Value,
+}
+
+/// Whether `key` is `parent` or lies in it.
+pub fn within(key: &str, parent: &str) -> bool {
+    key.strip_prefix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+impl Setting {
+    fn adds(&self, parent: &str) -> bool {
+        self.added.keys().any(|key| within(key, parent))
+    }
+
+    /// Drops what is known about `parent`.
+    pub fn forget(&mut self, parent: &str) {
+        self.added.retain(|key, _| !within(key, parent));
+        self.replaced.retain(|key, _| !within(key, parent));
+        self.users.remove(parent);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.created && self.added.is_empty() && self.users.is_empty() && self.replaced.is_empty()
+    }
+}
+
+/// Where a client keeps the registration.
+pub fn registrations(relative: &str) -> &'static [&'static str] {
+    if relative == crate::setup::CODEX {
+        &["mcp_servers.hypercoop"]
+    } else if relative == crate::setup::CLAUDE_SETTINGS {
+        &[]
+    } else if relative.starts_with(".config/opencode/") {
+        &["mcp.servers.hypercoop", "mcp.hypercoop"]
+    } else {
+        &["mcpServers.hypercoop"]
+    }
+}
+
+/// Whether the registration runs exactly what `setup` writes. Other keys in it do not matter.
+fn runs_as_written(relative: &str, entry: &Value) -> bool {
+    if relative.starts_with(".config/opencode/") {
+        entry.get("command") == Some(&json!(["hypercoop", "mcp"]))
+    } else {
+        entry.get("command") == Some(&json!("hypercoop"))
+            && entry.get("args") == Some(&json!(["mcp"]))
+    }
+}
+
+/// Whether the registration is exactly what a release wrote. Codex adds the approvals of our tools to
+/// it.
+pub fn released(relative: &str, entry: &Value) -> bool {
+    let mut entry = entry.clone();
+    if relative == crate::setup::CODEX
+        && let Some(entry) = entry.as_object_mut()
+    {
+        entry.remove("tools");
+    }
+    if relative.starts_with(".config/opencode/") {
+        entry == json!({"type": "local", "command": ["hypercoop", "mcp"]})
+    } else {
+        entry == json!({"command": "hypercoop", "args": ["mcp"]})
+    }
 }
 
 impl Record {
@@ -189,7 +261,24 @@ pub fn lookup<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 impl Record {
-    /// Notes which of the changed `keys` did not exist before.
+    /// Why the registration `entry` at `key` is the user's, `None` when it is ours. Nothing else decides
+    /// this, for `setup` and `uninstall` alike.
+    pub fn users(&self, relative: &str, key: &str, entry: &Value) -> Option<&'static str> {
+        match self.settings.get(relative) {
+            Some(setting) if setting.users.contains(key) => {
+                Some("it was there before setup; only what setup changed is undone")
+            }
+            Some(setting) if setting.adds(key) => {
+                (!runs_as_written(relative, entry)).then_some("it is not as setup wrote it")
+            }
+            // Setup added the rest of the file and found this.
+            Some(setting) if !setting.added.is_empty() => Some("setup did not add it"),
+            // No word about it is no proof, except for what a release without a record wrote.
+            _ => (!released(relative, entry)).then_some("it is not exactly what setup writes"),
+        }
+    }
+
+    /// Notes what `setup` found, and which of the changed `keys` it added or replaced.
     pub fn note_setup(
         &mut self,
         relative: &str,
@@ -203,21 +292,63 @@ impl Record {
         let Some(new) = config_value(relative, after) else {
             return;
         };
-        let entry = self.settings.entry(relative.into()).or_default();
-        if before.is_none() || (entry.added.is_empty() && !entry.created) {
-            *entry = Setting {
-                created: before.is_none(),
-                before: before.map(|text| digest(text.as_bytes())),
+        let mut entry = self.settings.get(relative).cloned().unwrap_or_default();
+        if before.is_none() {
+            entry = Setting {
+                created: true,
                 ..Setting::default()
             };
+        } else if entry.added.is_empty() && entry.replaced.is_empty() && !entry.created {
+            entry.before = before.map(|text| digest(text.as_bytes()));
+            entry.containers.clear();
+        }
+        let registrations = registrations(relative);
+        for &registration in registrations {
+            let Some(found) = lookup(&old, registration) else {
+                entry.forget(registration);
+                continue;
+            };
+            let changed = keys.iter().any(|key| within(key, registration));
+            // One that we added and the user changed becomes theirs once setup changes it again.
+            if self.users(relative, registration, found).is_some()
+                && !entry.users.contains(registration)
+                && (changed || !entry.adds(registration))
+            {
+                entry.added.retain(|key, _| !within(key, registration));
+                entry.users.insert(registration.into());
+            }
         }
         for key in keys {
-            if let Some((parent, _)) = key.rsplit_once('.')
-                && parent.ends_with(".hypercoop")
-                && lookup(&old, parent).is_some()
-                && !entry.added.keys().any(|added| added.starts_with(parent))
-            {
-                entry.completed.insert(parent.into());
+            // The value that was there, or one that stood where a group has to be.
+            let taken = key
+                .match_indices('.')
+                .map(|(dot, _)| &key[..dot])
+                .chain([key.as_str()])
+                .find(|part| {
+                    lookup(&old, part).is_some_and(|value| {
+                        if key == "instructions" {
+                            !value.is_array()
+                        } else {
+                            part == key || !value.is_object()
+                        }
+                    })
+                });
+            if let Some(taken) = taken {
+                let path: Vec<_> = taken.split('.').collect();
+                let toml = relative.ends_with(".toml");
+                let written = before.and_then(|text| crate::edit::written(text, &path, toml));
+                if let (Some(old), Some(new)) = (written, lookup(&new, taken)) {
+                    let new = new.clone();
+                    // A larger value that was replaced before has been changed since, so it is theirs.
+                    entry.replaced.retain(|known, _| !within(taken, known));
+                    entry.replaced.insert(taken.into(), Replaced { old, new });
+                }
+                if taken == key || registrations.iter().any(|parent| within(taken, parent)) {
+                    entry.added.remove(key);
+                    continue;
+                }
+            } else {
+                entry.replaced.remove(key);
             }
             if key == "instructions" {
                 let had = lookup(&old, key).and_then(Value::as_array);
@@ -247,8 +378,10 @@ impl Record {
                 }
             }
         }
-        if entry.added.is_empty() && !entry.created {
+        if entry.is_empty() {
             self.settings.remove(relative);
+        } else {
+            self.settings.insert(relative.into(), entry);
         }
     }
 }

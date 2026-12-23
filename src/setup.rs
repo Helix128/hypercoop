@@ -163,7 +163,7 @@ fn run_with(
         }
         if all || matches!(target, Target::Claude) {
             if options.global {
-                server = Some(Server::read(root, claude, options.force)?);
+                server = Some(Server::read(root, claude)?);
             } else {
                 plans.push(plan_mcp(root.join(CLAUDE_MCP), false, options.force)?);
             }
@@ -325,11 +325,11 @@ fn write(global: Option<&Path>, plans: &[Plan]) -> Result<(), String> {
     let Some(home) = global else {
         return Ok(());
     };
-    let mut record = installed::load(home);
-    let mut changed = false;
-    for plan in plans.iter().filter(|plan| !plan.changes.keys.is_empty()) {
+    let known = installed::load(home);
+    let mut record = known.clone();
+    // Also of a file without a change: whose entry stands there is only known now.
+    for plan in plans {
         let relative = installed::relative(home, &plan.path);
-        changed = true;
         match &plan.after {
             // Only the move to the plugin folder takes a registration out.
             Some(after)
@@ -339,12 +339,13 @@ fn write(global: Option<&Path>, plans: &[Plan]) -> Result<(), String> {
             {
                 record.note_setup(&relative, plan.before.as_deref(), after, &plan.changes.keys);
             }
+            _ if plan.changes.keys.is_empty() => {}
             _ => {
                 record.settings.remove(&relative);
             }
         }
     }
-    if changed {
+    if record != known {
         installed::save(home, &record)?;
     }
     Ok(())
@@ -354,7 +355,7 @@ const REGISTRATION: &str = "mcpServers.hypercoop";
 
 /// What `.claude.json` holds before Claude Code's registration is settled.
 struct Server {
-    /// An entry that is not provably ours stays, and then it is the registration.
+    /// An entry of the user's stays, also with `--force`, and then it is the registration.
     own: bool,
     /// No folder is made: `--in-settings`, the user's own entry, or no place for the folder.
     entry_only: bool,
@@ -365,19 +366,13 @@ struct Server {
 }
 
 impl Server {
-    fn read(home: &Path, claude: &Claude, force: bool) -> Result<Self, String> {
+    fn read(home: &Path, claude: &Claude) -> Result<Self, String> {
         let path = home.join(CLAUDE_USER_MCP);
         let value = parse_json(&path, read_for_plan(&path)?.as_deref())?;
         let record = installed::load(home);
         let own = installed::lookup(&value, REGISTRATION).is_some_and(|entry| {
-            let added = record.settings.get(CLAUDE_USER_MCP).is_none_or(|setting| {
-                setting
-                    .added
-                    .keys()
-                    .any(|key| key.starts_with(REGISTRATION))
-            });
-            // Exactly what a release wrote, and not there before `setup`.
-            !force && !(*entry == json!({"command": "hypercoop", "args": ["mcp"]}) && added)
+            record.users(CLAUDE_USER_MCP, REGISTRATION, entry).is_some()
+                || !installed::released(CLAUDE_USER_MCP, entry)
         });
         let mut entry_only = own || claude.in_settings;
         let closed = plugin::folder_closed(home);
@@ -615,6 +610,16 @@ fn plan_codex(path: PathBuf, global: bool, force: bool) -> Result<Plan, String> 
         ("mcp_servers.hypercoop.command", "hypercoop".into()),
         ("mcp_servers.hypercoop.args", TomlValue::Array(args)),
     ];
+    // Uninstall could not put a value back where a table has to be.
+    for parent in [
+        &["agents"][..],
+        &["mcp_servers"],
+        &["mcp_servers", "hypercoop"],
+    ] {
+        if global && force && toml_at(&doc, parent).is_some_and(|item| !item.is_table_like()) {
+            return Err(at(&path, format!("{} is not a table", parent.join("."))));
+        }
+    }
     // An entry of the user's own under our name is not completed.
     let own = global
         && !force

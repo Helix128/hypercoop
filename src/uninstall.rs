@@ -16,7 +16,7 @@ use crate::{
     edit,
     emitters::{self, Target},
     init,
-    installed::{self, Record, Setting, config_value, lookup},
+    installed::{self, Record, Setting, config_value, lookup, registrations, released, within},
     plugin, setup,
 };
 
@@ -71,6 +71,8 @@ struct Change {
     after: Option<String>,
     /// The settings that leave a configuration file.
     keys: Vec<String>,
+    /// The settings that get their earlier value back.
+    back: Vec<String>,
 }
 
 #[derive(Default)]
@@ -80,6 +82,8 @@ struct Plan {
     kept: Vec<(String, String)>,
     /// Recorded files that are already gone.
     gone: Vec<String>,
+    /// What the record still has to know about each configuration file afterwards.
+    settings: BTreeMap<String, Option<Setting>>,
 }
 
 enum Found {
@@ -137,18 +141,6 @@ fn settings_files(client: &str) -> &'static [&'static str] {
     }
 }
 
-fn registrations(relative: &str) -> &'static [&'static str] {
-    if relative == setup::CODEX {
-        &["mcp_servers.hypercoop"]
-    } else if relative == setup::CLAUDE_SETTINGS {
-        &[]
-    } else if relative.starts_with(".config/opencode/") {
-        &["mcp.servers.hypercoop", "mcp.hypercoop"]
-    } else {
-        &["mcpServers.hypercoop"]
-    }
-}
-
 /// The settings `setup --global` adds besides the registration, with their values.
 fn defaults(home: &Path, relative: &str) -> Vec<(&'static str, Value)> {
     if relative == setup::CODEX {
@@ -173,16 +165,6 @@ fn runs_hypercoop(command: Option<&Value>) -> bool {
             Some("hypercoop" | "hypercoop.exe")
         )
     })
-}
-
-/// Whether the registration runs exactly what `setup` writes. Other keys in it do not matter.
-fn runs_as_written(relative: &str, entry: &Value) -> bool {
-    if relative.starts_with(".config/opencode/") {
-        entry.get("command") == Some(&json!(["hypercoop", "mcp"]))
-    } else {
-        entry.get("command") == Some(&json!("hypercoop"))
-            && entry.get("args") == Some(&json!(["mcp"]))
-    }
 }
 
 fn registered(home: &Path, client: &str) -> Result<bool, String> {
@@ -383,8 +365,7 @@ fn plan(home: &Path, selected: &[&str], force: bool, record: &Record) -> Result<
             continue;
         }
         for &relative in settings_files(client) {
-            let setting = record.settings.get(relative);
-            plan_settings(home, relative, setting, chosen, rules_deleted, &mut plan)?;
+            plan_settings(home, relative, record, chosen, rules_deleted, &mut plan)?;
         }
     }
     let unloaded = plan
@@ -416,6 +397,7 @@ impl Plan {
             before,
             after,
             keys,
+            back: Vec::new(),
         });
     }
 }
@@ -465,7 +447,7 @@ fn only_the_block(before: &str, after: &str) -> Result<(), &'static str> {
 fn plan_settings(
     home: &Path,
     relative: &str,
-    record: Option<&Setting>,
+    record: &Record,
     // Otherwise only the `instructions` entry of a deleted rules file is looked at.
     chosen: bool,
     rules_deleted: bool,
@@ -473,7 +455,12 @@ fn plan_settings(
 ) -> Result<(), String> {
     let bytes = match inspect(home, relative)? {
         Found::File(bytes) => bytes,
-        Found::Missing => return Ok(()),
+        Found::Missing => {
+            if chosen {
+                plan.settings.insert(relative.into(), None);
+            }
+            return Ok(());
+        }
         Found::Link => {
             plan.keep(relative, "it is a link, which is never followed");
             return Ok(());
@@ -503,34 +490,48 @@ fn plan_settings(
         }
     };
 
-    let mut keys = Vec::new();
+    let setting = record.settings.get(relative);
+    let mut left = setting.cloned().unwrap_or_default();
+    let (mut keys, mut back) = (Vec::new(), Vec::new());
+    for (key, replaced) in setting.iter().flat_map(|setting| &setting.replaced) {
+        if !chosen && !(rules_deleted && key == "instructions") {
+            continue;
+        }
+        left.replaced.remove(key);
+        if lookup(&value, key) == Some(&replaced.new) {
+            left.added.retain(|added, _| !within(added, key));
+            back.push(key.clone());
+        } else if lookup(&value, key).is_some()
+            && !left.added.keys().any(|added| within(added, key))
+        {
+            plan.keep(relative, format!("{key} stays: you changed it"));
+        }
+    }
     for &key in registrations(relative).iter().filter(|_| chosen) {
-        let Some(entry) = lookup(&value, key) else {
+        // Gone, or it goes with the value that comes back in its place.
+        let Some(entry) = lookup(&value, key)
+            .filter(|_| !back.iter().any(|back| back != key && within(key, back)))
+        else {
+            left.forget(key);
             continue;
         };
-        let added = record.is_none_or(|record| {
-            record.added.keys().any(|added| {
-                added
-                    .strip_prefix(key)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-            })
-        });
-        if !runs_as_written(relative, entry) {
-            plan.keep(
-                relative,
-                format!("{key} stays: it is not as setup wrote it"),
-            );
-        } else if !added {
-            plan.keep(relative, format!("{key} stays: setup did not add it"));
-        } else if let Some(record) = record.filter(|record| record.completed.contains(key)) {
-            plan.keep(
-                relative,
-                format!("{key} stays: it was there before setup; only what setup added goes"),
-            );
-            let ours = record.added.keys().filter(|added| added.starts_with(key));
-            keys.extend(ours.cloned());
-        } else {
+        let Some(reason) = record.users(relative, key, entry) else {
+            left.forget(key);
             keys.push(key.to_owned());
+            continue;
+        };
+        plan.keep(relative, format!("{key} stays: {reason}"));
+        if left.users.contains(key) {
+            for (added, wanted) in setting.iter().flat_map(|setting| &setting.added) {
+                if within(added, key) && lookup(&value, added) == Some(wanted) {
+                    keys.push(added.clone());
+                }
+            }
+            left.forget(key);
+        }
+        // Without a word about it, the next uninstall would take it for ours.
+        if released(relative, entry) && !back.iter().chain(&keys).any(|gone| within(gone, key)) {
+            left.users.insert(key.into());
         }
     }
     let mut item = None;
@@ -538,10 +539,10 @@ fn plan_settings(
         let Some(current) = lookup(&value, key) else {
             continue;
         };
-        if !chosen && key != "instructions" {
+        if (!chosen && key != "instructions") || back.iter().any(|back| within(key, back)) {
             continue;
         }
-        let added = record.and_then(|record| record.added.get(key));
+        let added = setting.and_then(|setting| setting.added.get(key));
         let holds = |wanted: &Value| match current.as_array() {
             Some(list) if key == "instructions" => list.contains(wanted),
             _ => current == wanted,
@@ -554,6 +555,7 @@ fn plan_settings(
             if let Some(ours) = ours {
                 item = ours.as_str().map(str::to_owned);
                 keys.push(key.to_owned());
+                left.added.remove(key);
             } else if added.is_some() {
                 plan.keep(relative, format!("{key} stays: you changed it"));
             } else if holds(&default) {
@@ -567,6 +569,7 @@ fn plan_settings(
         match added {
             Some(added) if holds(added) => {
                 keys.push(key.to_owned());
+                left.added.remove(key);
             }
             Some(_) => plan.keep(relative, format!("{key} stays: you changed it")),
             None if holds(&default) => plan.keep(
@@ -576,14 +579,23 @@ fn plan_settings(
             None => {}
         }
     }
-    if keys.is_empty() {
+    if left.added.is_empty() && left.replaced.is_empty() {
+        left = Setting {
+            users: left.users,
+            ..Setting::default()
+        };
+    }
+    let left = Some(left).filter(|left| !left.is_empty());
+    plan.settings.insert(relative.into(), left);
+    if keys.is_empty() && back.is_empty() {
         return Ok(());
     }
 
     let containers: Vec<&str> = {
-        let mut containers: Vec<&str> = record
+        let mut containers: Vec<&str> = setting
             .iter()
-            .flat_map(|record| record.containers.iter().map(String::as_str))
+            .flat_map(|setting| setting.containers.iter().map(String::as_str))
+            .filter(|key| !back.iter().any(|back| within(key, back)))
             .collect();
         // Innermost first.
         containers.sort_by_key(|key| std::cmp::Reverse(key.matches('.').count()));
@@ -591,6 +603,11 @@ fn plan_settings(
     };
     let toml = relative.ends_with(".toml");
     let mut after = source.clone();
+    for key in &back {
+        let parts: Vec<_> = key.split('.').collect();
+        let old = &setting.unwrap().replaced[key].old;
+        after = edit::put_back(&after, &parts, toml, old).map_err(|error| fail(&error))?;
+    }
     for key in &keys {
         let parts: Vec<_> = key.split('.').collect();
         after = if toml {
@@ -612,7 +629,12 @@ fn plan_settings(
         .map_err(|error| fail(&error))?;
     }
     keep_comments(&source, &mut after, toml);
-    edit::check(relative, &source, &after, &keys, item.as_deref()).map_err(|error| fail(&error))?;
+    let changed = [&keys[..], &back].concat();
+    if back.iter().any(|key| key == "instructions") {
+        item = Some(home.join(RULES).display().to_string());
+    }
+    edit::check(relative, &source, &after, &changed, item.as_deref())
+        .map_err(|error| fail(&error))?;
     let empty = if toml {
         after.trim().is_empty()
     } else {
@@ -623,7 +645,7 @@ fn plan_settings(
 
     // Give back the exact bytes of before setup when only line breaks at the end differ, or the
     // braces that an empty OpenCode file got.
-    if let Some(before) = record.and_then(|record| record.before.as_deref()) {
+    if let Some(before) = setting.and_then(|setting| setting.before.as_deref()) {
         let trimmed = after.trim_end_matches(['\r', '\n']).to_owned();
         let eol = if after.contains("\r\n") { "\r\n" } else { "\n" };
         let head = after
@@ -637,8 +659,9 @@ fn plan_settings(
             after = exact;
         }
     }
-    let delete = empty && record.is_some_and(|record| record.created);
+    let delete = empty && setting.is_some_and(|setting| setting.created);
     plan.change(relative, bytes, (!delete).then_some(after), keys);
+    plan.changes.last_mut().unwrap().back = back;
     Ok(())
 }
 
@@ -891,6 +914,13 @@ fn execute(
             println!("  {} (the program)", program.display());
         }
     } else {
+        if options.yes && !options.dry_run {
+            let known = record.clone();
+            forget(&[], &[], &plan, &mut record);
+            if record != known {
+                installed::save(home, &record)?;
+            }
+        }
         report_kept(home, &plan, saved, options.purge);
         report_copies(&left);
         return Ok(true);
@@ -935,7 +965,7 @@ fn execute(
         let outcome = apply(home, &plan, &shared, &mut applied);
         let (changed, pending) = plan.changes.split_at(applied);
         done.extend(changed.iter().map(|change| describe(home, change)));
-        forget(changed, pending.is_empty(), &plan.gone, &mut record);
+        forget(changed, pending, &plan, &mut record);
         let saving = installed::save(home, &record);
         outcome.and(saving)?;
         // Also the copies this run made.
@@ -1018,8 +1048,10 @@ fn report_disabled_plugin(home: &Path) {
 
 fn describe(home: &Path, change: &Change) -> String {
     let path = home.join(&change.relative).display().to_string();
-    if !change.keys.is_empty() {
-        format!("{path}: {}", change.keys.join(", "))
+    if !change.keys.is_empty() || !change.back.is_empty() {
+        let back = change.back.iter().map(|key| format!("{key} as it was"));
+        let parts: Vec<_> = change.keys.iter().cloned().chain(back).collect();
+        format!("{path}: {}", parts.join(", "))
     } else if change.after.is_some() {
         format!("{path}: the Hypercoop section")
     } else {
@@ -1126,28 +1158,23 @@ fn apply(home: &Path, plan: &Plan, shared: &[&str], applied: &mut usize) -> Resu
 }
 
 /// Drops from the record what is no longer there.
-fn forget(changed: &[Change], finished: bool, gone: &[String], record: &mut Record) {
+fn forget(changed: &[Change], pending: &[Change], plan: &Plan, record: &mut Record) {
     let removed = changed
         .iter()
-        .filter(|change| change.keys.is_empty())
+        .filter(|change| change.keys.is_empty() && change.back.is_empty())
         .map(|change| &change.relative);
-    for relative in removed.chain(gone.iter().filter(|_| finished)) {
+    for relative in removed.chain(plan.gone.iter().filter(|_| pending.is_empty())) {
         record.files.remove(relative);
         record.preexisting.remove(relative);
     }
-    for change in changed {
-        if let Some(setting) = record.settings.get_mut(&change.relative) {
-            setting.added.retain(|added, _| {
-                !change.keys.iter().any(|key| {
-                    added
-                        .strip_prefix(key.as_str())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-                })
-            });
-            if setting.added.is_empty() {
-                record.settings.remove(&change.relative);
-            }
+    for (relative, left) in &plan.settings {
+        if pending.iter().any(|change| change.relative == *relative) {
+            continue;
         }
+        match left {
+            Some(left) => record.settings.insert(relative.clone(), left.clone()),
+            None => record.settings.remove(relative),
+        };
     }
 }
 

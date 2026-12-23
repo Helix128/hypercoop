@@ -608,9 +608,9 @@ fn a_registration_of_another_program_stays_without_a_record() {
             ),
         ),
     ];
-    // Command and arguments are ours, so the other keys do not matter.
+    // Exactly what a release wrote, in the place of the older form.
     let extra = ".config/opencode/opencode.json";
-    home.put(extra, "{\"mcp\": {\"hypercoop\": {\"type\": \"local\", \"command\": [\"hypercoop\", \"mcp\"], \"enabled\": true}}}\n");
+    home.put(extra, "{\"mcp\": {\"hypercoop\": {\"type\": \"local\", \"command\": [\"hypercoop\", \"mcp\"]}}}\n");
     for (path, content) in &configs {
         home.put(path, content);
     }
@@ -1531,6 +1531,210 @@ fn what_was_under_our_name_before_setup_stays() {
         assert!(home.read(path).contains("command"), "{report}");
         let report = home.ok(&["uninstall", "--yes", "--target", target]);
         assert_eq!(home.read(path), content, "{report}");
+    }
+}
+
+/// Entries of the user's own under our name, with everything else that setup adds already in place.
+fn complete_files(home: &Home) -> Vec<(&'static str, &'static str, String)> {
+    let limits = "[agents]\nmax_threads = 4\nmax_depth = 1\n\n";
+    let rule = serde_json::json!(home.at(".agents/rules/workflow.md").display().to_string());
+    let mut files = Vec::new();
+    for entry in [
+        "[mcp_servers.hypercoop]\ncommand = \"hypercoop\"\nargs = [\"mcp\"]\nenv = { A = \"1\" }\n",
+        "[mcp_servers.hypercoop]\ncommand = 'mine' # c\nargs = [\n  \"x\", # y\n]\n[mcp_servers.hypercoop.env]\nA = \"1\"\n",
+        "[mcp_servers.hypercoop.tools.a]\napproval_mode = \"approve\"\n",
+    ] {
+        files.push(("codex", TOML, format!("{limits}{entry}")));
+    }
+    for entry in [
+        "{\"command\":\"hypercoop\",\"args\":[\"mcp\"],\"env\":{\"A\":\"1\"}}",
+        "{\"command\":\"mine\",  \"args\":[ \"x\"],\"env\":{\"TOKEN\":\"secret\"}}",
+        "{\"env\": {}}",
+        "5",
+    ] {
+        for (target, path) in [("agy", AGY), ("claude", ".claude.json")] {
+            let content = format!("{{\"mcpServers\":{{\"hypercoop\":{entry}}}}}\n");
+            files.push((target, path, content));
+        }
+    }
+    for entry in [
+        "{\"type\":\"local\",\"command\":[\"hypercoop\",\"mcp\"],\"environment\":{\"A\":\"1\"}}",
+        "{\"type\":\"local\", \"command\":[\"mine\" /* m */], \"enabled\":false}",
+    ] {
+        files.push((
+            "opencode",
+            JSONC,
+            format!(
+                "{{\"instructions\":[{rule}],\"mcp\":{{\"servers\":{{\"hypercoop\":{entry}}}}}}}\n"
+            ),
+        ));
+    }
+    files
+}
+
+#[test]
+fn an_entry_of_the_users_stays_also_when_setup_had_nothing_to_add() {
+    let count = complete_files(&Home::new()).len();
+    for index in 0..count {
+        for (listed, runs) in [
+            (true, &[][..]),
+            (true, &[false]),
+            (false, &[false, false]),
+            (true, &[true]),
+            (false, &[true, false]),
+            (false, &[false, true, true]),
+        ] {
+            let home = Home::new();
+            if listed {
+                stub_claude(&home, true);
+            } else {
+                stub_old_claude(&home);
+            }
+            let (target, path, content) = complete_files(&home).swap_remove(index);
+            home.put(path, &content);
+            for force in runs {
+                let mut args = vec!["setup", "--global", "--target", target];
+                args.extend(force.then_some("--force"));
+                home.ok(&args);
+                let settled = home.files();
+                home.ok(&args);
+                assert_eq!(home.files(), settled, "{content}");
+                assert!(!home.at(".claude/skills/hypercoop").exists());
+                if *force {
+                    assert!(home.read(path).contains("hypercoop\""), "{content}");
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let record = fs::metadata(home.at(".config/hypercoop/installed.json"));
+                    assert_eq!(record.unwrap().permissions().mode() & 0o777, 0o600);
+                }
+            }
+            for _ in 0..2 {
+                let report = home.ok(&["uninstall", "--yes", "--target", target]);
+                assert_eq!(home.read(path), content, "{runs:?}\n{report}");
+                assert!(report.contains("hypercoop stays"), "{runs:?}\n{report}");
+            }
+            assert!(!home.at(".config/hypercoop/installed.json").exists());
+        }
+    }
+}
+
+#[test]
+fn without_a_record_only_what_a_release_wrote_goes() {
+    for (target, path, before, after) in [
+        (
+            "codex",
+            TOML,
+            "a = 1\n[mcp_servers.hypercoop]\ncommand = \"hypercoop\"\nargs = [\"mcp\"]\n\n[mcp_servers.hypercoop.tools.plan]\napproval_mode = \"approve\"\n",
+            "a = 1\n",
+        ),
+        (
+            "agy",
+            AGY,
+            "{\"mcpServers\":{\"a\":1,\"hypercoop\":{\"command\":\"hypercoop\",\"args\":[\"mcp\"]}}}",
+            "{\"mcpServers\":{\"a\":1}}",
+        ),
+        (
+            "claude",
+            ".claude.json",
+            "{\"mcpServers\":{\"a\":1,\"hypercoop\":{\"args\":[\"mcp\"],\"command\":\"hypercoop\"}}}",
+            "{\"mcpServers\":{\"a\":1}}",
+        ),
+        (
+            "opencode",
+            JSONC,
+            "{\"mcp\":{\"servers\":{\"a\":1,\"hypercoop\":{\"type\":\"local\",\"command\":[\"hypercoop\",\"mcp\"]}}}}",
+            "{\"mcp\":{\"servers\":{\"a\":1}}}",
+        ),
+    ] {
+        let home = Home::new();
+        home.put(path, before);
+        home.ok(&["uninstall", "--yes", "--target", target]);
+        assert_eq!(home.read(path), after);
+        // The tools exception is Codex's alone.
+        if target != "codex" {
+            let more = before.replacen("\"hypercoop\":{", "\"hypercoop\":{\"tools\":{},", 1);
+            home.put(path, &more);
+            let report = home.ok(&["uninstall", "--yes", "--target", target]);
+            assert_eq!(home.read(path), more, "{report}");
+        }
+    }
+}
+
+#[test]
+fn what_was_changed_after_a_forced_setup_is_not_put_back() {
+    let home = Home::new();
+    let before = "{\"mcpServers\":{\"hypercoop\":{\"command\":\"mine\",\"args\":[\"x\"]}}}";
+    home.put(AGY, before);
+    home.ok(&["setup", "--global", "--target", "agy", "--force"]);
+    let changed = home.read(AGY).replace("\"hypercoop\",", "\"later\",");
+    home.put(AGY, &changed);
+    let report = home.ok(&["uninstall", "--yes", "--target", "agy"]);
+    let expected = before.replace("mine", "later");
+    assert_eq!(home.read(AGY), expected, "{report}");
+
+    // A value where a group has to be, alone and after another server came in.
+    for (before, more) in [
+        ("{\"mcpServers\": 5}", ""),
+        ("{\"mcpServers\": 5}", "\"o\": 1, "),
+    ] {
+        home.put(AGY, before);
+        home.ok(&["setup", "--global", "--target", "agy", "--force"]);
+        let changed = home
+            .read(AGY)
+            .replace("\"hypercoop\": {", &format!("{more}\"hypercoop\": {{"));
+        home.put(AGY, &changed);
+        let report = home.ok(&["uninstall", "--yes", "--target", "agy"]);
+        let expected = if more.is_empty() {
+            before
+        } else {
+            "{\"mcpServers\": {\"o\": 1}}"
+        };
+        assert_eq!(home.read(AGY), expected, "{report}");
+    }
+
+    // The limits are put back as well, and an entry that setup added goes with what came later.
+    let before = "[agents]\nmax_threads = 0x2 # mine\n";
+    home.put(TOML, before);
+    home.ok(&["setup", "--global", "--target", "codex", "--force"]);
+    home.put(TOML, &format!("{}env = {{ A = 1 }}\n", home.read(TOML)));
+    home.ok(&["setup", "--global", "--target", "codex"]);
+    let report = home.ok(&["uninstall", "--yes", "--target", "codex"]);
+    assert_eq!(home.read(TOML), before, "{report}");
+}
+
+#[test]
+fn an_entry_equal_to_ours_that_came_first_outlives_a_second_uninstall() {
+    let home = Home::new();
+    let own = "[mcp_servers.hypercoop]\ncommand = \"hypercoop\"\nargs = [\"mcp\"]\n";
+    home.put(TOML, own);
+    home.ok(&["setup", "--global", "--target", "codex"]);
+    for _ in 0..2 {
+        let report = home.ok(&["uninstall", "--yes", "--target", "codex"]);
+        assert_eq!(home.read(TOML), own, "{report}");
+    }
+}
+
+#[test]
+fn a_record_of_an_earlier_version_still_counts() {
+    let home = Home::new();
+    let own = "{\"mcpServers\":{\"hypercoop\":{\"env\":{},\"command\":\"hypercoop\",\"args\":[\"mcp\"]}}}";
+    home.put(AGY, own);
+    for (extra, left) in [
+        ("", "{}"),
+        (
+            ",\"completed\":[\"mcpServers.hypercoop\"]",
+            "{\"mcpServers\":{\"hypercoop\":{\"env\":{}}}}",
+        ),
+    ] {
+        home.put(AGY, own);
+        home.put(
+            ".config/hypercoop/installed.json",
+            &format!("{{\"settings\":{{\"{AGY}\":{{\"created\":false,\"before\":null,\"added\":{{\"mcpServers.hypercoop.command\":\"hypercoop\",\"mcpServers.hypercoop.args\":[\"mcp\"]}},\"containers\":[\"mcpServers\"]{extra}}}}}}}"),
+        );
+        let report = home.ok(&["uninstall", "--yes", "--target", "agy"]);
+        assert_eq!(home.read(AGY), left, "{report}");
     }
 }
 
