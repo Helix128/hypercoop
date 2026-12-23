@@ -1186,7 +1186,12 @@ fn changes_made_in_between_stay_and_a_kept_setting_keeps_its_copy() {
     let report = home.ok(&UNINSTALL);
     assert_eq!(home.read(settings), changed, "{report}");
     let copy = home.at(".config/hypercoop/backups/.claude_settings.json");
-    assert!(report.contains(&copy.display().to_string()), "{report}");
+    // Windows shows the same path with both separators.
+    let slashes = |text: &str| text.replace('\\', "/");
+    assert!(
+        slashes(&report).contains(&slashes(&copy.display().to_string())),
+        "{report}"
+    );
     assert!(copy.is_file());
     home.install_program();
     home.ok(&["uninstall", "--yes", "--purge"]);
