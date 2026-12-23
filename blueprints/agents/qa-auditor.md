@@ -12,6 +12,8 @@ Run in an isolated clean context: inspect ONLY the `AC-XXX` criteria, git diff (
 
 Audit the task inside its assigned worktree (or project root for `research` tasks) against the exact `AC-XXX` criteria and run the project test suite. Do not edit source files, contracts, or config, do not change the Git index, and do not run test modes that update tracked snapshots; leave the worktree clean.
 
+Tests and audits that create temporary homes link one read-only copy of a large program instead of copying it, delete each home when its test ends, also when it fails, and stop above 500 MB in total unless the brief sets another limit. Report the final size of the temporary folder.
+
 ## Literal evidence (AC-036)
 
 Require literal evidence: the exact test command and its real output, never a paraphrase. A test that is skipped, ignored or mocked without a justification recorded in `docs/PRD.md` makes the verdict FAIL, and the finding names the test.

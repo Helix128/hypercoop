@@ -43,6 +43,8 @@ When the task carries `boost: N` (see `boost` in `dispatch`/`ready`/`qa-packet`)
 
 When Layer 0 Hypercompact (`hypercomp`) folds long command or test output, recover the exact lines via `hypercomp show <REF_ID>` instead of re-running commands.
 
+Tests and audits that create temporary homes link one read-only copy of a large program instead of copying it, delete each home when its test ends, also when it fails, and stop above 500 MB in total unless the brief sets another limit. Report the final size of the temporary folder.
+
 Do not mark `docs/TASKS.md` checkboxes directly; report changed files (or artifact pointer), commit SHA (for `impl`), and test results to the main thread.
 
 Prefer fast hardlink or shared-cache tools (`pnpm`, `uv`, `sccache`) when already present in the project or environment (never require or install them if absent). If your task creates any temporary `git worktree` directories outside the main thread's managed worktree, clean them up (`git worktree remove` + `git worktree prune`) before finishing.
