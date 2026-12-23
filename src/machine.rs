@@ -600,10 +600,22 @@ F:\\134 /mnt/f 9p rw,aname=drvfs;path=F:\\ 0 0\n";
         write(root, "sub/dist/d", 16);
         git_init(&root.join("sub"));
         fs::write(root.join("sub/.gitignore"), "dist/\n").unwrap();
-        // So does one with a listed name.
+        // So does a submodule with a listed name, which Git refuses to look into from outside.
         write(root, "build/dist/out/e", 32);
         git_init(&root.join("build/dist"));
         fs::write(root.join("build/dist/.gitignore"), "out/\n").unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let done = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {done:?}");
+        };
+        git(&root.join("build/dist"), &["add", "."]);
+        git(&root.join("build/dist"), &["commit", "-qm", "sub"]);
+        git(root, &["add", "build/dist"]);
         #[cfg(unix)]
         {
             write(root, "elsewhere/big", 100);
