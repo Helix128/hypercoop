@@ -1,10 +1,12 @@
 mod approval;
 mod doctor;
+mod edit;
 mod emitters;
 mod init;
 mod installed;
 mod mcp;
 mod optimize;
+mod plugin;
 mod setup;
 mod status;
 mod uninstall;
@@ -47,7 +49,7 @@ Usage: hypercoop init --target <codex|claude|agy|opencode|all> [--mode <auto|str
      hypercoop release <TASK_ID> [--force] [--json]
      hypercoop dashboard [--no-browser]
      hypercoop mcp
-     hypercoop setup [--target <codex|claude|agy|opencode|all>] [--local|--global] [--optimize] [--dry-run] [--force]
+     hypercoop setup [--target <codex|claude|agy|opencode|all>] [--local|--global] [--in-settings] [--optimize] [--dry-run] [--force]
      hypercoop doctor [--target <codex|claude|agy|opencode|all>]
      hypercoop update [--version <TAG>]
      hypercoop uninstall [--target <codex|claude|agy|opencode|all>] [--dry-run] [--yes] [--force] [--purge]
@@ -143,10 +145,10 @@ fn main() -> ExitCode {
         },
         "admin" => run_admin(rest),
         "setup" => {
-            let Some(options) = parse_setup(rest) else {
+            let Some((options, in_settings)) = parse_setup(rest) else {
                 return usage_error();
             };
-            checked(setup::run(options).map(|()| true))
+            checked(setup::run(options, in_settings).map(|()| true))
         }
         "doctor" => {
             let target = match rest {
@@ -1344,13 +1346,14 @@ fn checked(result: Result<bool, String>) -> ExitCode {
     }
 }
 
-fn parse_setup(mut args: &[OsString]) -> Option<setup::Options> {
+fn parse_setup(mut args: &[OsString]) -> Option<(setup::Options, bool)> {
     let mut target = None;
     let mut local = false;
     let mut global = false;
     let mut optimize = false;
     let mut dry_run = false;
     let mut force = false;
+    let mut in_settings = false;
     while let Some((flag, rest)) = args.split_first() {
         args = rest;
         match flag.to_str()? {
@@ -1364,19 +1367,22 @@ fn parse_setup(mut args: &[OsString]) -> Option<setup::Options> {
             "--optimize" if !optimize => optimize = true,
             "--dry-run" if !dry_run => dry_run = true,
             "--force" if !force => force = true,
+            "--in-settings" if !in_settings => in_settings = true,
             _ => return None,
         }
     }
-    if target.is_none() && !optimize {
+    // Only a user-wide setup has two ways to register.
+    if (target.is_none() && !optimize) || (in_settings && !global) {
         return None;
     }
-    Some(setup::Options {
+    let options = setup::Options {
         target,
         global,
         dry_run,
         force,
         optimize,
-    })
+    };
+    Some((options, in_settings))
 }
 
 fn shared_error(error: impl std::fmt::Display) -> ExitCode {

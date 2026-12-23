@@ -217,6 +217,10 @@ pub fn render_global(target: Target) -> Result<Outputs, String> {
                 output.content = progressive_disclosure_block(rules, skill, true);
                 global_managed.to_owned()
             } else {
+                // Said by the block of earlier versions, which Claude Code may no longer get.
+                if path == ".claude/rules/workflow.md" {
+                    output.content.push_str(CLAUDE_PATHS);
+                }
                 path
             };
             insert(&mut outputs, path, output)?;
@@ -224,6 +228,8 @@ pub fn render_global(target: Target) -> Result<Outputs, String> {
     }
     Ok(outputs)
 }
+
+const CLAUDE_PATHS: &str = "\nHypercoop is installed for every project. Contracts, written per project by the hypercoop-discovery skill (`~/.claude/skills/hypercoop-discovery/SKILL.md`): `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/TASKS.md`.\n";
 
 fn progressive_disclosure_block(rules_path: &str, skill_path: &str, global: bool) -> String {
     let (intro, contracts) = if global {

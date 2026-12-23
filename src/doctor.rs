@@ -1,6 +1,6 @@
 use std::{
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::{
     approval,
     emitters::Target,
+    plugin,
     setup::{
         self, AGY_MCP, AGY_SETTINGS, CLAUDE_DEPTH, CLAUDE_ENABLED, CLAUDE_MCP, CLAUDE_SETTINGS,
         CLAUDE_USER_MCP, CODEX,
@@ -94,6 +95,16 @@ pub(crate) fn run_with(
             None => "not applicable",
         };
         println!("{name}: {state} | MCP: {mcp} | subagent limits: {limits}");
+        if matches!(target, Target::Claude)
+            && plugin::in_place(home)
+            && let Some(path) = plugin_disabled(root, home)?
+        {
+            println!(
+                "claude plugin {}: disabled by enabledPlugins in {}",
+                plugin::ID,
+                path.display()
+            );
+        }
         if matches!(target, Target::Codex) {
             println!("{}", codex_subagent_default(root, home)?);
         }
@@ -250,11 +261,29 @@ fn claude(root: &Path, home: &Path) -> Result<(bool, Option<bool>), String> {
         .and_then(Value::as_str)
         .and_then(|value| value.parse::<u32>().ok())
         .is_some_and(|depth| depth > 0);
+    let plugin = plugin::in_place(home)
+        && json_mcp(&read_json(&home.join(plugin::FILES[1].0))?["mcpServers"]["hypercoop"])
+        && plugin_disabled(root, home)?.is_none();
     Ok((
-        (json_mcp(&servers["mcpServers"]["hypercoop"]) && enabled)
+        plugin
+            || (json_mcp(&servers["mcpServers"]["hypercoop"]) && enabled)
             || json_mcp(&read_json(&home.join(CLAUDE_USER_MCP))?["mcpServers"]["hypercoop"]),
         Some(depth),
     ))
+}
+
+/// The settings file that disables the plugin folder, the most specific one that says either way.
+fn plugin_disabled(root: &Path, home: &Path) -> Result<Option<PathBuf>, String> {
+    for path in [
+        root.join(".claude/settings.local.json"),
+        root.join(CLAUDE_SETTINGS),
+        home.join(CLAUDE_SETTINGS),
+    ] {
+        if let Some(enabled) = read_json(&path)?["enabledPlugins"][plugin::ID].as_bool() {
+            return Ok((!enabled).then_some(path));
+        }
+    }
+    Ok(None)
 }
 
 fn agy(home: &Path) -> Result<(bool, Option<bool>), String> {

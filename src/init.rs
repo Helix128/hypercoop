@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, Metadata},
     io::{self, Write},
     path::Path,
@@ -12,7 +13,10 @@ use hypercoop::{
 use crate::{
     emitters::{self, BEGIN_MARKER, END_MARKER, Output, Target},
     installed::{self, Record},
+    plugin, uninstall,
 };
+
+const CLAUDE_BLOCK: &str = ".claude/CLAUDE.md";
 
 const HOOK: &str = ".git/hooks/pre-commit";
 const HOOK_CONTENT: &str = "#!/bin/sh\nexec hypercoop validate\n";
@@ -29,6 +33,7 @@ enum Action {
     Create,
     Unchanged,
     Update { previous: Vec<u8>, updated: String },
+    Delete { previous: Vec<u8> },
     Preserve,
 }
 
@@ -41,6 +46,8 @@ pub(crate) struct Summary {
     pub removed: usize,
     /// Leftover files from an earlier version that are still on disk.
     pub leftover: Vec<String>,
+    /// What stays although a newer setup would take it out.
+    pub notes: Vec<String>,
 }
 
 pub fn run(
@@ -81,14 +88,17 @@ pub(crate) fn run_in(
         );
     }
 
-    apply(root, outputs, mode, force, None)
+    apply(root, outputs, mode, force, None, false)
 }
 
 /// Writes rules, skills and agent profiles under `home` instead of a project.
 pub(crate) fn run_global_in(home: &Path, target: Target, force: bool) -> Result<Summary, String> {
     let mut record = installed::load(home);
     let outputs = emitters::render_global(target)?;
-    let summary = apply(home, outputs, None, force, Some(&mut record))?;
+    // Claude Code loads the rules file by itself; with the plugin folder in place the block would
+    // only repeat it.
+    let drop_block = plugin::in_place(home);
+    let summary = apply(home, outputs, None, force, Some(&mut record), drop_block)?;
     installed::save(home, &record)?;
     Ok(summary)
 }
@@ -108,6 +118,9 @@ fn print_summary(summary: &Summary, force: bool) {
         "created: {} | unchanged: {} | updated: {} | preserved: {}{removed}",
         summary.created, summary.unchanged, summary.updated, summary.preserved
     );
+    for note in &summary.notes {
+        println!("{note}");
+    }
     if !summary.leftover.is_empty() {
         println!("{}", leftover_notice(&summary.leftover, force));
     }
@@ -151,6 +164,7 @@ fn apply(
     mode: Option<WorkflowMode>,
     force: bool,
     record: Option<&mut Record>,
+    drop_block: bool,
 ) -> Result<Summary, String> {
     // A record is only kept for global files; projects are never refreshed or removed.
     let project = record.is_none();
@@ -161,6 +175,10 @@ fn apply(
     };
     let mut writes = Vec::new();
     let mut conflicts = Vec::new();
+    let mut left_out = Vec::new();
+    // The files that cannot be written, by the reason.
+    let mut closed = BTreeMap::<String, Vec<String>>::new();
+    let mut block_stays = false;
     for (path_str, output) in &outputs {
         let rel_path = Path::new(path_str);
         let disk_path = root.join(rel_path);
@@ -178,17 +196,45 @@ fn apply(
                 .as_deref()
                 .is_some_and(|record| record.owns(path_str, digest))
         };
-        let action_result = if is_managed_block_path(rel_path) {
+        let action_result = if drop_block && path_str == CLAUDE_BLOCK {
+            match preflight_drop(root, &disk_path, rel_path, &output.content, force, &record) {
+                Ok(None) => continue,
+                Ok(Some(Action::Preserve)) => {
+                    block_stays = true;
+                    summary.notes.push(format!(
+                        "{}: the Hypercoop block stays, you edited it (--force removes it)",
+                        disk_path.display()
+                    ));
+                    Ok(Action::Preserve)
+                }
+                Ok(Some(action)) => Ok(action),
+                Err(error) => Err(error),
+            }
+        } else if is_managed_block_path(rel_path) {
             preflight_managed(root, &disk_path, rel_path, &output.content, force, &owned)
         } else {
             preflight(root, &disk_path, rel_path, output, force, &owned)
         };
+        if !project
+            && !matches!(action_result, Ok(Action::Unchanged))
+            && let Some(reason) = plugin::skill_closed(root, path_str)
+        {
+            let files = closed.entry(reason).or_default();
+            files.push(disk_path.display().to_string());
+            left_out.push(path_str);
+            continue;
+        }
         match action_result {
             Ok(Action::Preserve) => summary.preserved += 1,
             Ok(Action::Unchanged) => summary.unchanged += 1,
             Ok(action) => writes.push((path_str.clone(), action)),
             Err(error) => conflicts.push(error),
         }
+    }
+    for (reason, files) in closed {
+        summary
+            .notes
+            .push(format!("Left out, because {reason}: {}", files.join(", ")));
     }
     let mut legacy: Vec<String> = outputs
         .keys()
@@ -205,6 +251,17 @@ fn apply(
 
     if let Some(record) = record {
         for (path, output) in &outputs {
+            if left_out.contains(&path) {
+                continue;
+            }
+            if drop_block && path == CLAUDE_BLOCK {
+                // An edited block stays recorded, to be recognised later.
+                if !block_stays {
+                    record.files.remove(path);
+                    record.preexisting.remove(path);
+                }
+                continue;
+            }
             let managed = is_managed_block_path(Path::new(path));
             let digest = if managed {
                 installed::block_digest(&output.content)
@@ -214,7 +271,7 @@ fn apply(
             record.files.insert(path.clone(), digest);
         }
         for (path, action) in &writes {
-            if !is_managed_block_path(Path::new(path)) {
+            if !is_managed_block_path(Path::new(path)) || (drop_block && path == CLAUDE_BLOCK) {
                 continue;
             }
             match action {
@@ -231,10 +288,17 @@ fn apply(
         }
     }
 
+    // The block goes only after the rules file is there.
+    writes.sort_by_key(|(path, _)| drop_block && path == CLAUDE_BLOCK);
+
     let mut staged = Vec::new();
     for (path_str, action) in writes {
         let rel_path = Path::new(&path_str);
         let disk_path = root.join(rel_path);
+        if matches!(action, Action::Delete { .. }) {
+            staged.push((path_str, action, None));
+            continue;
+        }
         let parent = disk_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -259,31 +323,46 @@ fn apply(
                 .set_permissions(fs::Permissions::from_mode(0o755))
                 .map_err(|err| at(rel_path, err))?;
         }
-        staged.push((path_str, action, temporary));
+        staged.push((path_str, action, Some(temporary)));
     }
     // shortcut: atomic publication per file, add a transaction journal if recovery across files is required.
     for (path_str, action, temporary) in staged {
         let rel_path = Path::new(&path_str);
         let disk_path = root.join(rel_path);
         checked_relative_parents(root, rel_path)?;
+        // A block goes into or out of a file that the user shares with us.
+        if !project && is_managed_block_path(rel_path) {
+            installed::keep_copy(root, &path_str)?;
+        }
+        let unchanged = |previous: &[u8]| -> Result<(), String> {
+            if !metadata_at(&disk_path, rel_path)?
+                .is_some_and(|entry| entry.is_file() && !is_link(&entry))
+                || fs::read(&disk_path).map_err(|err| at(rel_path, err))? != previous
+            {
+                return Err(at(rel_path, "changed since preflight"));
+            }
+            Ok(())
+        };
         match action {
             Action::Create => {
                 temporary
+                    .unwrap()
                     .persist_noclobber(&disk_path)
                     .map_err(|err| at(rel_path, err))?;
                 summary.created += 1;
             }
             Action::Update { previous, .. } => {
-                if !metadata_at(&disk_path, rel_path)?
-                    .is_some_and(|entry| entry.is_file() && !is_link(&entry))
-                    || fs::read(&disk_path).map_err(|err| at(rel_path, err))? != previous
-                {
-                    return Err(at(rel_path, "changed since preflight"));
-                }
+                unchanged(&previous)?;
                 temporary
+                    .unwrap()
                     .persist(&disk_path)
                     .map_err(|err| at(rel_path, err))?;
                 summary.updated += 1;
+            }
+            Action::Delete { previous } => {
+                unchanged(&previous)?;
+                fs::remove_file(&disk_path).map_err(|err| at(rel_path, err))?;
+                summary.removed += 1;
             }
             _ => unreachable!(),
         }
@@ -471,6 +550,49 @@ fn preflight_managed(
             })
         }
     }
+}
+
+/// Takes the block of an earlier version out. `None` when there is none, `Preserve` when the user
+/// edited it.
+fn preflight_drop(
+    root: &Path,
+    disk_path: &Path,
+    rel_path: &Path,
+    expected_block: &str,
+    force: bool,
+    record: &Option<&mut Record>,
+) -> Result<Option<Action>, String> {
+    let Some(record) = record.as_deref() else {
+        return Ok(None);
+    };
+    checked_relative_parents(root, rel_path)?;
+    let Some(entry) = metadata_at(disk_path, rel_path)? else {
+        return Ok(None);
+    };
+    if !entry.is_file() || is_link(&entry) {
+        return Err(at(rel_path, "the destination must be a regular file"));
+    }
+    let previous = fs::read(disk_path).map_err(|err| at(rel_path, err))?;
+    let text = std::str::from_utf8(&previous)
+        .map_err(|_| at(rel_path, "the existing file is not valid UTF-8"))?;
+    let Some((start, end)) = parse_managed_block(text).map_err(|err| at(rel_path, err))? else {
+        return Ok(None);
+    };
+    if !force
+        && !same_content(&text.as_bytes()[start..end], expected_block)
+        && !record.owns(CLAUDE_BLOCK, &installed::block_digest(&text[start..end]))
+    {
+        return Ok(Some(Action::Preserve));
+    }
+    if entry.permissions().readonly() {
+        return Err(at(rel_path, "the file is read-only"));
+    }
+    Ok(Some(
+        match uninstall::without_block(text, start, end, CLAUDE_BLOCK, record) {
+            Some(updated) => Action::Update { previous, updated },
+            None => Action::Delete { previous },
+        },
+    ))
 }
 
 fn at(path: &Path, message: impl std::fmt::Display) -> String {

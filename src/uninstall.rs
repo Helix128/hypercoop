@@ -10,18 +10,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use jsonc_parser::{
-    ParseOptions,
-    cst::{CstObject, CstRootNode},
-};
 use serde_json::{Value, json};
-use toml_edit::DocumentMut;
 
 use crate::{
+    edit,
     emitters::{self, Target},
     init,
-    installed::{self, Record, Setting, config_value, lookup},
-    setup,
+    installed::{self, Record, Setting, config_value, lookup, registrations, released, within},
+    plugin, setup,
 };
 
 const CLIENTS: [&str; 4] = ["codex", "claude", "agy", "opencode"];
@@ -75,6 +71,8 @@ struct Change {
     after: Option<String>,
     /// The settings that leave a configuration file.
     keys: Vec<String>,
+    /// The settings that get their earlier value back.
+    back: Vec<String>,
 }
 
 #[derive(Default)]
@@ -84,6 +82,8 @@ struct Plan {
     kept: Vec<(String, String)>,
     /// Recorded files that are already gone.
     gone: Vec<String>,
+    /// What the record still has to know about each configuration file afterwards.
+    settings: BTreeMap<String, Option<Setting>>,
 }
 
 enum Found {
@@ -141,18 +141,6 @@ fn settings_files(client: &str) -> &'static [&'static str] {
     }
 }
 
-fn registrations(relative: &str) -> &'static [&'static str] {
-    if relative == setup::CODEX {
-        &["mcp_servers.hypercoop"]
-    } else if relative == setup::CLAUDE_SETTINGS {
-        &[]
-    } else if relative.starts_with(".config/opencode/") {
-        &["mcp.servers.hypercoop", "mcp.hypercoop"]
-    } else {
-        &["mcpServers.hypercoop"]
-    }
-}
-
 /// The settings `setup --global` adds besides the registration, with their values.
 fn defaults(home: &Path, relative: &str) -> Vec<(&'static str, Value)> {
     if relative == setup::CODEX {
@@ -177,16 +165,6 @@ fn runs_hypercoop(command: Option<&Value>) -> bool {
             Some("hypercoop" | "hypercoop.exe")
         )
     })
-}
-
-/// Whether the registration is exactly what `setup` writes. Nothing looser proves that it is ours.
-fn untouched_registration(relative: &str, entry: &Value) -> bool {
-    let written = if relative.starts_with(".config/opencode/") {
-        json!({"type": "local", "command": ["hypercoop", "mcp"]})
-    } else {
-        json!({"command": "hypercoop", "args": ["mcp"]})
-    };
-    *entry == written
 }
 
 fn registered(home: &Path, client: &str) -> Result<bool, String> {
@@ -215,11 +193,16 @@ fn hypercoop_writes(relative: &str) -> bool {
     init::is_managed_block_path(Path::new(relative))
         || (under(&[".claude/rules/", ".agents/rules/"]) && relative.ends_with(".md"))
         || (under(&[".claude/skills/", ".agents/skills/"]) && relative.ends_with("/SKILL.md"))
+        || is_plugin_file(relative)
         || (under(&[
             ".claude/agents/",
             ".codex/agents/",
             ".config/opencode/agents/",
         ]) && (relative.ends_with(".md") || relative.ends_with(".toml")))
+}
+
+fn is_plugin_file(relative: &str) -> bool {
+    plugin::FILES.iter().any(|(path, _)| *path == relative)
 }
 
 /// Every global path this or an earlier release wrote, and what the record names.
@@ -234,6 +217,12 @@ fn known_paths(record: &Record) -> Result<BTreeMap<String, BTreeSet<String>>, St
             };
             paths.entry(path).or_default().insert(digest);
         }
+    }
+    for (path, content) in plugin::FILES {
+        paths
+            .entry(path.into())
+            .or_default()
+            .insert(installed::digest(content.as_bytes()));
     }
     for (path, _) in installed::shipped() {
         paths.entry(path.into()).or_default();
@@ -342,27 +331,21 @@ fn plan(home: &Path, selected: &[&str], force: bool, record: &Record) -> Result<
                 );
                 continue;
             }
-            let mut head = &text[..start];
-            let tail = &text[end..];
-            let preexisting = record.preexisting.contains(relative);
-            // Take back the blank line that was added in front of the block.
-            if tail.is_empty()
-                && (preexisting || head.ends_with("\n\n") || head.ends_with("\r\n\r\n"))
-            {
-                head = head
-                    .strip_suffix("\r\n")
-                    .or_else(|| head.strip_suffix('\n'))
-                    .unwrap_or(head);
+            let after = without_block(text, start, end, relative, record);
+            if let Some(after) = &after {
+                only_the_block(text, after)
+                    .map_err(|error| format!("{}: {error}", home.join(relative).display()))?;
             }
-            let after = format!("{head}{tail}");
-            let after = (preexisting || !after.trim().is_empty()).then_some(after);
             plan.change(relative, bytes, after, Vec::new());
             continue;
         }
         let digest = installed::digest(&bytes);
         if current.contains(&digest) || record.owns(relative, &digest) {
             plan.change(relative, bytes, None, Vec::new());
-        } else if recorded || readers.iter().any(|client| traces.contains(client)) {
+        // In the plugin folder only the files that we wrote are ours to name or remove.
+        } else if recorded
+            || (!is_plugin_file(relative) && readers.iter().any(|client| traces.contains(client)))
+        {
             if force {
                 plan.change(relative, bytes, None, Vec::new());
             } else {
@@ -382,8 +365,7 @@ fn plan(home: &Path, selected: &[&str], force: bool, record: &Record) -> Result<
             continue;
         }
         for &relative in settings_files(client) {
-            let setting = record.settings.get(relative);
-            plan_settings(home, relative, setting, chosen, rules_deleted, &mut plan)?;
+            plan_settings(home, relative, record, chosen, rules_deleted, &mut plan)?;
         }
     }
     let unloaded = plan
@@ -415,14 +397,57 @@ impl Plan {
             before,
             after,
             keys,
+            back: Vec::new(),
         });
+    }
+}
+
+/// The instruction file without the block, `None` when nothing of the user's is left in it.
+pub(crate) fn without_block(
+    text: &str,
+    start: usize,
+    end: usize,
+    relative: &str,
+    record: &Record,
+) -> Option<String> {
+    let mut head = &text[..start];
+    let tail = &text[end..];
+    let preexisting = record.preexisting.contains(relative);
+    // Take back the line break that was added in front of the block. A release without a record
+    // always added one.
+    if tail.is_empty()
+        && (preexisting
+            || !record.files.contains_key(relative)
+            || head.ends_with("\n\n")
+            || head.ends_with("\r\n\r\n"))
+    {
+        head = head
+            .strip_suffix("\r\n")
+            .or_else(|| head.strip_suffix('\n'))
+            .unwrap_or(head);
+    }
+    let after = format!("{head}{tail}");
+    (preexisting || !after.trim().is_empty()).then_some(after)
+}
+
+/// Fails unless everything outside the block is still there.
+fn only_the_block(before: &str, after: &str) -> Result<(), &'static str> {
+    let Ok(Some((start, end))) = init::parse_managed_block(before) else {
+        return Err("damaged Hypercoop markers");
+    };
+    let rest = format!("{}{}", &before[..start], &before[end..]);
+    let trim = |text: &str| text.trim_end_matches(['\r', '\n']).to_owned();
+    if trim(&rest) == trim(after) {
+        Ok(())
+    } else {
+        Err("the change would touch more than Hypercoop's block, so nothing was written")
     }
 }
 
 fn plan_settings(
     home: &Path,
     relative: &str,
-    record: Option<&Setting>,
+    record: &Record,
     // Otherwise only the `instructions` entry of a deleted rules file is looked at.
     chosen: bool,
     rules_deleted: bool,
@@ -430,7 +455,12 @@ fn plan_settings(
 ) -> Result<(), String> {
     let bytes = match inspect(home, relative)? {
         Found::File(bytes) => bytes,
-        Found::Missing => return Ok(()),
+        Found::Missing => {
+            if chosen {
+                plan.settings.insert(relative.into(), None);
+            }
+            return Ok(());
+        }
         Found::Link => {
             plan.keep(relative, "it is a link, which is never followed");
             return Ok(());
@@ -443,12 +473,10 @@ fn plan_settings(
     let path = home.join(relative);
     let fail = |error: &str| format!("{}: {error}", path.display());
     let text = std::str::from_utf8(&bytes).map_err(|_| fail("the file is not valid UTF-8"))?;
-    let (source, hypercompact) = if relative == setup::CODEX {
-        let (source, block) = setup::extract_codex_hc_block(&path, text)?;
-        (source, block)
-    } else {
-        (text.to_owned(), None)
-    };
+    if relative == setup::CODEX {
+        setup::check_codex_hc_markers(&path, text)?;
+    }
+    let source = text.to_owned();
     let value = match config_value(relative, &source) {
         Some(value) => value,
         None if chosen => {
@@ -462,27 +490,48 @@ fn plan_settings(
         }
     };
 
-    let mut keys = Vec::new();
+    let setting = record.settings.get(relative);
+    let mut left = setting.cloned().unwrap_or_default();
+    let (mut keys, mut back) = (Vec::new(), Vec::new());
+    for (key, replaced) in setting.iter().flat_map(|setting| &setting.replaced) {
+        if !chosen && !(rules_deleted && key == "instructions") {
+            continue;
+        }
+        left.replaced.remove(key);
+        if lookup(&value, key) == Some(&replaced.new) {
+            left.added.retain(|added, _| !within(added, key));
+            back.push(key.clone());
+        } else if lookup(&value, key).is_some()
+            && !left.added.keys().any(|added| within(added, key))
+        {
+            plan.keep(relative, format!("{key} stays: you changed it"));
+        }
+    }
     for &key in registrations(relative).iter().filter(|_| chosen) {
-        let Some(entry) = lookup(&value, key) else {
+        // Gone, or it goes with the value that comes back in its place.
+        let Some(entry) = lookup(&value, key)
+            .filter(|_| !back.iter().any(|back| back != key && within(key, back)))
+        else {
+            left.forget(key);
             continue;
         };
-        let added = record.is_none_or(|record| {
-            record.added.keys().any(|added| {
-                added
-                    .strip_prefix(key)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-            })
-        });
-        if !untouched_registration(relative, entry) {
-            plan.keep(
-                relative,
-                format!("{key} stays: it is not as setup wrote it"),
-            );
-        } else if !added {
-            plan.keep(relative, format!("{key} stays: setup did not add it"));
-        } else {
+        let Some(reason) = record.users(relative, key, entry) else {
+            left.forget(key);
             keys.push(key.to_owned());
+            continue;
+        };
+        plan.keep(relative, format!("{key} stays: {reason}"));
+        if left.users.contains(key) {
+            for (added, wanted) in setting.iter().flat_map(|setting| &setting.added) {
+                if within(added, key) && lookup(&value, added) == Some(wanted) {
+                    keys.push(added.clone());
+                }
+            }
+            left.forget(key);
+        }
+        // Without a word about it, the next uninstall would take it for ours.
+        if released(relative, entry) && !back.iter().chain(&keys).any(|gone| within(gone, key)) {
+            left.users.insert(key.into());
         }
     }
     let mut item = None;
@@ -490,10 +539,10 @@ fn plan_settings(
         let Some(current) = lookup(&value, key) else {
             continue;
         };
-        if !chosen && key != "instructions" {
+        if (!chosen && key != "instructions") || back.iter().any(|back| within(key, back)) {
             continue;
         }
-        let added = record.and_then(|record| record.added.get(key));
+        let added = setting.and_then(|setting| setting.added.get(key));
         let holds = |wanted: &Value| match current.as_array() {
             Some(list) if key == "instructions" => list.contains(wanted),
             _ => current == wanted,
@@ -506,6 +555,7 @@ fn plan_settings(
             if let Some(ours) = ours {
                 item = ours.as_str().map(str::to_owned);
                 keys.push(key.to_owned());
+                left.added.remove(key);
             } else if added.is_some() {
                 plan.keep(relative, format!("{key} stays: you changed it"));
             } else if holds(&default) {
@@ -519,6 +569,7 @@ fn plan_settings(
         match added {
             Some(added) if holds(added) => {
                 keys.push(key.to_owned());
+                left.added.remove(key);
             }
             Some(_) => plan.keep(relative, format!("{key} stays: you changed it")),
             None if holds(&default) => plan.keep(
@@ -528,118 +579,98 @@ fn plan_settings(
             None => {}
         }
     }
-    if keys.is_empty() {
+    if left.added.is_empty() && left.replaced.is_empty() {
+        left = Setting {
+            users: left.users,
+            ..Setting::default()
+        };
+    }
+    let left = Some(left).filter(|left| !left.is_empty());
+    plan.settings.insert(relative.into(), left);
+    if keys.is_empty() && back.is_empty() {
         return Ok(());
     }
 
     let containers: Vec<&str> = {
-        let mut containers: Vec<&str> = record
+        let mut containers: Vec<&str> = setting
             .iter()
-            .flat_map(|record| record.containers.iter().map(String::as_str))
+            .flat_map(|setting| setting.containers.iter().map(String::as_str))
+            .filter(|key| !back.iter().any(|back| within(key, back)))
             .collect();
         // Innermost first.
         containers.sort_by_key(|key| std::cmp::Reverse(key.matches('.').count()));
         containers
     };
-    let (mut after, empty) = if relative.ends_with(".toml") {
-        let mut doc: DocumentMut = source.parse().map_err(|_| fail("invalid TOML"))?;
-        for key in &keys {
-            remove_toml(&mut doc, key, false);
+    let toml = relative.ends_with(".toml");
+    let mut after = source.clone();
+    for key in &back {
+        let parts: Vec<_> = key.split('.').collect();
+        let old = &setting.unwrap().replaced[key].old;
+        after = edit::put_back(&after, &parts, toml, old).map_err(|error| fail(&error))?;
+    }
+    for key in &keys {
+        let parts: Vec<_> = key.split('.').collect();
+        after = if toml {
+            edit::toml_remove(&after, &parts)
+        } else if key == "instructions" {
+            edit::json_remove_item(&after, &parts, item.as_deref().unwrap_or_default())
+        } else {
+            edit::json_remove(&after, &parts, false)
         }
-        for key in &containers {
-            remove_toml(&mut doc, key, true);
+        .map_err(|error| fail(&error))?;
+    }
+    for key in &containers {
+        let parts: Vec<_> = key.split('.').collect();
+        after = if toml {
+            edit::toml_remove_empty(&after, &parts)
+        } else {
+            edit::json_remove(&after, &parts, true)
         }
-        let mut after = doc.to_string();
-        keep_comments(&source, &mut after, true);
-        if let Some(block) = &hypercompact {
-            after = setup::append_block(&after, block);
-        }
-        if text.contains("\r\n") {
-            after = after.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
-        let empty = after.trim().is_empty();
-        (after, empty)
+        .map_err(|error| fail(&error))?;
+    }
+    keep_comments(&source, &mut after, toml);
+    let changed = [&keys[..], &back].concat();
+    if back.iter().any(|key| key == "instructions") {
+        item = Some(home.join(RULES).display().to_string());
+    }
+    edit::check(relative, &source, &after, &changed, item.as_deref())
+        .map_err(|error| fail(&error))?;
+    let empty = if toml {
+        after.trim().is_empty()
     } else {
-        let cst = CstRootNode::parse(&source, &ParseOptions::default())
-            .map_err(|_| fail("invalid JSON"))?;
-        let object = cst.object_value().ok_or_else(|| fail("invalid JSON"))?;
-        for key in &keys {
-            remove_json(&object, key, item.as_deref(), false);
-        }
-        for key in &containers {
-            remove_json(&object, key, None, true);
-        }
-        let mut after = setup::keep_single_line(Some(text), cst.to_string());
-        keep_comments(&source, &mut after, false);
-        if text.contains("\r\n") {
-            after = after.replace("\r\n", "\n").replace('\n', "\r\n");
-        }
-        // The schema address is the only "//" in a file that setup created.
-        let rest = after.replace(setup::OPENCODE_SCHEMA, "");
-        let empty = !rest.contains("//")
-            && !rest.contains("/*")
-            && config_value(relative, &after)
-                .and_then(|value| value.as_object().cloned())
-                .is_some_and(|object| object.keys().all(|key| key == "$schema"));
-        (after, empty)
+        let rest = config_value(relative, &after);
+        edit::comments(&after, false).is_empty()
+            && (rest == Some(json!({})) || rest == Some(json!({"$schema": setup::OPENCODE_SCHEMA})))
     };
 
-    // Give back the exact bytes of before setup when only line breaks at the end differ.
-    if let Some(before) = record.and_then(|record| record.before.as_deref()) {
+    // Give back the exact bytes of before setup when only line breaks at the end differ, or the
+    // braces that an empty OpenCode file got.
+    if let Some(before) = setting.and_then(|setting| setting.before.as_deref()) {
         let trimmed = after.trim_end_matches(['\r', '\n']).to_owned();
+        let eol = if after.contains("\r\n") { "\r\n" } else { "\n" };
+        let head = after
+            .strip_suffix(&format!("{{{eol}}}{eol}"))
+            .map(|head| [head, head.strip_suffix(eol).unwrap_or(head)].map(str::to_owned));
         if let Some(exact) = [after.clone(), trimmed]
             .into_iter()
+            .chain(head.into_iter().flatten())
             .find(|candidate| installed::digest(candidate.as_bytes()) == before)
         {
             after = exact;
         }
     }
-    let delete = empty && record.is_some_and(|record| record.created);
+    let delete = empty && setting.is_some_and(|setting| setting.created);
     plan.change(relative, bytes, (!delete).then_some(after), keys);
+    plan.changes.last_mut().unwrap().back = back;
     Ok(())
-}
-
-/// The comments of a TOML or JSONC document, strings skipped.
-fn comments(text: &str, toml: bool) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(['"', '\'', '#', '/']) {
-        rest = &rest[start..];
-        let quote = ["\"\"\"", "'''", "\"", "'"]
-            .into_iter()
-            .find(|quote| (toml || *quote == "\"") && rest.starts_with(quote));
-        let length = if let Some(quote) = quote {
-            let mut at = quote.len();
-            while at < rest.len() && !rest.as_bytes()[at..].starts_with(quote.as_bytes()) {
-                at += if rest.as_bytes()[at] == b'\\' && quote.starts_with('"') {
-                    2
-                } else {
-                    1
-                };
-            }
-            (at + quote.len()).min(rest.len())
-        } else if (toml && rest.starts_with('#')) || (!toml && rest.starts_with("//")) {
-            let end = rest.find('\n').unwrap_or(rest.len());
-            found.push(rest[..end].trim_end());
-            end
-        } else if !toml && rest.starts_with("/*") {
-            let end = rest.find("*/").map_or(rest.len(), |end| end + 2);
-            found.push(&rest[..end]);
-            end
-        } else {
-            1
-        };
-        rest = &rest[length..];
-    }
-    found
 }
 
 /// Puts the comments that left with a removed table or key at the end of the file.
 fn keep_comments(before: &str, after: &mut String, toml: bool) {
-    let mut present = comments(after, toml);
+    let mut present = edit::comments(after, toml);
     let mut lost = String::new();
-    for comment in comments(before, toml) {
-        match present.iter().position(|kept| *kept == comment) {
+    for (_, comment) in edit::comments(before, toml) {
+        match present.iter().position(|(_, kept)| *kept == comment) {
             Some(found) => {
                 present.swap_remove(found);
             }
@@ -652,71 +683,15 @@ fn keep_comments(before: &str, after: &mut String, toml: bool) {
     if lost.is_empty() {
         return;
     }
-    if !after.is_empty() && !after.ends_with('\n') {
-        after.push('\n');
-    }
-    after.push_str(&lost);
-}
-
-fn remove_toml(doc: &mut DocumentMut, key: &str, only_if_empty: bool) {
-    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
-    let (parents, last) = match key.rsplit_once('.') {
-        Some((parents, last)) => (Some(parents), last),
-        None => (None, key),
-    };
-    for part in parents.iter().flat_map(|parents| parents.split('.')) {
-        let Some(child) = table
-            .get_mut(part)
-            .and_then(|item| item.as_table_like_mut())
-        else {
-            return;
-        };
-        table = child;
-    }
-    let empty = table
-        .get(last)
-        .and_then(|item| item.as_table_like())
-        .is_some_and(|child| child.is_empty());
-    if !only_if_empty || empty {
-        table.remove(last);
-    }
-}
-
-/// Removes `key`, or only `item` from the list at `key`.
-fn remove_json(object: &CstObject, key: &str, item: Option<&str>, only_if_empty: bool) {
-    if let Some((section, rest)) = key.split_once('.') {
-        if let Some(child) = object.object_value(section) {
-            remove_json(&child, rest, item, only_if_empty);
-        }
-        return;
-    }
-    let Some(prop) = object.get(key) else {
-        return;
-    };
-    if only_if_empty {
-        let text = prop
-            .value()
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        let inner: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-        if inner == "{}" || inner == "[]" {
-            prop.remove();
-        }
-    } else if key == "instructions" {
-        let Some(list) = prop.array_value() else {
-            return;
-        };
-        for element in list.elements() {
-            let ours = element
-                .to_serde_value()
-                .is_some_and(|value| value.as_str() == item);
-            if ours {
-                element.remove();
-            }
-        }
+    let eol = if before.contains("\r\n") {
+        "\r\n"
     } else {
-        prop.remove();
+        "\n"
+    };
+    if !after.is_empty() && !after.ends_with('\n') {
+        after.push_str(eol);
     }
+    after.push_str(&lost.replace('\n', eol));
 }
 
 /// Saved session links and credentials, and the databases that must stay.
@@ -783,13 +758,14 @@ fn saved_data(home: &Path) -> Result<Saved, String> {
         return Ok(saved);
     }
     let record = home.join(installed::RECORD);
+    let backups = home.join(installed::BACKUPS);
     let mut folders = vec![folder.clone()];
     while let Some(current) = folders.pop() {
         let fail = |error: io::Error| format!("{}: {error}", current.display());
         for entry in fs::read_dir(&current).map_err(fail)? {
             let path = entry.map_err(fail)?.path();
             let entry = fs::symlink_metadata(&path).map_err(fail)?;
-            if init::is_link(&entry) || path == record {
+            if init::is_link(&entry) || path == record || path == backups {
                 continue;
             }
             if entry.is_dir() {
@@ -879,26 +855,79 @@ fn execute(
         }
     }
 
-    if plan.changes.is_empty() && purged.is_empty() && plan.kept.is_empty() {
+    let mut shared: Vec<&str> = selected
+        .iter()
+        .flat_map(|client| settings_files(client).iter().copied())
+        .collect();
+    shared.extend(
+        [
+            (".codex/AGENTS.md", "codex"),
+            (".claude/CLAUDE.md", "claude"),
+        ]
+        .iter()
+        .filter(|(_, client)| selected.contains(client))
+        .map(|(path, _)| *path),
+    );
+    // A copy goes once its file is clean; where something stays, the copy stays and is named.
+    let stays = |relative: &&str| plan.kept.iter().any(|(kept, _)| kept == *relative);
+    let cleaned: Vec<PathBuf> = shared
+        .iter()
+        .filter(|relative| !stays(relative))
+        .map(|relative| installed::copy_path(home, relative))
+        .collect();
+    let mut copies: Vec<PathBuf> = cleaned
+        .iter()
+        .filter(|path| path.is_file())
+        .cloned()
+        .collect();
+    let mut left: Vec<PathBuf> = shared
+        .iter()
+        .filter(|relative| stays(relative))
+        .map(|relative| installed::copy_path(home, relative))
+        .filter(|path| path.is_file())
+        .collect();
+    if options.purge {
+        left.clear();
+        copies = fs::read_dir(home.join(installed::BACKUPS))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+    }
+    if selected.contains(&"claude") {
+        report_disabled_plugin(home);
+    }
+
+    if plan.changes.is_empty() && purged.is_empty() && copies.is_empty() && plan.kept.is_empty() {
         println!("Nothing of Hypercoop's setup was left to remove.");
     }
-    if !plan.changes.is_empty() || !purged.is_empty() || program.is_some() {
+    if !plan.changes.is_empty() || !purged.is_empty() || !copies.is_empty() || program.is_some() {
         println!("Hypercoop will remove:");
         for change in &plan.changes {
             println!("  {}", describe(home, change));
         }
-        for path in purged {
+        for path in purged.iter().chain(&copies) {
             println!("  {}", path.display());
         }
         if let Some(program) = &program {
             println!("  {} (the program)", program.display());
         }
     } else {
+        if options.yes && !options.dry_run {
+            let known = record.clone();
+            forget(&[], &[], &plan, &mut record);
+            if record != known {
+                installed::save(home, &record)?;
+            }
+        }
         report_kept(home, &plan, saved, options.purge);
+        report_copies(&left);
         return Ok(true);
     }
     if options.dry_run {
         report_kept(home, &plan, saved, options.purge);
+        report_copies(&left);
         println!("This was a dry run: nothing was changed.");
         return Ok(true);
     }
@@ -933,12 +962,26 @@ fn execute(
     let mut done = Vec::new();
     let result = (|| {
         let mut applied = 0;
-        let outcome = apply(home, &plan, &mut applied);
+        let outcome = apply(home, &plan, &shared, &mut applied);
         let (changed, pending) = plan.changes.split_at(applied);
         done.extend(changed.iter().map(|change| describe(home, change)));
-        forget(changed, pending.is_empty(), &plan.gone, &mut record);
+        forget(changed, pending, &plan, &mut record);
         let saving = installed::save(home, &record);
         outcome.and(saving)?;
+        // Also the copies this run made.
+        for path in copies.iter().chain(&cleaned) {
+            match fs::remove_file(path) {
+                Ok(()) if copies.contains(path) => done.push(path.display().to_string()),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", path.display()));
+                }
+                _ => {}
+            }
+        }
+        // Both fail, as intended, when they hold anything else.
+        let backups = home.join(installed::BACKUPS);
+        let _ = fs::remove_dir(&backups);
+        let _ = fs::remove_dir(backups.parent().unwrap());
         for path in purged {
             fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
             done.push(path.display().to_string());
@@ -974,13 +1017,41 @@ fn execute(
         println!("  {line}");
     }
     report_kept(home, &plan, saved, options.purge);
+    report_copies(&left);
     Ok(true)
+}
+
+fn report_copies(copies: &[PathBuf]) {
+    for path in copies {
+        println!(
+            "A private copy from before the first change stays: {}",
+            path.display()
+        );
+    }
+}
+
+/// The user's choice to disable the plugin is theirs and stays.
+fn report_disabled_plugin(home: &Path) {
+    let relative = setup::CLAUDE_SETTINGS;
+    let disabled = fs::read_to_string(home.join(relative))
+        .ok()
+        .and_then(|text| config_value(relative, &text))
+        .is_some_and(|value| value["enabledPlugins"][plugin::ID] == false);
+    if disabled {
+        println!(
+            "{}: enabledPlugins {} stays: you disabled the plugin.",
+            home.join(relative).display(),
+            plugin::ID
+        );
+    }
 }
 
 fn describe(home: &Path, change: &Change) -> String {
     let path = home.join(&change.relative).display().to_string();
-    if !change.keys.is_empty() {
-        format!("{path}: {}", change.keys.join(", "))
+    if !change.keys.is_empty() || !change.back.is_empty() {
+        let back = change.back.iter().map(|key| format!("{key} as it was"));
+        let parts: Vec<_> = change.keys.iter().cloned().chain(back).collect();
+        format!("{path}: {}", parts.join(", "))
     } else if change.after.is_some() {
         format!("{path}: the Hypercoop section")
     } else {
@@ -1032,7 +1103,7 @@ fn confirmed(input: Option<&mut dyn BufRead>) -> Result<bool, String> {
 }
 
 /// `applied` counts the changes made, also when a later one fails.
-fn apply(home: &Path, plan: &Plan, applied: &mut usize) -> Result<(), String> {
+fn apply(home: &Path, plan: &Plan, shared: &[&str], applied: &mut usize) -> Result<(), String> {
     let mut staged = Vec::new();
     for change in &plan.changes {
         let path = home.join(&change.relative);
@@ -1059,6 +1130,9 @@ fn apply(home: &Path, plan: &Plan, applied: &mut usize) -> Result<(), String> {
         {
             return Err(format!("{}: changed since preflight", path.display()));
         }
+        if shared.contains(&change.relative.as_str()) {
+            installed::keep_copy(home, &change.relative)?;
+        }
         match temporary {
             Some(temporary) => {
                 temporary
@@ -1084,28 +1158,23 @@ fn apply(home: &Path, plan: &Plan, applied: &mut usize) -> Result<(), String> {
 }
 
 /// Drops from the record what is no longer there.
-fn forget(changed: &[Change], finished: bool, gone: &[String], record: &mut Record) {
+fn forget(changed: &[Change], pending: &[Change], plan: &Plan, record: &mut Record) {
     let removed = changed
         .iter()
-        .filter(|change| change.keys.is_empty())
+        .filter(|change| change.keys.is_empty() && change.back.is_empty())
         .map(|change| &change.relative);
-    for relative in removed.chain(gone.iter().filter(|_| finished)) {
+    for relative in removed.chain(plan.gone.iter().filter(|_| pending.is_empty())) {
         record.files.remove(relative);
         record.preexisting.remove(relative);
     }
-    for change in changed {
-        if let Some(setting) = record.settings.get_mut(&change.relative) {
-            setting.added.retain(|added, _| {
-                !change.keys.iter().any(|key| {
-                    added
-                        .strip_prefix(key.as_str())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-                })
-            });
-            if setting.added.is_empty() {
-                record.settings.remove(&change.relative);
-            }
+    for (relative, left) in &plan.settings {
+        if pending.iter().any(|change| change.relative == *relative) {
+            continue;
         }
+        match left {
+            Some(left) => record.settings.insert(relative.clone(), left.clone()),
+            None => record.settings.remove(relative),
+        };
     }
 }
 
