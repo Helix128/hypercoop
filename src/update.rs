@@ -121,8 +121,6 @@ pub fn run(version: Option<&str>) -> Result<(), String> {
     result
 }
 
-/// After a failed install, move the original executable back if nothing
-/// replaced it. Runs only after the installer has exited.
 /// Renames a program. On Windows an antivirus often has a new program open for a moment, so a
 /// file in use is tried again for up to three seconds.
 pub(crate) fn rename_program(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -142,9 +140,11 @@ pub(crate) fn rename_program(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// After a failed install, move the original executable back if nothing
+/// replaced it. Runs only after the installer has exited.
 fn restore_on_failure(result: &Result<(), String>, exe: &Path, old: &Path) {
     if result.is_err() && !exe.exists() {
-        let _ = std::fs::rename(old, exe);
+        let _ = rename_program(old, exe);
     }
 }
 

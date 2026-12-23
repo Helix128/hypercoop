@@ -40,7 +40,7 @@ impl Home {
         let built = env!("CARGO_BIN_EXE_hypercoop");
         // Windows cannot delete one link of a program that runs through another.
         if cfg!(windows) || fs::hard_link(built, self.program()).is_err() {
-            fs::copy(built, self.program()).unwrap();
+            common::copy_program(built, &self.at("bin"), "hypercoop");
         }
     }
 

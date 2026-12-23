@@ -1243,7 +1243,7 @@ fn delete_running(exe: &Path) -> io::Result<()> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     if let Err(error) = started {
-        let _ = fs::rename(&staged, exe);
+        let _ = crate::update::rename_program(&staged, exe);
         let _ = fs::remove_dir(&stage);
         return Err(error);
     }

@@ -11,6 +11,16 @@ function Get-Setting {
     return $value
 }
 
+# An antivirus often has a new program open for a moment: try for up to three seconds.
+function Move-Program {
+    param ([string]$From, [string]$To)
+    for ($try = 1; ; $try++) {
+        try { Move-Item -LiteralPath $From -Destination $To -Force -ErrorAction Stop; return }
+        catch [IO.IOException] { if ($try -ge 60) { throw } }
+        Start-Sleep -Milliseconds 50
+    }
+}
+
 $repo = Get-Setting 'HYPERCOOP_REPO' 'Helix128/hypercoop'
 $version = Get-Setting 'HYPERCOOP_VERSION' 'latest'
 $installDir = Get-Setting 'HYPERCOOP_INSTALL_DIR' (Join-Path $env:LOCALAPPDATA 'Programs\hypercoop')
@@ -63,9 +73,9 @@ try {
         # A running exe cannot be overwritten but can be renamed.
         $old = "$target.old"
         Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
-        Move-Item -LiteralPath $target -Destination $old -Force
+        Move-Program $target $old
     }
-    Move-Item -LiteralPath (Join-Path $extract 'hypercoop.exe') -Destination $target
+    Move-Program (Join-Path $extract 'hypercoop.exe') $target
 }
 finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
