@@ -109,7 +109,7 @@ pub fn run(version: Option<&str>) -> Result<(), String> {
     let old = if windows {
         let old = exe.with_extension("exe.old");
         let _ = std::fs::remove_file(&old);
-        std::fs::rename(&exe, &old).map_err(|e| format!("hypercoop update: rename: {e}"))?;
+        rename_program(&exe, &old).map_err(|e| format!("hypercoop update: rename: {e}"))?;
         Some(old)
     } else {
         None
@@ -123,6 +123,25 @@ pub fn run(version: Option<&str>) -> Result<(), String> {
 
 /// After a failed install, move the original executable back if nothing
 /// replaced it. Runs only after the installer has exited.
+/// Renames a program. On Windows an antivirus often has a new program open for a moment, so a
+/// file in use is tried again for up to three seconds.
+pub(crate) fn rename_program(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let start = std::time::Instant::now();
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                    && start.elapsed().as_secs() < 3 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn restore_on_failure(result: &Result<(), String>, exe: &Path, old: &Path) {
     if result.is_err() && !exe.exists() {
         let _ = std::fs::rename(old, exe);
@@ -239,6 +258,31 @@ mod tests {
         let mut bad = Command::new("sh");
         bad.arg("-s").stdin(Stdio::piped());
         assert!(spawn_script(&mut bad, "exit 3\n").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn waits_for_a_program_that_is_open_elsewhere() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (exe, old) = (tmp.path().join("a.exe"), tmp.path().join("a.exe.old"));
+        std::fs::write(&exe, "program").unwrap();
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&exe)
+            .unwrap();
+        assert_eq!(
+            std::fs::rename(&exe, &old).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(open);
+        });
+        rename_program(&exe, &old).unwrap();
+        release.join().unwrap();
+        assert!(old.exists() && !exe.exists());
     }
 
     #[test]

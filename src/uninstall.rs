@@ -1221,7 +1221,7 @@ fn delete_running(exe: &Path) -> io::Result<()> {
         .tempdir_in(exe.parent().unwrap())?
         .keep();
     let staged = stage.join(exe.file_name().unwrap());
-    if let Err(error) = fs::rename(exe, &staged) {
+    if let Err(error) = crate::update::rename_program(exe, &staged) {
         let _ = fs::remove_dir(&stage);
         return Err(error);
     }
