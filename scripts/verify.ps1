@@ -20,7 +20,7 @@ Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 try {
     Invoke-Checked cargo @('fmt', '--check')
     Invoke-Checked cargo @('clippy', '--all-targets', '--', '-D', 'warnings')
-    Invoke-Checked cargo @('test', '--locked')
+    Invoke-Checked cargo @('test', '--locked', '--no-fail-fast')
     Invoke-Checked cargo @('install', '--locked', '--path', '.')
 
     $hypercoop = (Get-Command hypercoop -CommandType Application -ErrorAction Stop).Source

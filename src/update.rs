@@ -69,6 +69,8 @@ fn installer_command(
             Command::new(Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
         c.args(["-NoProfile", "-NonInteractive", "-Command", PS_RUNNER]);
         c.env("HYPERCOOP_INSTALL_DIR", exe_dir);
+        // Started from PowerShell 7, 5.1 inherits a module path that hides Get-FileHash.
+        c.env_remove("PSModulePath");
         c
     } else {
         let mut c = Command::new("sh");

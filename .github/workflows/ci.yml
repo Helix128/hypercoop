@@ -51,3 +51,12 @@ jobs:
             $version = & "$env:HYPERCOOP_INSTALL_DIR\hypercoop.exe" --version
             if ($version -ne 'hypercoop 2.0.1') { throw "got '$version'" }
           }
+      # From both shells: the update starts Windows PowerShell, which inherits settings from PowerShell 7.
+      - name: Update the program from Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/check-windows-update.ps1 target/release/hypercoop.exe
+      - name: Update the program from PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-windows-update.ps1 target/release/hypercoop.exe
