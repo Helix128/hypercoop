@@ -38,7 +38,7 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
-      - run: cargo test --locked --release
+      - run: cargo test --locked --release --no-fail-fast
       - run: cargo build --locked --release
       - name: Package (tar.gz)
         if: matrix.ext == 'tar.gz'
@@ -46,12 +46,18 @@ jobs:
         run: |
           mkdir dist
           tar -czf "dist/hypercoop_${{ matrix.name }}.tar.gz" -C target/release hypercoop
+          mkdir unpacked && tar -xzf "dist/hypercoop_${{ matrix.name }}.tar.gz" -C unpacked
+          test "$(unpacked/hypercoop --version)" = "hypercoop ${RELEASE_TAG#v}"
       - name: Package (zip)
         if: matrix.ext == 'zip'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Compress-Archive -LiteralPath target/release/hypercoop.exe -DestinationPath "dist/hypercoop_${{ matrix.name }}.zip"
+          Expand-Archive "dist/hypercoop_${{ matrix.name }}.zip" unpacked
+          $version = & unpacked/hypercoop.exe --version
+          if ($version -ne "hypercoop $($env:RELEASE_TAG.Substring(1))") { throw "The archive holds '$version'." }
+          ./scripts/check-windows-program.ps1 unpacked/hypercoop.exe
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.name }}

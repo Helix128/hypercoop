@@ -20,7 +20,8 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      # Every failure in one run, not only those of the first test program that fails.
+      - run: cargo test --locked --no-fail-fast
       - name: Build release binary
         run: cargo build --locked --release
       - name: Run verification smoke script (Linux)
@@ -30,3 +31,23 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/verify.ps1
+      - name: Check that a clean Windows can start the program
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-windows-program.ps1 target/release/hypercoop.exe
+      # The shell that people have on Windows, and a release that exists.
+      - name: Run install.ps1 in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          HYPERCOOP_VERSION: v2.0.1
+          HYPERCOOP_SKIP_SETUP: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HYPERCOOP_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'installed'
+          # Twice: the second time it replaces the program that is there.
+          foreach ($i in 1..2) {
+            & ./scripts/install.ps1
+            $version = & "$env:HYPERCOOP_INSTALL_DIR\hypercoop.exe" --version
+            if ($version -ne 'hypercoop 2.0.1') { throw "got '$version'" }
+          }
