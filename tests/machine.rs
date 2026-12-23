@@ -285,7 +285,7 @@ fn the_integration_test_reuses_the_tasks_build_and_runs_the_merged_code() {
     let text = fs::read_to_string(&log).unwrap();
     assert!(text.contains("Fresh dep"), "{text}");
     let left = fs::read_to_string(&left).unwrap();
-    assert!(left.contains("target/release/deps/libdep-"), "{left}");
+    assert!(left.contains("/libdep-"), "{left}");
     for path in left.lines() {
         let (folder, name) = path.rsplit_once('/').unwrap();
         let cache = [".fingerprint", "build", "incremental"]

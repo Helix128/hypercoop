@@ -468,9 +468,13 @@ fn reuse_build_folder(task: &Path, gate: &Path, cargo_home: Option<&Path>) {
 }
 
 /// Deletes everything from a Cargo `target` folder except what Cargo itself reads to skip work.
-/// Profiles are `target/<profile>` or `target/<triple>/<profile>`, and have a `.fingerprint`.
+/// Profiles are `target/<profile>` or `target/<triple>/<profile>`. Newer versions of Cargo keep
+/// everything they reuse in the profile's `build`, older ones also in `.fingerprint` and `deps`.
 fn keep_only_build_cache(dir: &Path, depth: usize) -> io::Result<()> {
-    let is_profile = dir.join(".fingerprint").is_dir();
+    let is_profile = depth > 0
+        && [".fingerprint", "build"]
+            .iter()
+            .any(|name| dir.join(name).is_dir());
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let (path, name) = (entry.path(), entry.file_name());
